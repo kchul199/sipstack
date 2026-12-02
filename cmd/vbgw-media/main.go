@@ -26,7 +26,7 @@ func main() {
 	mediaIP := flag.String("media-ip", "", "IP address for RTP, given to the signalling process for the SDP (required)")
 	rtpMin := flag.Int("rtp-min", 20000, "first RTP port")
 	rtpMax := flag.Int("rtp-max", 29999, "last RTP port")
-	token := flag.String("token", "", "shared token the signalling process must present (needed when -listen is not loopback)")
+	token := flag.String("token", "", "shared token the signalling process must present (needed when -listen is not loopback); prefer env VBGW_MEDIA_TOKEN, which ps does not show")
 	node := flag.String("node", "", "name of this media process (default host name)")
 	maxCalls := flag.Int("max-calls", 1000, "calls held at most")
 	tone := flag.Int("tone", 50, "echo mode only: frames of 440 Hz tone before the echo")
@@ -35,11 +35,15 @@ func main() {
 	stats := flag.Duration("stats", 0, "print counters as a JSON line on stdout this often (0: off)")
 	recordDir := flag.String("record-dir", "", "directory for recordings of bridged calls (<call ID>.wav, two channels; empty: off, ANC-013)")
 	recordMax := flag.Duration("record-max", 4*time.Hour, "longest recording")
+	recordMinFree := flag.Int64("record-min-free", 1<<30, "bytes that must stay free in -record-dir; below it no recording starts (-1: no check)")
 	farewellPath := flag.String("farewell", "", "farewell prompt played when a drained call ends: WAV, PCM 16-bit mono 8000 Hz, at most 15 s (empty or missing file: a built-in chime)")
 	botProbe := flag.Duration("bot-probe", 5*time.Second, "check that each bot engine accepts TCP this often; vbgw is not ready when none does (HAA-002, 0: off)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
 	flag.Parse()
 
+	if *token == "" {
+		*token = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11
+	}
 	ip, err := netip.ParseAddr(*mediaIP)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "-media-ip is required:", err)
@@ -82,6 +86,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "record-dir:", err)
 			os.Exit(2)
 		}
+		if fi, err := os.Stat(*recordDir); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			// recordings hold callers' voices: other local users should not list them (security review S10)
+			fmt.Fprintf(os.Stderr, "record-dir: %s is %v; 0700 is advised\n", *recordDir, fi.Mode().Perm())
+		}
 	}
 	var farewell []int16
 	if *farewellPath != "" {
@@ -103,7 +111,7 @@ func main() {
 	}
 	srv := mediasrv.New(mediasrv.Config{Pool: &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: ip}, Node: *node,
 		Epoch: uint64(time.Now().UnixNano()), Token: *token, MaxCalls: *maxCalls, Tone: *tone,
-		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax})
+		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree})
 	fmt.Fprintln(os.Stderr, "vbgw-media listening on", network, addr)
 	go func() { _ = srv.Serve(l) }()
 	if *stats > 0 {
@@ -114,10 +122,10 @@ func main() {
 					time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
 					v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
 				fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
-					"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d}\n",
+					"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d,\"record_no_space\":%d}\n",
 					time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
 					st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
-					st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load())
+					st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load(), st.RecordNoSpace.Load())
 			}
 		}()
 	}

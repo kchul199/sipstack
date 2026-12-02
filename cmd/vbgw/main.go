@@ -74,7 +74,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:5060", "SIP UDP address")
 	advertise := flag.String("advertise", "", "host:port for Via and Contact (default -listen)")
 	mediaAddr := flag.String("media", "127.0.0.1:7070", "media process mctl addresses, comma separated (host:port or unix:/path); calls go to the least loaded one (MCT-011)")
-	mediaToken := flag.String("media-token", "", "token for the media process")
+	mediaToken := flag.String("media-token", "", "token for the media process; prefer env VBGW_MEDIA_TOKEN, which ps does not show")
 	agent := flag.String("agent", "", "B2BUA target URI for every incoming call; {user} is replaced by the called user (empty: echo mode)")
 	dns := flag.String("dns", "", "DNS servers for -agent names, comma-separated ip[:port]")
 	trusted := flag.String("trusted-peers", "", "comma-separated CIDRs: who may send INVITEs, and the PAI trust domain")
@@ -100,6 +100,9 @@ func main() {
 	drainAgent := flag.Duration("drain-agent", 5*time.Minute, "on SIGTERM: agent calls that could not be handed to the caller's side get the farewell and BYE after this")
 	flag.Parse()
 
+	if *mediaToken == "" {
+		*mediaToken = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11
+	}
 	var transferHosts []string
 	if *agent != "" { // a bad target would turn every call into 503 (lab 20261202-100943)
 		u, err := syntax.ParseURI(strings.ReplaceAll(*agent, "{user}", "x"))

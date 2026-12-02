@@ -3,6 +3,7 @@ package resolve
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -425,5 +426,41 @@ func TestCNAMEChain(t *testing.T) {
 	z.add(RR{Name: "l2.example", Type: TypeCNAME, Target: "l1.example"})
 	if _, err := New(Config{DNS: z, MaxQueries: 32}).Resolve(context.Background(), uri(t, "sip:l1.example:5060")); err == nil {
 		t.Fatal("CNAME loop resolved")
+	}
+}
+
+// A numeric URI naming 0.0.0.0, :: or a multicast address has no usable
+// target (security review S9); loopback stays for labs and tests.
+// req: RSV-005
+func TestNumericUnusable(t *testing.T) {
+	r := New(Config{DNS: newZone()})
+	for _, s := range []string{"sip:x@0.0.0.0", "sip:x@[::]", "sip:x@224.0.0.1:5060"} {
+		if _, err := r.Resolve(context.Background(), uri(t, s)); err == nil {
+			t.Errorf("%s resolved", s)
+		}
+	}
+	if _, err := r.Resolve(context.Background(), uri(t, "sip:x@127.0.0.1:5070")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The memory of SIPS domains is bounded (CacheMax) so lookups of ever new
+// names cannot grow it without end (security review S12).
+// req: RSV-016, RSV-012
+func TestSIPSMemoryBounded(t *testing.T) {
+	z := newZone()
+	r := New(Config{DNS: z, Transports: []string{TLS, TCP}, CacheMax: 4})
+	for i := 0; i < 20; i++ {
+		d := fmt.Sprintf("d%d.example", i)
+		z.add(naptr(d, 10, 10, "sips+d2t", "_sips._tcp."+d))
+		z.add(srv("_sips._tcp."+d, 1, 0, 5061, "s."+d))
+		z.add(a("s."+d, "192.0.2.50"))
+		resolveT(t, r, "sips:"+d)
+	}
+	r.mu.Lock()
+	n := len(r.sips)
+	r.mu.Unlock()
+	if n > 4 {
+		t.Fatalf("SIPS memory %d entries", n)
 	}
 }

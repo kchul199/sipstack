@@ -314,6 +314,23 @@ func TestBridgeCall(t *testing.T) {
 	waitFor(t, "table empty", func() bool { return g.b2bOf("call-1@x").Table.Len() == 0 })
 }
 
+// The B leg's Max-Forwards is A's less one, and a call that arrives with 1
+// left is refused with 483 instead of placing a B leg (RFC 7332 §3; rfc
+// review R12).
+// req: B2B-003
+func TestBLegMaxForwards(t *testing.T) {
+	g := newB2B(t, true)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	inv, _ := recv(t, g.agent, "INVITE")
+	if hdr(inv, "Max-Forwards") != "69" {
+		t.Fatalf("Max-Forwards %q", hdr(inv, "Max-Forwards"))
+	}
+	g2 := newB2B(t, true)
+	req := strings.Replace(g2.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")), "Max-Forwards: 70", "Max-Forwards: 1", 1)
+	g2.send(g2.caller, fmt.Sprintf("127.0.0.1:%d", g2.port), req)
+	recv(t, g2.caller, "SIP/2.0 483")
+}
+
 // B's 401/407 and 503 mean something else on A's side: A gets 403 and 500
 // (rfc review R6); other codes go on as they are.
 // req: B2B-007
@@ -662,6 +679,37 @@ func TestBotCallReplaced(t *testing.T) {
 	// the replaced dialog again, now that it ended a moment ago: 603 (RFC 3891 §3)
 	g.send(c2, fmt.Sprintf("127.0.0.1:%d", g.port), strings.Replace(strings.Replace(inv, newID, "x"+newID, 1), "branch=z9hG4bKrep1", "branch=z9hG4bKrep3", 1))
 	recv(t, c2, "SIP/2.0 603")
+}
+
+// A Replaces from another device than the one the A leg talks to is
+// refused with 403 and the call stays (RFC 3891 §7; security review S8).
+// req: RFR-020
+func TestReplacesFromOtherDeviceRefused(t *testing.T) {
+	g := botRig(t)
+	ok := g.connectBot(t)
+	c2, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
+	if err != nil {
+		t.Skip("no 127.0.0.2 on this host")
+	}
+	defer c2.Close()
+	sp := c2.LocalAddr().String()
+	repl := "call-1@x" + strings.Replace(toTag(ok), ";tag=", ";to-tag=", 1) + ";from-tag=f1"
+	body := sdpBody(32000, "sendrecv")
+	inv := fmt.Sprintf("INVITE sip:bot@127.0.0.1:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bKrepx\r\nMax-Forwards: 70\r\n"+
+		"From: <sip:caller@x>;tag=f2\r\nTo: <sip:bot@x>\r\nCall-ID: other-1@x\r\nCSeq: 1 INVITE\r\nContact: <sip:caller2@%s>\r\n"+
+		"Replaces: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", g.port, sp, sp, repl, len(body), body)
+	g.send(c2, fmt.Sprintf("127.0.0.1:%d", g.port), inv)
+	recv(t, c2, "SIP/2.0 403")
+	if g.media.has("release") != 0 {
+		t.Fatal("the replaced call went")
+	}
+	var n uint64
+	for _, x := range g.tus {
+		n += x.b.Stats.ReplacesRefused.Load()
+	}
+	if n != 1 {
+		t.Fatalf("refused %d", n)
+	}
 }
 
 // An agent that rings too long is cancelled and the caller gets 408.

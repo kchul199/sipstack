@@ -77,7 +77,8 @@ type LegStats struct {
 	Orphans, Replaced, MediaLost, BotCalls atomic.Uint64
 	// graceful stop (drain.go)
 	DrainRejected, BotNotified, HandedOff, HandoffFailed, Farewells atomic.Uint64
-	TransfersRefused                                                atomic.Uint64 // bot targets outside TransferHosts (security review S2)
+	TransfersRefused                                                atomic.Uint64
+	ReplacesRefused                                                 atomic.Uint64 // Replaces from another device than the dialog's peer (security review S8) // bot targets outside TransferHosts (security review S2)
 }
 
 // Sweep ends pairs left with one live leg for OrphanAfter (B2B-018). It runs
@@ -380,9 +381,20 @@ func (b *B2B) renew(st *state, callID string) {
 
 // OnReplaces is the policy for INVITEs with Replaces (RFR-020): only an A
 // leg we answered may be replaced (an agent or PBX moving the caller to a
-// new dialog); our own B legs and calls we do not know are refused (403).
-func (b *B2B) OnReplaces(_ *ua.Call, target ua.DialogInfo) bool {
-	return target.Found && !target.UAC
+// new dialog), and only by the device that A leg talks to (RFC 3891 §7:
+// another device that learned the Call-ID and tags could otherwise take the
+// call over; security review S8). Our own B legs and calls we do not know
+// are refused (403).
+func (b *B2B) OnReplaces(c *ua.Call, target ua.DialogInfo) bool {
+	if !target.Found || target.UAC {
+		return false
+	}
+	src := c.Source()
+	if target.PeerAddr.IsValid() && src.IsValid() && src != target.PeerAddr {
+		b.Stats.ReplacesRefused.Add(1)
+		return false
+	}
+	return true
 }
 
 // moveInfo is what the pair's shard lends to the shard of the new A leg.
@@ -514,6 +526,15 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 			st.capsB = sdp.Caps{Addr: addr.String(), Port: port, TelephoneEvent: b.cfg.TelephoneEvent}
 			st.negB = sdp.NewNegotiator(uint64(len(bID)) + 7)
 			o := ua.InviteOpts{Target: target, From: from, To: target, CallID: bID}
+			// the B leg inherits A's Max-Forwards less one: a PBX that routes
+			// the agent call back to us cannot loop for ever (RFC 7332 §3; rfc review R12)
+			if mf, err := st.a.Req.MaxForwards(); err == nil {
+				if mf <= 1 {
+					b.bFailed(st, 483, "too many hops")
+					return
+				}
+				o.MaxForwards = mf - 1
+			}
 			for _, h := range b.cfg.Pass { // only the allowed headers cross (B2B-003, B2B-004)
 				for _, v := range st.a.Req.Headers.Lines(h) {
 					o.Headers = append(o.Headers, [2]string{h, v})

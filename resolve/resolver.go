@@ -94,7 +94,7 @@ type Resolver struct {
 	mu       sync.Mutex
 	cache    map[string]entry
 	failed   map[string]time.Time // target key -> until
-	sips     map[string]bool      // domains seen with SIPS NAPTR
+	sips     map[string]time.Time // domains seen with SIPS NAPTR, when (bounded: security review S12)
 	tokens   float64
 	lastFill time.Time
 }
@@ -133,7 +133,7 @@ func New(cfg Config) *Resolver {
 		cfg.Rand = rand.Float64 //nolint:gosec // SRV weighting, not a secret
 	}
 	return &Resolver{cfg: cfg, sem: make(chan struct{}, cfg.Workers), cache: map[string]entry{},
-		failed: map[string]time.Time{}, sips: map[string]bool{}, tokens: float64(cfg.Rate), lastFill: cfg.Now()}
+		failed: map[string]time.Time{}, sips: map[string]time.Time{}, tokens: float64(cfg.Rate), lastFill: cfg.Now()}
 }
 
 func (r *Resolver) supports(t string) bool {
@@ -231,6 +231,12 @@ func (r *Resolver) numeric(u syntax.URI) ([]Target, bool, error) {
 		return nil, false, nil
 	}
 	r.Stats.Numeric.Add(1)
+	// no SIP server is at 0.0.0.0 or a multicast address; the DNS path
+	// drops them too (security review S9). Loopback stays: labs and tests
+	// name 127.0.0.1 on purpose, and a proxy treats its own address as self.
+	if a.Unmap().IsUnspecified() || a.IsMulticast() {
+		return nil, true, ErrNoTarget
+	}
 	t, err := r.pickTransport(u)
 	if err != nil {
 		return nil, true, err
@@ -386,9 +392,16 @@ func (l *lookup) naptr(host string, sips bool) ([]srvName, error) {
 		out = append(out, srvName{rr.Target, t})
 	}
 	l.r.mu.Lock()
-	had := l.r.sips[host]
+	now := l.r.cfg.Now()
+	seen, ok := l.r.sips[host]
+	had := ok && now.Sub(seen) < sipsMemory
 	if hasSIPS {
-		l.r.sips[host] = true
+		if !ok && len(l.r.sips) >= l.r.cfg.CacheMax {
+			l.r.trimSIPS(now)
+		}
+		l.r.sips[host] = now
+	} else if ok && !had {
+		delete(l.r.sips, host)
 	}
 	l.r.mu.Unlock()
 	if had && !hasSIPS {
@@ -398,6 +411,25 @@ func (l *lookup) naptr(host string, sips bool) ([]srvName, error) {
 		}
 	}
 	return out, nil
+}
+
+// sipsMemory is how long a domain is remembered as offering SIPS (RSV-016).
+const sipsMemory = 24 * time.Hour
+
+// trimSIPS makes room in the SIPS memory: expired entries go, and if it is
+// still full, an arbitrary one (the map stays within CacheMax). r.mu held.
+func (r *Resolver) trimSIPS(now time.Time) {
+	for h, t := range r.sips {
+		if now.Sub(t) >= sipsMemory {
+			delete(r.sips, h)
+		}
+	}
+	for h := range r.sips {
+		if len(r.sips) < r.cfg.CacheMax {
+			break
+		}
+		delete(r.sips, h)
+	}
 }
 
 // srv orders the SRV records of s and looks up their addresses (RSV-008).

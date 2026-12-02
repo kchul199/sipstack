@@ -2,6 +2,7 @@ package ua
 
 import (
 	"errors"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,9 @@ type DialogInfo struct {
 	UAC       bool   // we sent the INVITE
 	RemoteURI string // the remote party, for policy checks (RFR-020)
 	LocalURI  string
+	// PeerAddr is where the dialog's requests come from (its transport peer):
+	// a Replaces should come from there too (RFC 3891 §7).
+	PeerAddr netip.Addr
 }
 
 // Shards lets one shard look at, and act on, dialogs that live on another
@@ -143,7 +147,7 @@ func (s *Server) dialogInfo(callID, local, remote string) DialogInfo {
 		gone := s.UAS.gone.has(key) || (s.UAC != nil && s.UAC.gone.has(key))
 		return DialogInfo{Ended: gone}
 	}
-	return DialogInfo{Found: true, State: d.State, UAC: d.uac, RemoteURI: d.RemoteURI, LocalURI: d.LocalURI}
+	return DialogInfo{Found: true, State: d.State, UAC: d.uac, RemoteURI: d.RemoteURI, LocalURI: d.LocalURI, PeerAddr: d.Peer.Remote.Addr().Unmap()}
 }
 
 // endDialog runs on the dialog's shard.

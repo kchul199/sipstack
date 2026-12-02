@@ -133,7 +133,8 @@ func main() {
 		}
 	}
 	protos := []string{resolve.UDP}
-	ifaces := []proxy.Iface{{Proto: transport.ProtoUDP, SentBy: adv}}
+	listenAP := netip.MustParseAddrPort(*listen)
+	ifaces := []proxy.Iface{{Proto: transport.ProtoUDP, SentBy: adv, Local: listenAP}}
 	mux := transport.NewMux()
 	udp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(*listen), Clock: clock.Real{}, Log: lg})
 	_ = mux.Add(udp, transport.ProtoUDP)
@@ -142,7 +143,7 @@ func main() {
 		tcp = transport.NewTCP(transport.TCPConfig{Listen: netip.MustParseAddrPort(*listen)})
 		_ = mux.Add(tcp, transport.ProtoTCP)
 		protos = append(protos, resolve.TCP)
-		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTCP, SentBy: adv})
+		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTCP, SentBy: adv, Local: listenAP})
 	}
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos, Deterministic: *mode == "stateless"})
 	var doms []string

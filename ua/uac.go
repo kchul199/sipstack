@@ -105,6 +105,9 @@ type InviteOpts struct {
 	CallID string
 	// AuthUser is the Digest user name; default is the user part of From.
 	AuthUser string
+	// MaxForwards is the INVITE's Max-Forwards (0: 70). A B2BUA passes its
+	// incoming leg's value less one so a routing loop ends (RFC 7332 §3).
+	MaxForwards int
 }
 
 // ErrNoCapacity is returned when the UAC holds MaxCalls already.
@@ -261,7 +264,11 @@ func (u *UAC) buildInvite(c *OutCall) (*syntax.Message, error) {
 		c.fromTag = randHex(6)
 	}
 	r := &syntax.Message{IsRequest: true, Method: "INVITE", RequestURI: target}
-	r.Headers.Add("Max-Forwards", "70")
+	mf := o.MaxForwards
+	if mf <= 0 {
+		mf = 70
+	}
+	r.Headers.Add("Max-Forwards", strconv.Itoa(mf))
 	if o.Identity.Hide { // RFC 3323 §4.1.1.3, PAI-005
 		r.Headers.Add("From", "\"Anonymous\" <"+AnonymousFrom+">;tag="+c.fromTag)
 	} else {

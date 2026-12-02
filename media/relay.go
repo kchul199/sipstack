@@ -200,10 +200,18 @@ func (s *Session) relayHeader(out *Packet) {
 	h := s.snd.Next() // our SSRC and next sequence number; the marker after Bridge or Resume
 	if !s.relayHave || out.SSRC != s.relaySSRC {
 		s.relayOff = h.Timestamp - out.Timestamp
+		s.relaySeqOff = h.Seq - out.Seq
 		s.relaySSRC, s.relayHave = out.SSRC, true
 		h.Marker = true
 	}
 	h.Timestamp = out.Timestamp + s.relayOff
+	// the sequence number follows the source's at a fixed offset too, so
+	// reordering, duplicates and loss stay visible downstream (RFC 3550 §7,
+	// RFC 7667 §3.2.1; rfc review R9)
+	h.Seq = out.Seq + s.relaySeqOff
+	if int16(h.Seq+1-s.snd.h.Seq) > 0 { // own frames after Close continue after the newest
+		s.snd.h.Seq = h.Seq + 1
+	}
 	s.snd.h.Timestamp = h.Timestamp + uint32(len(out.Payload)) // own frames after Close continue from here
 	h.PT = out.PT
 	if out.Marker {

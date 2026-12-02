@@ -41,6 +41,10 @@ type Config struct {
 	RecordDir string
 	// RecordMax bounds one recording (default 4 h).
 	RecordMax time.Duration
+	// RecordMinFree: below this many free bytes in RecordDir no recording
+	// starts (default 1 GiB, <0: no check; D-38, security review S10).
+	// Deleting old recordings is the operator's job (operations-vbgw.md).
+	RecordMinFree int64
 	// Farewell is played by the farewell command before a drained call ends
 	// (8 kHz samples; nil: DefaultFarewell).
 	Farewell []int16
@@ -53,6 +57,8 @@ type Stats struct {
 	// recordings that could not start or whose file could not be finished
 	// (disk full, permissions; service review V6)
 	RecordFailed atomic.Uint64
+	// RecordNoSpace counts recordings refused for want of disk space.
+	RecordNoSpace atomic.Uint64
 	// of released calls (lab diagnosis): RTP in, in but not played (another
 	// payload type, comfort noise), silence frames for gaps, RTP out, farewell frames
 	RxPackets, RxBadPT, RxCN, RxFilled, TxPackets, FarewellFrames atomic.Uint64
@@ -613,6 +619,16 @@ func (s *Server) setRecord(x *call, on bool) (any, *mctl.Error) {
 func (s *Server) startRec(x *call) *mctl.Error {
 	if x.rec != nil {
 		return nil
+	}
+	if min := s.cfg.RecordMinFree; min >= 0 {
+		if min == 0 {
+			min = 1 << 30
+		}
+		if free, ok := freeBytes(s.cfg.RecordDir); ok && free < min {
+			s.Stats.RecordFailed.Add(1)
+			s.Stats.RecordNoSpace.Add(1)
+			return &mctl.Error{Code: mctl.ErrBadArgs, Msg: "record: disk almost full"}
+		}
 	}
 	rec, err := media.NewWAVRecorder(filepath.Join(s.cfg.RecordDir, x.id+".wav"), s.cfg.RecordMax)
 	if err != nil {

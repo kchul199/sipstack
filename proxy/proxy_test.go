@@ -861,3 +861,93 @@ func TestNextServer(t *testing.T) {
 		t.Fatal(s.codes())
 	}
 }
+
+// Among 4xx answers, one the caller can act on (401, 407, 415, 420, 484)
+// is chosen over another 4xx (§16.7 6; rfc review R7).
+// req: FRK-005
+func TestPrefer4xx(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}, {URI: uri("sip:b@10.0.0.3")}}
+	g.p.cfg.Parallel = true
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.resp(g.st.sent[0], 404, "")
+	g.resp(g.st.sent[1], 407, "Proxy-Authenticate: Digest realm=\"x\", nonce=\"n\"")
+	if fmt.Sprint(s.codes()) != "[407]" {
+		t.Fatal(s.codes())
+	}
+	if s.resps[0].Headers.Count("Proxy-Authenticate") != 1 {
+		t.Fatal("challenge lost")
+	}
+}
+
+// Max-Breadth smaller than a parallel group: the targets past it are tried
+// after, serially, instead of being dropped (RFC 5393 §5.3.3; rfc review R8).
+// req: PRX-015
+func TestBreadthRestGoesSerially(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}, {URI: uri("sip:b@10.0.0.3")}, {URI: uri("sip:c@10.0.0.4")}}
+	g.p.cfg.Parallel = true
+	s := g.in(g.req("INVITE", "sip:bob@example.com", "Max-Breadth: 1\n"))
+	if len(g.st.sent) != 1 {
+		t.Fatalf("sent %d at once", len(g.st.sent))
+	}
+	g.resp(g.st.sent[0], 486, "")
+	if len(g.st.sent) != 2 || g.st.sent[1].req.RequestURI.String() != "sip:b@10.0.0.3" {
+		t.Fatalf("no serial try of the rest: %d", len(g.st.sent))
+	}
+	g.resp(g.st.sent[1], 486, "")
+	g.resp(g.st.sent[2], 200, "")
+	if fmt.Sprint(s.codes()) != "[200]" {
+		t.Fatal(s.codes())
+	}
+}
+
+// fromServer is a fakeServer with the full transport address of its request.
+type fromServer struct {
+	*fakeServer
+	from transport.Addr
+}
+
+func (s fromServer) Peer() transport.Addr { return s.from }
+
+// A multi-homed proxy with two UDP interfaces: a request that comes in on
+// one and leaves on the other gets two Record-Routes, the outgoing one on
+// top (RFC 5658; rfc review R13); in and out on the same one get one.
+// req: PRX-016
+func TestDoubleRecordRouteMultiHomed(t *testing.T) {
+	outside := Iface{Proto: transport.ProtoUDP, SentBy: "203.0.113.1:5060", Local: netip.MustParseAddrPort("203.0.113.1:5060")}
+	inside := Iface{Proto: transport.ProtoUDP, SentBy: "10.0.0.1:5060", Local: netip.MustParseAddrPort("10.0.0.1:5060"), Nets: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	g := newRig(t, func(c *Config) {
+		c.Ifaces = []Iface{outside, inside}
+		c.Domains = append(c.Domains, "example.com")
+	})
+	in := func(local netip.AddrPort) {
+		m := g.req("INVITE", "sip:bob@example.com", "")
+		s := &fakeServer{key: transaction.Key{Branch: fmt.Sprint("z9hG4bKmh", len(g.st.sent)), Method: "INVITE"}, req: m}
+		g.p.OnRequest(fromServer{s, transport.Addr{Proto: transport.ProtoUDP, Remote: netip.MustParseAddrPort("198.51.100.7:5060"), Local: local}}, m)
+	}
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	in(outside.Local)
+	rr := g.st.sent[0].req.Headers.Values("Record-Route")
+	if len(rr) != 2 || rr[0] != "<sip:10.0.0.1:5060;lr>" || rr[1] != "<sip:203.0.113.1:5060;lr>" {
+		t.Fatalf("outside to inside: %v (hop via %s)", rr, g.st.sent[0].hop.SentBy)
+	}
+	in(inside.Local)
+	if rr := g.st.sent[1].req.Headers.Values("Record-Route"); len(rr) != 1 {
+		t.Fatalf("inside to inside: %v", rr)
+	}
+}
+
+// A proxy listening on 0.0.0.0 is also 127.0.0.1 and any of its addresses on
+// that port: such a Request-URI is ours, not a next hop (security review S9).
+// req: PRX-004
+func TestSelfOnWildcard(t *testing.T) {
+	g := newRig(t, func(c *Config) {
+		c.Ifaces = []Iface{{Proto: transport.ProtoUDP, SentBy: "proxy.example.com:5060", Local: netip.MustParseAddrPort("0.0.0.0:5060")}}
+	})
+	for s, want := range map[string]bool{"sip:x@127.0.0.1": true, "sip:x@127.0.0.1:5070": false, "sip:x@proxy.example.com": true, "sip:x@10.9.9.9": false} {
+		if got := g.p.self(uri(s)); got != want {
+			t.Errorf("%s: %v", s, got)
+		}
+	}
+}

@@ -72,6 +72,7 @@ func (p *Proxy) request(tx transaction.ServerTx, in *syntax.Message) {
 		return
 	}
 	c := &rctx{p: p, stx: tx, req: req, tag: tag, breadth: breadth, invite: req.Method == "INVITE"}
+	c.src, _ = peerOf(tx)
 	c.callID, _ = req.CallID()
 	c.groups = p.group(targets)
 	p.ctxs[tx.Key()] = c
@@ -270,8 +271,14 @@ func nextHop(req *syntax.Message) syntax.URI {
 
 // srcOf is the address a server transaction's request came from.
 func srcOf(tx transaction.ServerTx) (netip.Addr, bool) {
+	a, ok := peerOf(tx)
+	return a.Remote.Addr(), ok
+}
+
+// peerOf is the transport address of a server transaction's request.
+func peerOf(tx transaction.ServerTx) (transport.Addr, bool) {
 	if p, ok := tx.(interface{ Peer() transport.Addr }); ok {
-		return p.Peer().Remote.Addr(), true
+		return p.Peer(), true
 	}
-	return netip.Addr{}, false
+	return transport.Addr{}, false
 }
