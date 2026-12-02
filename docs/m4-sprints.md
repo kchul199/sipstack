@@ -266,6 +266,7 @@
 | 12/02 | G-01 | 에이전트 검수 다섯 관점(RFC, 보안, 설계, 기능, 서비스). 모두 조건부 승인, P0 0, P1 28(겹침 합쳐 25), P2 36. `review-m4.md`, 원래 보고서 `review-m4/` |
 | 12/02 | G-01 반영 | P1 25건 모두 수정, 회귀 시험 19개 추가(시험 함수 662). 주요: 수신 무음 타이머(D1), 전환 실패 뒤 레그 상태(D2), mctl 쓰기 큐(D3), 미디어 풀 늦은 alloc·alloc 중 해제(F1, F2), 드레인 중 생긴 상담사 호 넘김(F3), proxy Timer C·3xx 상한·다음 서버·Post 재시도·신뢰 경계(R1~R3, S5, S1), REFER 앞 NOTIFY(R4), B 실패 코드 매핑(R6), 봇 전환 허용 목록(S2), vbgw 접근 목록 강제(S3), DNS TTL 상한(S4), 시작 검증(V2, V4), `/readyz` 미디어 용량(V3), 로그 식별자(V5), 장애 격리 연결(V7), `-bot-lost`(F4). P2 중 F7(데이터 경쟁), F8(불안정 시험), S6(호 ID) 수정 |
 | 12/02 | G-02 | `m4-gate.md` 2·3·4·5장, `README.md`, `architecture.md`(M4 구조, 두 프로세스 배치), `requirements/status.md` 10-M4, `operations-vbgw.md` 1-1장·종료 순서, `decisions.md` D-37(제안) 갱신. `go test -race -count=2 ./...`, CI 스모크 9개, `reqcheck` 633/633, 커버리지 89.1 % |
+| 12/02 | P2 (D-38) | 검수 P2 36건 모두 처리. 프로토콜·보안(R7~R13, S7~S12), 기능·운영(VBG-007 `-bot-hangup`, F9~F13, V4, V9~V14, D4, D7, D11, `POST /drain`, vbgw-media `-admin`, 녹취 디스크 여유 감시), 구조 정리(D5, D6, D10, D12, 동작 변화 없음, 복잡도 30 상한과 gocyclo). 시험 함수 694, CI 스모크 10개, `reqcheck` 633/633, 커버리지 89.4 %. 남은 것: RFR-018 UAS early 481 시험의 약점(M5) |
 | 12/02 | 판정 | 조건부 통과. 리뷰어 승인, 랩 17장 재실행, GitHub CI(golangci-lint) 확인을 기다린다 |
 
 ## 8. 스프린트 사이 의존과 위험
