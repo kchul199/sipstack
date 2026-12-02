@@ -253,6 +253,24 @@ func TestPoolBotUp(t *testing.T) {
 	waitFor(t, "bot down with its process", func() bool { return q.BotUp() == 0 })
 }
 
+// Accepting counts connected processes that are neither draining nor full,
+// from the polls; /readyz uses it so a node whose media cannot take calls
+// is not ready (service review V3).
+// req: HAA-002, MCT-012
+func TestPoolAccepting(t *testing.T) {
+	m1 := newMediaProc(t, 47400)
+	p := &MediaPool{Poll: 30 * time.Millisecond, Nodes: []*MediaNode{m1.node("m1")}}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	p.Run(ctx)
+	waitFor(t, "media up", func() bool { return p.Up() == 1 })
+	waitFor(t, "accepting", func() bool { return p.Accepting() == 1 })
+	m1.srv.SetDraining(true)
+	waitFor(t, "draining media not accepting", func() bool { return p.Accepting() == 0 })
+	m1.srv.SetDraining(false)
+	waitFor(t, "accepting again", func() bool { return p.Accepting() == 1 })
+}
+
 // The per-leg commands go to the leg's process: start, send, update,
 // bridge (both legs on one process), transfer result, release; a leg the
 // pool does not know gets no media (MCT-011).
@@ -292,4 +310,122 @@ func TestPoolCommands(t *testing.T) {
 	p.Release("c-77-1", "")
 	p.Release("c-77-2", "")
 	waitFor(t, "released on the process", func() bool { return srv.Calls() == 0 })
+}
+
+// slowMedia is a media process stand-in whose alloc answers after delay;
+// it records the commands it got and can send an event for a call.
+type slowMedia struct {
+	mu    sync.Mutex
+	delay time.Duration
+	cmds  []string
+	conn  *mctl.Conn
+	addr  string
+}
+
+func newSlowMedia(t *testing.T, delay time.Duration) *slowMedia {
+	m := &slowMedia{delay: delay}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	m.addr = l.Addr().String()
+	go func() {
+		for {
+			nc, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c, err := mctl.Accept(nc, mctl.Config{Role: mctl.RoleMedia, Heartbeat: 20 * time.Millisecond, Dead: time.Second,
+				OnCmd: func(_ *mctl.Conn, msg *mctl.Msg) (any, *mctl.Error) {
+					m.mu.Lock()
+					m.cmds = append(m.cmds, msg.Op+" "+msg.Call)
+					d := m.delay
+					m.mu.Unlock()
+					if msg.Op == "alloc" {
+						time.Sleep(d)
+						return map[string]any{"addr": "127.0.0.1", "rtp": 40000}, nil
+					}
+					return nil, nil
+				}})
+			if err == nil {
+				m.mu.Lock()
+				m.conn = c
+				m.mu.Unlock()
+			}
+		}
+	}()
+	return m
+}
+
+func (m *slowMedia) node(name string) *MediaNode {
+	return &MediaNode{Name: name, Dial: func(ctx context.Context, onEvt func(*mctl.Conn, *mctl.Msg)) (*mctl.Conn, error) {
+		return mctl.Dial(ctx, "tcp", m.addr, mctl.Config{Role: mctl.RoleSignal, Epoch: 77, Heartbeat: 20 * time.Millisecond, Dead: time.Second, OnEvt: onEvt})
+	}}
+}
+
+func (m *slowMedia) got(cmd string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.cmds {
+		if c == cmd {
+			return true
+		}
+	}
+	return false
+}
+
+// A leg released while its alloc is in flight is not kept: when the alloc
+// answers, the pool releases it on the process and counts nothing (function
+// review F2: the leg stayed in the maps and in the load count for good).
+// req: MCT-011
+func TestPoolReleaseDuringAlloc(t *testing.T) {
+	sm := newSlowMedia(t, 150*time.Millisecond)
+	p := &MediaPool{Nodes: []*MediaNode{sm.node("s")}}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	p.Run(ctx)
+	waitFor(t, "media up", func() bool { return p.Up() == 1 })
+	done := make(chan error, 1)
+	p.Alloc("c-77-1", "call-1", func(_ netip.Addr, _ int, err error) { done <- err })
+	time.Sleep(30 * time.Millisecond)
+	p.Release("c-77-1", "")
+	if err := <-done; err == nil {
+		t.Fatal("alloc of a released leg succeeded")
+	}
+	waitFor(t, "release sent", func() bool { return sm.got("release c-77-1") })
+	if b := p.Busy(); b[0] != 0 {
+		t.Fatalf("busy %v", b)
+	}
+}
+
+// An alloc that times out on one process goes to the next; when the first
+// one answers late and later reports on that leg (its lease ran out), the
+// event is dropped and the stray leg released there: the call, which lives
+// on the second process, goes on (function review F1).
+// req: MCT-012
+func TestPoolLateAllocOnOtherProcess(t *testing.T) {
+	slow := newSlowMedia(t, 700*time.Millisecond) // over the 500 ms command timeout
+	fast := newSlowMedia(t, 0)
+	ev := &evRec{}
+	p := &MediaPool{OnEvent: ev.add, Nodes: []*MediaNode{slow.node("slow"), fast.node("fast")}}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	p.Run(ctx)
+	waitFor(t, "media up", func() bool { return p.Up() == 2 })
+	alloc(t, p, "c-77-1", "call-1")
+	if !fast.got("alloc c-77-1") {
+		t.Fatal("no failover to the second process")
+	}
+	waitFor(t, "late alloc done", func() bool { return slow.got("alloc c-77-1") })
+	time.Sleep(800 * time.Millisecond)
+	slow.mu.Lock()
+	c := slow.conn
+	slow.mu.Unlock()
+	_ = c.Event("released", "c-77-1", map[string]any{"reason": "lease"})
+	_ = c.Event("rx_silence", "c-77-1", nil)
+	waitFor(t, "stray leg released", func() bool { return slow.got("release c-77-1") })
+	if n := ev.count("call-1"); n != 0 {
+		t.Fatalf("events of the stray leg reached the call: %v", ev.evs)
+	}
 }

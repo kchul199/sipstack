@@ -242,10 +242,14 @@ func (s *Server) onNotify(tx transaction.ServerTx, req *syntax.Message) {
 	}
 	pkg, id := eventID(hdr1(req, "Event"))
 	r := d.refer
-	if pkg != "refer" || r == nil || !r.sub || (id != "" && id != strconv.FormatUint(uint64(r.cseq), 10)) {
+	if pkg != "refer" || r == nil || r.done || (id != "" && id != strconv.FormatUint(uint64(r.cseq), 10)) {
 		s.reply(tx, req, 481) // no such subscription (RFC 6665 §4.1.3)
 		return
 	}
+	// a NOTIFY may overtake the 2xx of the REFER; it makes the subscription
+	// (RFC 6665 §4.1.2.4). It used to get 481, which ends the subscription
+	// at the notifier and lost the result (rfc review R4).
+	r.sub = true
 	s.reply(tx, req, 200)
 	state := strings.ToLower(strings.TrimSpace(strings.SplitN(hdr1(req, "Subscription-State"), ";", 2)[0]))
 	code, ok := SipfragStatus(req.Body)

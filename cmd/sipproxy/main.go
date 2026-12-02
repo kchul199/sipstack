@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -84,8 +85,26 @@ func main() {
 	shards := flag.Int("shards", 2, "shards")
 	logLevel := flag.String("log", "info", "off, info, debug")
 	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off")
+	maxTx := flag.Int("max-tx", 0, "live transactions per shard at most; over it 503 (0: the stack default)")
+	srcRate := flag.Float64("src-rate", 0, "max messages per second per source address, 0 = off")
+	srcBurst := flag.Int("src-burst", 0, "burst of that limit (default 2*rate)")
+	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail (0: off)")
+	trusted := flag.String("trusted-peers", "", "comma-separated CIDRs of the trust domain: PAI from others is removed and not sent to others; they may only reach our domains (RFC 3325, security review S1)")
+	relay := flag.Bool("relay", false, "let sources outside -trusted-peers send new requests to other domains (an open relay: lab only)")
 	drain := flag.Duration("drain", 32*time.Second, "on SIGTERM: refuse new requests with 503 and wait this long for transactions to end")
 	flag.Parse()
+	var peers []netip.Prefix
+	for _, c := range strings.Split(*trusted, ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		pre, err := netip.ParsePrefix(c)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bad -trusted-peers:", c, err)
+			os.Exit(2)
+		}
+		peers = append(peers, pre)
+	}
 
 	tbl, err := table(rs)
 	if err != nil {
@@ -145,7 +164,7 @@ func main() {
 	switch *mode {
 	case "stateful":
 	case "stateless":
-		runStateless(mux, udp, tcp, proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Locator: res, Log: lg, Stats: stats}, *adminAddr)
+		runStateless(mux, udp, tcp, proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Locator: res, Log: lg, Stats: stats, TrustedPeers: peers, Relay: *relay}, *adminAddr)
 		return
 	default:
 		fmt.Fprintln(os.Stderr, "-mode: stateful or stateless")
@@ -153,9 +172,13 @@ func main() {
 	}
 	var st *transaction.Stack
 	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
+	var fatal atomic.Bool // service review V7: /healthz fails after too many panics
 	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
+		Timers:      transaction.Config{MaxTransactions: *maxTx},
+		Fault:       transaction.FaultConfig{ShutdownAfter: *fatalPanics, ShutdownWindow: time.Minute, OnFatal: func() { fatal.Store(true) }},
+		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: peers},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
-			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel,
+			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel, TrustedPeers: peers, Relay: *relay,
 				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx,
 				Locator: res, Post: post, Log: lg, Stats: stats}, sendTo{&st}, sched)}
 		}}, mux, clock.Real{}, nil)
@@ -172,6 +195,14 @@ func main() {
 		adm := obs.NewAdmin(cols...)
 		adm.Draining = st.Draining
 		adm.SetReady(true)
+		go func() {
+			for range time.Tick(time.Second) {
+				if fatal.Load() {
+					adm.SetFatal()
+					return
+				}
+			}
+		}()
 		go func() {
 			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
 				fmt.Fprintln(os.Stderr, "admin:", err)

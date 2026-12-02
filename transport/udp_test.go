@@ -318,9 +318,9 @@ func TestUDP_UnknownSchemeAnswers416(t *testing.T) {
 		t.Fatal("request with unknown scheme reached the handler")
 	default:
 	}
-	if u.Stats.ErrorResponses.Load() != 1 {
-		t.Fatalf("error responses %d", u.Stats.ErrorResponses.Load())
-	}
+	// the reader counts the answer after sendTo returns, so the client can read
+	// the 416 before the counter moves: wait for it
+	waitFor(t, "error response counted", func() bool { return u.Stats.ErrorResponses.Load() == 1 })
 	ok := strings.Replace(sipText(goodVia, ""), "OPTIONS sip:bob@biloxi.com", "OPTIONS sips:bob@biloxi.com", 1)
 	c.Write([]byte(ok))
 	select {

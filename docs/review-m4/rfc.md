@@ -1,0 +1,36 @@
+판정: 조건부 승인 — P0는 없다. 다만 RFC 3261 §16(proxy)과 RFC 3263, 6665, 3325에서 실제로 일어날 수 있는 P1 6건을 재현했으므로 게이트 전에 수정하기를 권한다.
+
+검수 방법: `/home/claude/base`를 `/tmp/rfc-work`로 복사했다. 의심 지점마다 그 복사본에 작은 Go 테스트를 붙여 재현했고, 원본은 수정하지 않았다. 재현 테스트는 다음 파일에 있다.
+`proxy/zz_rfc_review_test.go`, `ua/zz_rfc_review_test.go`, `b2b/zz_rfc_review_test.go`, `media/zz_rfc_review_test.go`, `vbg/ws/zz_rfc_review_test.go`
+
+## 발견 사항
+
+| ID | 심각도 | 파일:줄 | 내용 | 실패 시나리오(구체적 입력→잘못된 결과) | 제안 |
+|---|---|---|---|---|---|
+| R1 | P1 | proxy/fork.go:192-205, 217 | Timer C가 만료됐을 때, 그 가지가 `100 Trying`만 받은 상태면 `b.prov`가 false라서 CANCEL을 보내지 않는다. 대신 408을 만들어 위로 보낸다. RFC 3261 §16.8에서는 100도 provisional이므로 CANCEL을 보내야 한다. 그런데 ICT는 Proceeding 상태에서 타이머가 하나도 없다(ict.go). 그래서 그 가지의 클라이언트 트랜잭션이 끝나지 않고, `b.live`가 계속 true라서 `gc`가 rctx를 지우지 못한다. 결과적으로 **컨텍스트와 트랜잭션이 영구히 샌다** | 재현 `TestReviewTimerC100`: 하류가 100만 보내고 멈춤 → 185초 뒤 위로 408, `cancels=0`, 서버 트랜잭션이 끝난 뒤에도 `Contexts()=1`. 이후 하류가 늦게 200을 보내면 408 다음에 200이 또 올라간다. 하류가 100 직후 죽을 때마다 그 순간 진행 중이던 호 수만큼 쌓이고, MaxContexts(샤드당 5000)에 닿으면 모든 요청이 503 | 100도 `prov`로 센다(§16.7 2: 1xx마다 Timer C 재시작, 100 포함). 그러면 Timer C에서 CANCEL이 나가고 ICT의 cancelGuard(64·T1)가 트랜잭션을 끝낸다 |
+| R2 | P1 | proxy/fork.go:58-71, 338 | 3xx 재귀(`Recurse3xx`)로 가지가 MaxBranches에 닿으면 `nextGroup`이 빈 그룹으로 `answer()`를 부른다. 3xx는 finals에 넣지 않으므로 `best()==nil`이 되고 **최종 응답을 아무것도 보내지 않는다** | 재현 `TestReviewRecurseNoAnswer`(MaxBranches=2): a→302(z), z→302(y) → `up=[]`, 컨텍스트가 남는다. 기본값 10이어도 302가 10번 이어지거나, 대상 10개가 모두 302를 주면 같은 일이 생긴다. 발신 UAC는 Timer B(32초)까지 기다린 뒤 실패한다 | 재귀한 3xx도 후보 final로 보관한다. 더 갈 가지가 없으면 그 3xx를 보내고(§16.7 6), 그것도 없으면 480/408을 보낸다 |
+| R3 | P1 | proxy/fork.go:121-133, 286-300 | stateful proxy는 RFC 3263 결과에서 **첫 대상 하나만** 쓴다. 503, 전송 오류, 타임아웃이 와도 다음 주소를 시도하지 않고 `MarkFailed`도 하지 않는다. RFC 3263 §4.3과 §16.6 9는 다음 요소로 새 branch를 만들어 재시도하라고 한다. UAC 쪽은 이미 구현돼 있다(uac_locate.go `nextTarget`). 자체 규격 RSV-010/RSV-022와도 어긋난다 | 재현 `TestReviewProxyNoFailover`: 대상 `sip:bob@pool.example.net`이 10.0.5.1과 10.0.5.2로 풀림 → 첫 주소가 전송 오류 또는 503 → `sent=1`, 위로 500. SRV로 vbgw 여러 대를 묶어도 한 대가 죽으면 그쪽으로 해석되는 호가 계속 실패한다 | 가지에 `[]resolve.Target`과 인덱스를 둔다. 503, 408(made), 전송 오류가 오면 같은 가지의 다음 주소로 새 ClientTx를 연다(같은 요청, 새 branch). Locator에 `MarkFailed`를 더한다 |
+| R4 | P1 | ua/refer.go:245 | NOTIFY는 REFER의 2xx보다 먼저 올 수 있다(RFC 6665 §4.1.2.4, RFC 3515 §2.4.4). 그런데 `!r.sub`이면 481로 답한다. 481을 받은 notifier는 구독을 끝내야 하므로(RFC 6665 §4.2.2) 그 뒤의 최종 NOTIFY는 오지 않는다 | 재현 `TestReviewNotifyBefore202`: REFER 송신 → NOTIFY(100)가 먼저 도착 → `481`. UDP에서 202가 한 번 유실되기만 해도 이 순서가 된다. 전환은 실제로 성공했는데 60초 뒤 `ReferDone{Code:0}`이 되고, 봇은 전환 실패로 보고받으며 BYE도 나가지 않는다(D-20) | `r != nil && !r.done`이면 2xx 전이라도 NOTIFY를 받아 처리한다(구독 성립으로 본다). 구독을 거부하는 것은 Refer-Sub:false가 확인된 경우로만 한정한다 |
+| R5 | P1 | proxy/ 전체, cmd/sipproxy/main.go:148-158 | proxy에 PAI 신뢰 경계가 없다. 비신뢰 출처에서 온 PAI를 지우지 않고, 비신뢰 다음 홉으로 나가는 PAI도 지우지 않는다. RFC 3325 §5 위반이고, PAI-006은 "proxy 포함"이라고 명시한다. `StripPAI` 주석에는 "proxy code call it"이라고 돼 있지만 실제 호출이 없다(grep 0건) | sipproxy가 vbgw 앞의 분배기이면 vbgw의 `-trusted-peers`에는 proxy 주소가 들어간다. 그러면 proxy에 닿을 수 있는 누구든 `P-Asserted-Identity: <tel:+8210...>`를 넣어 보낼 수 있고, vbgw는 그 값을 `CallerID{Source: pai-tel}`로 봇과 CRM에 넘긴다(발신번호 위조). 배치에 따라 P0 보안 사고로 볼 수 있다 | proxy 설정에 `TrustedPeers`를 둔다. 받을 때는 비신뢰 출처의 PAI를 제거하고, 보낼 때는 다음 홉 기준으로 `StripPAI`를 적용한다(요청과 응답 모두) |
+| R6 | P1 | b2b/b2b.go:948, 647 | B 레그 최종 응답이 **코드만** A로 넘어간다(B2B-007의 "기본 그대로"). 그래서 A가 받는 401/407에는 WWW-/Proxy-Authenticate가 없다. 이는 RFC 3261 §21.4.2와 §21.4.8의 MUST 위반이다. 503도 Retry-After 없이 그대로 넘어가므로, 상위 SBC나 proxy는 vbgw 노드 자체가 서비스 불가라고 판단한다(RFC 3263 §4.3) | 재현 `TestReview407PassedBare`: 상담사 PBX가 407(챌린지 포함) → 발신 측에 `SIP/2.0 407`, Proxy-Authenticate 없음. 상담사 PBX가 503 → 발신 SBC가 vbgw 노드를 장애로 표시하고, 그 노드로 가는 다른 정상 호까지 다른 노드로 넘긴다 | 기본 매핑표를 둔다. 401/407은 480 또는 403, 503은 500 또는 480(§16.7 6의 원칙)으로 바꾼다. 나머지는 그대로 둔다. 매핑표를 설정으로 열어 둔다 |
+| R7 | P2 | proxy/fork.go:366-374 | 4xx 중에서 응답을 고를 때 401/407/415/420/484를 우선하지 않는다(§16.7 6 SHOULD) | 재현 `TestReviewPrefer401`: [404, 407] → 404를 보낸다. 인증하면 성립했을 호가 404로 끝난다(mergeAuth도 실행되지 않음) | 같은 클래스 안에서 이 코드들을 우선한다 |
+| R8 | P2 | proxy/fork.go:63-65 | Max-Breadth가 병렬 그룹보다 작으면 남는 대상을 **조용히 버린다**. RFC 5393 §5.3.3은 직렬로 보완하든지, 그렇지 않으면 440을 보내라고 한다 | 재현 `TestReviewBreadthDrop`: Max-Breadth:1, 같은 q 대상 3개 → a가 486 → b와 c는 시도하지 않고 486을 위로 보낸다 | 잘린 대상은 다음 직렬 그룹으로 넘긴다(RFC 5393은 직렬 포킹을 허용) |
+| R9 | P2 | media/relay.go:199-216 | 중계 시 출력 seq가 원본 seq를 따르지 않고 "도착 순서 카운터"다. 원본이 순서가 바뀌어 도착하면 seq와 ts의 순서가 어긋나고, 중복 패킷은 새 seq를 받는다. RFC 3550 §7 번역기 의미와 RFC 7667 §3.2.1에 어긋난다 | 재현 `TestReviewRelayReorder`: 입력 seq0/ts1000, seq2/ts1320, seq1/ts1160 → 출력 seq N, N+1, N+2의 ts가 1000, 1320, 1160. seq 기준 지터 버퍼는 20ms 프레임 두 개를 뒤바꿔 재생하고, 중복은 두 번 재생한다. 손실도 seq에서는 드러나지 않아 상대 RR의 손실률이 0으로 보고된다 | SSRC별로 seq 오프셋을 둔다(`out.Seq = in.Seq + seqOff`, 소스 SSRC가 바뀌면 다시 맞춤). 테스트 `TestRelaySameCodec`의 "연속 seq" 기대도 함께 고친다 |
+| R10 | P2 | vbg/ws/ws.go:349 | 조각난 메시지의 첫 프레임이 빈 payload이면 `append([]byte(nil))`가 nil이 된다. 그래서 다음 continuation 프레임이 "continuation without a message"(1002)로 처리된다. RFC 6455 §5.4는 길이 0 조각을 허용한다 | 재현 `TestReviewEmptyFirstFragment`: 서버가 `01 00`, `80 02 'hi'`를 보냄 → close 1002, 봇 연결이 끊김 | `c.frag = make([]byte, 0, len(payload))`로 바꾸거나, 진행 중 여부를 `fragOp != 0`으로 판단한다 |
+| R11 | P2 | vbg/ws/ws.go:283-300 | Close 프레임을 쓰고 곧바로 TCP를 닫는다. RFC 6455 §7.1.1은 클라이언트가 서버의 TCP 종료를 기다리라고 한다(SHOULD). 수신 버퍼에 오디오가 남은 상태에서 close()하면 RST가 나가고, 서버는 1000 대신 비정상 종료로 기록할 수 있다(코드 읽기로 확인, 재현 안 함) | 호 종료 때마다 봇 엔진 로그에 abnormal closure가 남는다 | close 송신 뒤 짧은 시간(예: 1초) 동안 읽으며 서버의 close나 EOF를 기다리고, 그다음 닫는다 |
+| R12 | P2 | ua/uac.go:264, b2b/b2b.go:504 | B 레그 INVITE는 Max-Forwards를 늘 70으로 새로 쓴다. A의 Max-Forwards를 줄여서 물려주지 않는다(RFC 7332 §3, B2BUA 루프). 코드 확인 | 상담사 번호 라우팅을 잘못 설정해 PBX가 B 레그를 다시 vbgw로 보내면, 홉마다 70으로 되돌아가 끝없이 호가 생긴다 | A의 Max-Forwards−1을 B에 넘기고, 0이면 483으로 거절한다 |
+| R13 | P2 | proxy/fork.go:135-140, stateless_mode.go:156-158 | 이중 Record-Route는 들어온 인터페이스를 **프로토콜로만** 고른다(`iface(inProto)`). 같은 프로토콜의 다중 홈(내부·외부 UDP), 즉 RFC 5658의 주된 용례에서는 RR이 하나만 남고 주소가 한쪽 망 것이 된다. stateless 모드는 아예 RR을 하나만 넣는다 | 지금 `cmd/sipproxy`는 주소가 하나라서 실해는 없다(라이브러리 수준의 한계) | 받은 소켓의 로컬 주소로 들어온 Iface를 고른다. stateless에도 같은 규칙을 적용한다 |
+
+## 알려진 한계 재확인 (새 발견으로 세지 않음)
+
+- 포킹된 두 번째 2xx를 Asterisk가 정리하지 않는 문제(m4-gate 4장): proxy는 2xx를 모두 올리는 것이 맞고(§16.7 4), 코드도 그렇다.
+- TLS 없음(D-23): PAI 신뢰를 UDP 출처 IP로 판단하므로 출처 위조에 약하다. R5는 이와 별개로 TLS가 있어도 남는 결함이다.
+- rfc-gap D3(모든 메서드의 Require 검사)와 D4(OPTIONS Accept)는 그대로 남아 있다.
+
+## 잘 된 점
+
+- RFC 3263: NAPTR order/preference 정렬, SIPS 강등 탐지, maddr·포트·transport 분기, SRV 가중 선택, CNAME 추적, RFC 2308의 min(SOA TTL, MINIMUM) 음성 캐시, 응답 ID·질문 대조(RFC 5452)가 정확하다. UAC 장애 넘김은 같은 CSeq에 새 branch로 하고, 재전송·ACK·CANCEL은 트랜잭션의 dst에 고정돼 있다.
+- §16.11 stateless branch에 맨 위 Via branch와 Request-URI는 넣고 To 태그와 메서드는 뺐다. 그래서 CANCEL과 비2xx ACK가 INVITE와 같은 branch를 받는다. stateful 쪽 2xx ACK도 결정적 branch로 재전송 일관성을 지킨다.
+- RFC 3891 Replaces: 다이얼로그 없음 481, 이미 끝남 603, early-only와 확정 486, 받은 early 다이얼로그 481, 여러 헤더 400을 규격대로 처리한다. Refer-To URI 헤더 이스케이프(hnv-unreserved)도 맞다.
+- RFC 6455 클라이언트: 프레임마다 새 마스크 키, 최소 길이 인코딩 검사, 제어 프레임 125바이트·FIN 검사, 금지 close 코드(1005/1006/1004) 처리, UTF-8 검사, 조각 사이 제어 프레임 허용이 꼼꼼하다. gRPC는 Trailers-Only, HTTP→gRPC 상태 매핑, 압축 플래그, grpc-message 퍼센트 디코딩까지 처리한다.
+- RFC 4733 중계: 이벤트 PT를 상대 레그의 PT로 바꾸고, 오디오와 같은 ts 오프셋을 쓰며 marker를 보존한다. 상대가 telephone-event를 협상하지 않았으면 버린다.

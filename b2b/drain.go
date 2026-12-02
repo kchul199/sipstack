@@ -42,6 +42,7 @@ func (st *state) agentCall() bool {
 // Drain starts the graceful stop on this shard; done gets the counts, on the shard.
 func (b *B2B) Drain(soft time.Duration, done func(DrainCount)) {
 	b.post(b.shardID(), func() {
+		b.draining = true
 		var n DrainCount
 		for _, st := range b.st {
 			switch {

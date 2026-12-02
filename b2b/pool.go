@@ -25,11 +25,13 @@ type MediaPool struct {
 	OnEvent func(callID, mid, op string, args json.RawMessage)
 	Nodes   []*MediaNode // each with its Dial; the pool dials again after a loss
 
-	mu     sync.Mutex
-	where  map[string]*MediaNode // mid -> process
-	callOf map[string]string     // mid -> SIP Call-ID
-	byCall map[string]*MediaNode // SIP Call-ID -> process of its first leg
-	Stats  struct {
+	mu       sync.Mutex
+	where    map[string]*MediaNode // mid -> process
+	callOf   map[string]string     // mid -> SIP Call-ID
+	byCall   map[string]*MediaNode // SIP Call-ID -> process of its first leg
+	inflight map[string]int        // mid -> allocs in flight (function review F2)
+	gone     map[string]bool       // mids released while an alloc was in flight
+	Stats    struct {
 		Lost, Reconnects, Synced, Ended, Failovers, NoMedia atomic.Uint64
 	}
 }
@@ -44,18 +46,23 @@ type MediaNode struct {
 	busy int  // calls (mids) on it
 	Down atomic.Bool
 	bot  atomic.Value // string: the process's bot engine health ("ok", "down", "none")
+	full atomic.Bool  // from the last poll: draining or at its call limit (service review V3)
 }
 
-var errNoMedia = errors.New("b2b: no media process available")
+var (
+	errNoMedia  = errors.New("b2b: no media process available")
+	errReleased = errors.New("b2b: leg released before its ports came")
+)
 
 // Run connects every node and keeps it connected until ctx ends.
 func (p *MediaPool) Run(ctx context.Context) {
 	p.where, p.callOf, p.byCall = map[string]*MediaNode{}, map[string]string{}, map[string]*MediaNode{}
+	p.inflight, p.gone = map[string]int{}, map[string]bool{}
 	if p.Grace <= 0 {
 		p.Grace = 2 * time.Second
 	}
 	for _, n := range p.Nodes {
-		n.mm.OnEvent = p.OnEvent
+		n.mm.OnEvent = p.fromNode(n)
 		n.Down.Store(true)
 		go p.keep(ctx, n)
 	}
@@ -75,11 +82,16 @@ func (p *MediaPool) poll(ctx context.Context) {
 				continue
 			}
 			var res struct {
-				Bot string `json:"bot"`
+				Bot      string `json:"bot"`
+				Calls    int    `json:"calls"`
+				MaxCalls int    `json:"max_calls"`
+				Draining bool   `json:"draining"`
 			}
 			qctx, cancel := context.WithTimeout(ctx, time.Second)
 			if err := c.Do(qctx, "stats", "", nil, &res); err == nil {
 				n.bot.Store(res.Bot)
+				// a leg pair needs two: one free slot is not room for a call
+				n.full.Store(res.Draining || (res.MaxCalls > 0 && res.Calls+2 > res.MaxCalls))
 			}
 			cancel()
 		}
@@ -101,6 +113,21 @@ func (p *MediaPool) BotUp() int {
 			continue
 		}
 		if b, _ := n.bot.Load().(string); b == "ok" {
+			k++
+		}
+	}
+	return k
+}
+
+// Accepting is the number of connected media processes that, at the last
+// poll, were neither draining nor full (readiness, service review V3). A
+// process not polled yet counts as accepting.
+func (p *MediaPool) Accepting() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	k := 0
+	for _, n := range p.Nodes {
+		if n.up && !n.full.Load() {
 			k++
 		}
 	}
@@ -281,6 +308,27 @@ func movable(err error) bool {
 	return errors.Is(err, mctl.ErrTimeout) || errors.Is(err, mctl.ErrClosed)
 }
 
+// fromNode passes on the events of n's legs. An event for a leg that lives
+// on another process is from a late alloc on n that the pool gave up on (it
+// moved the leg on, MCT-012): it is dropped and that stray leg released on
+// n, or its lease running out would end the call (function review F1).
+func (p *MediaPool) fromNode(n *MediaNode) func(callID, mid, op string, a json.RawMessage) {
+	return func(callID, mid, op string, a json.RawMessage) {
+		p.mu.Lock()
+		at := p.where[mid]
+		p.mu.Unlock()
+		if at != nil && at != n {
+			if op != "released" {
+				n.mm.Release(mid, "")
+			}
+			return
+		}
+		if p.OnEvent != nil {
+			p.OnEvent(callID, mid, op, a)
+		}
+	}
+}
+
 // Alloc leases a port pair on a process (MCT-011, MCT-012).
 func (p *MediaPool) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 	if n := p.node(mid); n != nil { // a renewal (lease) goes where the leg is
@@ -298,7 +346,26 @@ func (p *MediaPool) alloc(mid, callID string, tried map[*MediaNode]bool, fn func
 		return
 	}
 	tried[n] = true
+	p.mu.Lock()
+	p.inflight[mid]++
+	p.mu.Unlock()
 	n.mm.Alloc(mid, callID, func(a netip.Addr, port int, err error) {
+		p.mu.Lock()
+		if p.inflight[mid]--; p.inflight[mid] <= 0 {
+			delete(p.inflight, mid)
+		}
+		gone := p.gone[mid]
+		if gone && p.inflight[mid] == 0 {
+			delete(p.gone, mid)
+		}
+		p.mu.Unlock()
+		if gone { // released while we waited: the leg is not wanted (function review F2)
+			if err == nil {
+				n.mm.Release(mid, "")
+			}
+			fn(netip.Addr{}, 0, errReleased)
+			return
+		}
 		if err != nil {
 			if movable(err) && len(tried) < len(p.Nodes) {
 				p.Stats.Failovers.Add(1)
@@ -397,6 +464,9 @@ func (p *MediaPool) Record(mid string, on bool) {
 func (p *MediaPool) Release(mid, reason string) {
 	p.mu.Lock()
 	n := p.where[mid]
+	if n == nil && p.inflight[mid] > 0 {
+		p.gone[mid] = true // the alloc in flight releases it when it answers
+	}
 	up := n != nil && n.up
 	p.forget(mid)
 	p.mu.Unlock()

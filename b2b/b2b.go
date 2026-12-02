@@ -45,6 +45,15 @@ type Config struct {
 	OrphanAfter    time.Duration // a pair with one live leg is ended after this (default 32 s, B2B-018)
 	MaxLegs        int           // legs (A and B) on this shard at most (0: 20000); over it 503 (B2B-016)
 	Record         bool          // record every bridge (two-channel WAV at the media process, ANC-013)
+	// TransferHosts are the hosts a bot may transfer to, besides the caller's
+	// side (the host of A's remote target). A target elsewhere, or with URI
+	// headers, is refused: the bot link is not a way to place calls anywhere
+	// (security review S2).
+	TransferHosts []string
+	// BotLostTarget, when set, is where a call goes (bridged, like a bot's
+	// bridge transfer) when its bot engine is lost mid-call; empty: the call
+	// ends with BYE (VBG-010 policy, function review F4).
+	BotLostTarget string
 }
 
 // B2B joins incoming calls to outgoing ones. It is the ua.Handler of one shard.
@@ -55,6 +64,8 @@ type B2B struct {
 	remote map[string]*remoteA // replacing A legs answered on this shard, by their Call-ID
 	peers  []*B2B
 	Stats  LegStats
+	// draining: Drain ran on this shard (only touched on the shard)
+	draining bool
 }
 
 // LegStats are the B2BUA's leg counters (B2B-019). Calls in progress are
@@ -66,6 +77,7 @@ type LegStats struct {
 	Orphans, Replaced, MediaLost, BotCalls atomic.Uint64
 	// graceful stop (drain.go)
 	DrainRejected, BotNotified, HandedOff, HandoffFailed, Farewells atomic.Uint64
+	TransfersRefused                                                atomic.Uint64 // bot targets outside TransferHosts (security review S2)
 }
 
 // Sweep ends pairs left with one live leg for OrphanAfter (B2B-018). It runs
@@ -86,7 +98,7 @@ func (b *B2B) Sweep(now time.Time) {
 		}
 		if now.Sub(st.orphanSince) >= after {
 			b.Stats.Orphans.Add(1)
-			b.cfg.Log.Info("b2b: orphan pair cleaned")
+			b.lg(st).Info("b2b: orphan pair cleaned")
 			b.hangupBoth(st, "orphan")
 		}
 	}
@@ -191,6 +203,7 @@ type state struct {
 	ringOut     bool      // the B leg rang too long: we cancelled it (B2B-015)
 	orphanSince time.Time // first seen with one live leg (B2B-018)
 	handoff     int       // drain: 1 the agent call is being handed to the caller's side, 2 that failed
+	botLost     bool      // the bot engine is gone; a bridge to BotLostTarget is the call's last chance
 	farewell    bool      // drain: the farewell is playing, BYE follows
 }
 
@@ -452,7 +465,7 @@ func (b *B2B) attach(aCallID, newID string) {
 		if st := b.st[p]; st != nil && !st.ended {
 			st.moving, st.aRemote = false, newID
 			b.Stats.Replaced.Add(1)
-			b.cfg.Log.Info("b2b: A leg replaced")
+			b.lg(st).Info("b2b: A leg replaced", "new_call_id", newID)
 			return
 		}
 	}
@@ -556,6 +569,9 @@ func (b *B2B) dropConsult(st *state) {
 	if st.b != nil {
 		_ = st.b.Hangup()
 	}
+	// the leg table must see B over too, or the next transfer's AddB is
+	// refused (design review D2)
+	st.p.Set(st.p.B, Ended, "consultation dropped", 0)
 	st.botBridge, st.attended, st.b, st.bDlg = false, false, nil, nil
 	if st.midB != "" {
 		b.cfg.Media.Release(st.midB, "")
@@ -577,7 +593,7 @@ func (b *B2B) ringLimit(st *state, oc *ua.OutCall, aCallID string) {
 			}
 			st.ringOut = true
 			b.Stats.RingTimeouts.Add(1)
-			b.cfg.Log.Info("b2b: B leg ring timeout")
+			b.lg(st).Info("b2b: B leg ring timeout")
 			_ = oc.Cancel()
 		})
 	})
@@ -588,10 +604,20 @@ func (b *B2B) ringLimit(st *state, oc *ua.OutCall, aCallID string) {
 // with the bot, which hears the result (VBG-006).
 func (b *B2B) bFailed(st *state, code int, reason string) {
 	if !st.botBridge || !st.answered() {
-		b.fail(st, code, reason)
+		b.fail(st, aStatus(code), reason)
 		return
 	}
+	st.p.Set(st.p.B, Ended, reason, code) // design review D2
 	st.botBridge, st.b, st.bDlg = false, nil, nil
+	if st.botLost { // no bot to go back to
+		if st.midB != "" {
+			b.cfg.Media.Release(st.midB, "")
+			st.midB = ""
+		}
+		st.endReason = "media_error"
+		b.hangupBoth(st, "bot lost, transfer failed")
+		return
+	}
 	if st.midB != "" {
 		b.cfg.Media.Release(st.midB, "")
 		st.midB = ""
@@ -646,7 +672,7 @@ func (b *B2B) fail(st *state, code int, reason string) {
 	if !st.a.Final() {
 		_ = st.a.Reject(code)
 	}
-	b.cfg.Log.Info("b2b: call failed", "code", code, "reason", reason)
+	b.lg(st).Info("b2b: call failed", "code", code, "reason", reason)
 	b.finish(st)
 }
 
@@ -687,7 +713,7 @@ func (b *B2B) hangupBoth(st *state, reason string) {
 	} else if !st.a.Final() {
 		_ = st.a.Reject(480)
 	}
-	b.cfg.Log.Info("b2b: call ended", "reason", reason)
+	b.lg(st).Info("b2b: call ended", "reason", reason)
 	b.finish(st)
 }
 
@@ -747,7 +773,15 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 	case "bot_hangup": // VBG-007: the bot ends the call
 		st.endReason = "bot_hangup"
 		b.hangupBoth(st, "bot hangup")
-	case "bot_lost": // VBG-010: default policy, end the call without notice
+	case "bot_lost": // VBG-010: policy: to BotLostTarget if set, else end the call without notice
+		if t := b.cfg.BotLostTarget; t != "" && st.b == nil && !st.botBridge && st.answered() {
+			st.botLost = true
+			raw, _ := json.Marshal(map[string]string{"target": t, "mode": "bridge"})
+			b.botTransfer(st, raw)
+			if st.botBridge {
+				return
+			}
+		}
 		st.endReason = "media_error"
 		b.hangupBoth(st, "bot lost")
 	case "bot_transfer":
@@ -821,7 +855,17 @@ func (b *B2B) botTransfer(st *state, raw json.RawMessage) {
 	}
 	target := a.Target
 	if !strings.HasPrefix(target, "sip:") && !strings.HasPrefix(target, "sips:") && !strings.HasPrefix(target, "tel:") {
+		if st.aDlg == nil { // the caller's leg moved to another shard (Replaces): its side is not known here (function review F6)
+			b.cfg.Media.TransferResult(st.midA, false, 0, "give the transfer target as a URI")
+			return
+		}
 		target = "sip:" + target + "@" + st.aDlg.RemoteTarget.Host // a number: at the caller's side
+	}
+	if why := b.transferRefused(st, target); why != "" {
+		b.Stats.TransfersRefused.Add(1)
+		b.lg(st).Warn("b2b: bot transfer refused", "why", why)
+		b.cfg.Media.TransferResult(st.midA, false, 403, why)
+		return
 	}
 	aCallID, _ := st.a.Req.CallID()
 	switch a.Mode {
@@ -854,6 +898,29 @@ func (b *B2B) botTransfer(st *state, raw json.RawMessage) {
 	default:
 		b.cfg.Media.TransferResult(st.midA, false, 0, "unknown mode")
 	}
+}
+
+// transferRefused says why a bot's transfer target is not allowed ("" if it is).
+func (b *B2B) transferRefused(st *state, target string) string {
+	if strings.HasPrefix(target, "tel:") {
+		return "" // a number: routed at the caller's side
+	}
+	u, err := syntax.ParseURI(target)
+	if err != nil {
+		return "bad target"
+	}
+	if len(u.Headers) > 0 {
+		return "target has URI headers"
+	}
+	if st.aDlg != nil && strings.EqualFold(u.Host, st.aDlg.RemoteTarget.Host) {
+		return ""
+	}
+	for _, h := range b.cfg.TransferHosts {
+		if strings.EqualFold(u.Host, h) {
+			return ""
+		}
+	}
+	return "target host not allowed"
 }
 
 // bHandler is the ua.CallHandler of a B leg.
@@ -918,8 +985,16 @@ func (h *bHandler) OnAnswered(c *ua.OutCall, d *ua.Dialog, resp *syntax.Message)
 				}
 				if b.cfg.Record {
 					b.cfg.Media.Record(st.midA, true) // channel 1 the caller, 2 the agent
-					b.cfg.Log.Info("b2b: recording", "file", st.midA+".wav")
+					b.lg(st).Info("b2b: recording", "file", st.midA+".wav")
 				}
+				// an agent call that began during the drain (the bot handed the
+				// caller over after its shutdown notice) is handed off like the
+				// ones there at the start (D-36, function review F3)
+				b.post(aCallID, func() {
+					if b.draining && !st.ended && st.handoff == 0 && st.agentCall() && st.aRemote == "" && st.aDlg != nil {
+						b.handOff(st)
+					}
+				})
 			})
 		})
 	})
@@ -945,7 +1020,32 @@ func (h *bHandler) OnFailed(_ *ua.OutCall, code int, reason string) {
 		code = 408 // no answer from B, or it rang too long (B2B-015)
 		st.ringOut = false
 	}
-	h.b.bFailed(st, code, "b: "+reason) // the status goes to A as is (B2B-007)
+	h.b.bFailed(st, code, "b: "+reason) // the status goes to A (B2B-007), mapped by aStatus
+}
+
+// lg is the logger for one pair: the A leg's Call-ID and the media call ID
+// on every line, so a call can be followed through an incident (service
+// review V5, LOG-006).
+func (b *B2B) lg(st *state) *slog.Logger {
+	cid, _ := st.a.Req.CallID()
+	// the field names of obs.For (b2b does not import obs, design chapter 3)
+	return b.cfg.Log.With("module", "b2b", "call_id", cid, "branch", "-", "shard", b.cfg.Shard, "mid", st.midA)
+}
+
+// aStatus is the status A gets for B's failure. B's status goes on as is,
+// except where it would mean something else on A's side (rfc review R6):
+// 401/407 are a challenge to us, not to the caller, and carry no challenge
+// header for A (RFC 3261 §21.4.2: a 401 MUST have one), so A gets 403; a
+// 503 from B would tell the caller's proxy that we are down (§21.5.4), so A
+// gets 500, as a proxy does (§16.7).
+func aStatus(code int) int {
+	switch code {
+	case 401, 407:
+		return 403
+	case 503:
+		return 500
+	}
+	return code
 }
 
 func (h *bHandler) OnEnded(c *ua.OutCall, reason string) {
@@ -953,7 +1053,8 @@ func (h *bHandler) OnEnded(c *ua.OutCall, reason string) {
 	if c != st.b {
 		return // a consultation call we dropped already
 	}
-	st.b = nil       // over already
+	st.b = nil // over already
+	st.p.Set(st.p.B, Ended, reason, 0)
 	if st.attended { // replaced at the agent during an attended transfer: wait for the REFER result
 		st.bDlg = nil
 		if st.midB != "" {

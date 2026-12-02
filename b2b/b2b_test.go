@@ -314,6 +314,24 @@ func TestBridgeCall(t *testing.T) {
 	waitFor(t, "table empty", func() bool { return g.b2bOf("call-1@x").Table.Len() == 0 })
 }
 
+// B's 401/407 and 503 mean something else on A's side: A gets 403 and 500
+// (rfc review R6); other codes go on as they are.
+// req: B2B-007
+func TestAgentStatusMapping(t *testing.T) {
+	for _, c := range []struct{ b, a int }{{407, 403}, {401, 403}, {503, 500}, {486, 486}, {603, 603}} {
+		if got := aStatus(c.b); got != c.a {
+			t.Errorf("%d -> %d, want %d", c.b, got, c.a)
+		}
+	}
+	g := newB2B(t, true)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 407, "Proxy-Authenticate: Digest realm=\"pbx\", nonce=\"n\"\r\n", ""))
+	if m, _ := recv(t, g.caller, "SIP/2.0 403"); m == "" {
+		t.Fatal("407 of B not answered with 403 to A")
+	}
+}
+
 // req: B2B-007, B2B-009
 func TestAgentFailsAndAgentHangsUp(t *testing.T) {
 	g := newB2B(t, true)
@@ -536,6 +554,70 @@ func TestBotAttendedTransfer(t *testing.T) {
 	g.send(g.caller, bfrom.String(), reply(bye, 200, "", ""))
 	waitFor(t, "result ok", func() bool { return g.media.has("result c-5-1 true 200") == 1 })
 	waitFor(t, "release transferred", func() bool { return g.media.has("release c-5-1 transferred") == 1 })
+}
+
+// A bot may transfer only to the caller's side or to TransferHosts, and
+// never with URI headers (security review S2): other targets get a 403
+// result and no INVITE or REFER goes out.
+// req: VBG-006
+func TestBotTransferTargetPolicy(t *testing.T) {
+	g := botRig(t)
+	g.connectBot(t)
+	for i, target := range []string{"sip:1900@10.9.9.9", "sip:1002@127.0.0.1?Call-Info=x"} {
+		g.event("call-1@x", "c-5-1", "bot_transfer", `{"target":"`+target+`","mode":"bridge"}`)
+		want := i + 1
+		waitFor(t, "refused "+target, func() bool { return g.media.has("result c-5-1 false 403") == want })
+	}
+	if n := g.b2bOf("call-1@x").Stats.TransfersRefused.Load(); n != 2 {
+		t.Fatalf("refused %d", n)
+	}
+}
+
+// VBG-010 policy: with BotLostTarget set, a call whose bot engine is lost
+// is bridged there instead of ended; when that fails too, the call ends
+// (function review F4).
+// req: VBG-010
+func TestBotLostPolicy(t *testing.T) {
+	g := botRig(t)
+	agent := g.agent.LocalAddr().String() // known only once the rig exists
+	for _, x := range g.tus {
+		x.b.cfg.BotLostTarget = "sip:1002@" + agent
+	}
+	g.connectBot(t)
+	g.event("call-1@x", "c-5-1", "bot_lost", `{"cause":"closed"}`)
+	inv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(inv, 486, "", ""))
+	bye, bfrom := recv(t, g.caller, "BYE")
+	g.send(g.caller, bfrom.String(), reply(bye, 200, "", ""))
+	waitFor(t, "release media_error", func() bool { return g.media.has("release c-5-1 media_error") == 1 })
+}
+
+// After an attended transfer fails (the caller's side rejects the REFER),
+// the consultation call is dropped and the bot can transfer again: the
+// second try places a new call to the agent instead of failing with 503
+// (design review D2: the old B leg stayed active in the leg table).
+// req: VBG-006, B2B-007
+func TestBotAttendedTransferRetryAfterFailure(t *testing.T) {
+	g := botRig(t)
+	g.connectBot(t)
+	agent := g.agent.LocalAddr().String()
+	g.event("call-1@x", "c-5-1", "bot_transfer", `{"target":"sip:1002@`+agent+`","mode":"attended"}`)
+	inv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(inv, 200, "Contact: <sip:1002@"+agent+">\r\nContent-Type: application/sdp\r\n", sdpBody(31000, "sendrecv")))
+	recv(t, g.agent, "ACK")
+	ref, rfrom := recv(t, g.caller, "REFER")
+	g.send(g.caller, rfrom.String(), reply(ref, 603, "", ""))
+	waitFor(t, "result 603", func() bool { return g.media.has("result c-5-1 false 603") == 1 })
+	bye, bfrom := recv(t, g.agent, "BYE") // the consultation call is dropped
+	g.send(g.agent, bfrom.String(), reply(bye, 200, "", ""))
+	g.event("call-1@x", "c-5-1", "bot_transfer", `{"target":"sip:1002@`+agent+`","mode":"attended"}`)
+	inv2, _ := recv(t, g.agent, "INVITE")
+	if hdr(inv2, "Call-ID") == hdr(inv, "Call-ID") {
+		t.Fatal("second transfer reused the first Call-ID")
+	}
+	if g.media.has("result c-5-1 false 503") != 0 {
+		t.Fatal("second transfer refused with 503")
+	}
 }
 
 // A PBX moves the caller of a bot call to a new dialog with an INVITE
@@ -773,6 +855,27 @@ func TestDrainHandsOffAgentCall(t *testing.T) {
 	waitFor(t, "release handed_off", func() bool { return g.media.has("release c-5-1 handed_off") == 1 })
 	if g.b2bOf("call-1@x").Stats.HandedOff.Load() != 1 {
 		t.Fatal("not counted")
+	}
+}
+
+// Drain: a bot that hears shutdown and bridges the caller to an agent makes
+// an agent call during the drain; it is handed off with REFER and Replaces
+// like the ones there at the start (D-36, function review F3).
+// req: HAA-003
+func TestDrainBotBridgeIsHandedOff(t *testing.T) {
+	g := botRig(t)
+	g.connectBot(t)
+	if n := drainAll(g, time.Minute); n.Notified != 1 {
+		t.Fatalf("drain %+v", n)
+	}
+	agent := g.agent.LocalAddr().String()
+	g.event("call-1@x", "c-5-1", "bot_transfer", `{"target":"sip:1002@`+agent+`","mode":"bridge"}`)
+	inv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(inv, 200, "Contact: <sip:1002@"+agent+">\r\nContent-Type: application/sdp\r\n", sdpBody(31000, "sendrecv")))
+	recv(t, g.agent, "ACK")
+	ref, _ := recv(t, g.caller, "REFER")
+	if rt := hdr(ref, "Refer-To"); !strings.Contains(rt, "?Replaces="+strings.ReplaceAll(hdr(inv, "Call-ID"), "@", "%40")) {
+		t.Fatalf("Refer-To %s", rt)
 	}
 }
 

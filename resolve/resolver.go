@@ -64,10 +64,13 @@ type Config struct {
 	// negative lifetime without SOA (30 s), how long a failed target is put last (30 s).
 	CacheMax           int
 	NegMax, NegDefault time.Duration
-	FailHold           time.Duration
-	AllowLoopback      bool
-	Now                func() time.Time
-	Rand               func() float64
+	// MaxTTL caps a positive answer's lifetime (default 1 day), so one forged
+	// or mistaken answer cannot stay until restart (security review S4).
+	MaxTTL        time.Duration
+	FailHold      time.Duration
+	AllowLoopback bool
+	Now           func() time.Time
+	Rand          func() float64
 }
 
 // Stats are the counters of a Resolver.
@@ -121,6 +124,7 @@ func New(cfg Config) *Resolver {
 	defd(&cfg.Timeout, 4*time.Second)
 	defd(&cfg.NegMax, 300*time.Second)
 	defd(&cfg.NegDefault, 30*time.Second)
+	defd(&cfg.MaxTTL, 24*time.Hour)
 	defd(&cfg.FailHold, 30*time.Second)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -589,12 +593,20 @@ func (r *Resolver) entryFor(m *Message, name string, t Type, now time.Time) entr
 		cur = next
 	}
 	if len(keep) > 0 {
-		return entry{rrs: keep, expires: now.Add(time.Duration(ttl) * time.Second)}
+		if ttl >= 1<<31 { // RFC 2181 §8: a TTL with the top bit set is 0
+			ttl = 0
+		}
+		life := min(time.Duration(ttl)*time.Second, r.cfg.MaxTTL)
+		return entry{rrs: keep, expires: now.Add(life)}
 	}
 	neg := r.cfg.NegDefault
 	for _, rr := range m.Authority {
 		if rr.Type == TypeSOA {
-			neg = time.Duration(min(rr.TTL, rr.Minimum)) * time.Second
+			n := min(rr.TTL, rr.Minimum)
+			if n >= 1<<31 { // RFC 2181 §8
+				n = 0
+			}
+			neg = time.Duration(n) * time.Second
 		}
 	}
 	if neg > r.cfg.NegMax {

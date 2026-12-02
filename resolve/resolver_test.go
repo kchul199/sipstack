@@ -292,6 +292,32 @@ func TestCacheTTLNegativeAndFailedTargets(t *testing.T) {
 	}
 }
 
+// A huge TTL is capped (MaxTTL, default a day) and one with the top bit set
+// counts as 0 (RFC 2181 §8), so a forged answer cannot stay until restart
+// (security review S4).
+// req: RSV-012
+func TestCacheTTLCapped(t *testing.T) {
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	z := newZone()
+	z.add(RR{Name: "big.example", Type: TypeA, TTL: 0x7fffffff, Addr: netip.MustParseAddr("192.0.2.1")})
+	z.add(RR{Name: "neg.example", Type: TypeA, TTL: 0x80000001, Addr: netip.MustParseAddr("192.0.2.2")})
+	r := New(Config{DNS: z, Now: clock})
+	resolveT(t, r, "sip:big.example:5060")
+	resolveT(t, r, "sip:neg.example:5060")
+	asked := z.count()
+	resolveT(t, r, "sip:neg.example:5060")
+	if z.count() == asked {
+		t.Fatal("a TTL with the top bit set was cached")
+	}
+	asked = z.count()
+	now = now.Add(24*time.Hour + time.Second)
+	resolveT(t, r, "sip:big.example:5060")
+	if z.count() == asked {
+		t.Fatal("TTL not capped at a day")
+	}
+}
+
 // req: RSV-014, RSV-015
 func TestLookupNeverBlocksAndLimits(t *testing.T) {
 	z := newZone()

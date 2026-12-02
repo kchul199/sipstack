@@ -50,6 +50,9 @@ type Config struct {
 type Stats struct {
 	Allocs, Starts, Releases, LeaseExpired, Renewed, Orphans, Refused atomic.Uint64
 	Recordings                                                        atomic.Uint64
+	// recordings that could not start or whose file could not be finished
+	// (disk full, permissions; service review V6)
+	RecordFailed atomic.Uint64
 	// of released calls (lab diagnosis): RTP in, in but not played (another
 	// payload type, comfort noise), silence frames for gaps, RTP out, farewell frames
 	RxPackets, RxBadPT, RxCN, RxFilled, TxPackets, FarewellFrames atomic.Uint64
@@ -159,7 +162,15 @@ func epochOf(id string) (uint64, bool) {
 		return 0, false
 	}
 	e, err := strconv.ParseUint(parts[1], 10, 64)
-	return e, err == nil
+	if err != nil {
+		return 0, false
+	}
+	// the call ID names the recording file: only digits after the epoch
+	// (security review S6: "c-1-../../x" wrote outside RecordDir)
+	if _, err := strconv.ParseUint(parts[2], 10, 64); err != nil {
+		return 0, false
+	}
+	return e, true
 }
 
 func bad(msg string) *mctl.Error { return &mctl.Error{Code: mctl.ErrBadArgs, Msg: msg} }
@@ -199,7 +210,7 @@ func (s *Server) cmd(c *mctl.Conn, m *mctl.Msg) (any, *mctl.Error) {
 	case "stats":
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return map[string]any{"calls": len(s.calls), "draining": s.draining, "ports_used": s.cfg.Pool.InUse(), "bot": s.botHealth()}, nil
+		return map[string]any{"calls": len(s.calls), "max_calls": s.cfg.MaxCalls, "draining": s.draining, "ports_used": s.cfg.Pool.InUse(), "bot": s.botHealth()}, nil
 	case "drain":
 		var a onArgs
 		_ = json.Unmarshal(m.A, &a)
@@ -433,6 +444,8 @@ func (s *Server) start(x *call, a startArgs) *mctl.Error {
 	}
 	x.lease.Stop()
 	if a.RxTimeout > 0 {
+		// the session was made at alloc, before the timeout was known (design review D1)
+		x.s.SetRxTimeout(time.Duration(a.RxTimeout) * time.Second)
 		x.s.SetWatch(true)
 	}
 	x.s.Run()
@@ -603,6 +616,7 @@ func (s *Server) startRec(x *call) *mctl.Error {
 	}
 	rec, err := media.NewWAVRecorder(filepath.Join(s.cfg.RecordDir, x.id+".wav"), s.cfg.RecordMax)
 	if err != nil {
+		s.Stats.RecordFailed.Add(1)
 		return &mctl.Error{Code: mctl.ErrBadArgs, Msg: "record: " + err.Error()}
 	}
 	x.rec = rec
@@ -624,7 +638,9 @@ func (s *Server) stopRec(x *call) (string, float64) {
 		x.relay.SetTap(nil)
 	}
 	secs := x.rec.Seconds()
-	_ = x.rec.Close()
+	if err := x.rec.Close(); err != nil {
+		s.Stats.RecordFailed.Add(1)
+	}
 	x.rec = nil
 	return x.id + ".wav", secs
 }
@@ -674,7 +690,7 @@ func (s *Server) release(x *call, reason string, code int) {
 		s.Stats.RxFilled.Add(st.RxFilled.Load())
 		s.Stats.TxPackets.Add(st.TxPackets.Load())
 		if p := x.fare.Load(); p != nil {
-			s.Stats.FarewellFrames.Add(uint64(min(p.pos, len(p.pcm)) / media.FrameSamples))
+			s.Stats.FarewellFrames.Add(uint64(p.played() / media.FrameSamples))
 		}
 		_ = x.s.Close()
 	}

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -88,14 +89,48 @@ func main() {
 	maxCalls := flag.Int("max-calls", 2000, "calls at most; over it new INVITEs get 503, /readyz says overloaded from 90 % (HAA-002)")
 	drain := flag.Duration("drain", 120*time.Second, "on SIGTERM (hard time): calls still up then, except those bridged to an agent, hear the farewell and get BYE (HAA-004; 0: stop at once)")
 	drainSoft := flag.Duration("drain-soft", 60*time.Second, "on SIGTERM: the bot is told to finish within this; bot calls still up then hear the farewell and get BYE")
+	maxTx := flag.Int("max-tx", 0, "live SIP transactions per shard at most; over it 503 (0: the stack default, docs/sizing.md)")
+	srcRate := flag.Float64("src-rate", 0, "max SIP messages per second per source address, 0 = off")
+	srcBurst := flag.Int("src-burst", 0, "burst of that limit (default 2*rate)")
+	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never rate-limited (the PBX/SBC)")
+	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail and start the drain, so the node is restarted (operations-faults.md; 0: off)")
+	botLost := flag.String("bot-lost", "", "URI a call is bridged to when its bot engine is lost mid-call (VBG-010; empty: BYE). Its host is allowed as a transfer target")
+	transferTo := flag.String("transfer-to", "", "comma-separated hosts a bot may transfer to, besides the caller's side and the -agent host (security review S2)")
+	open := flag.Bool("open", false, "accept INVITEs from anyone when -trusted-peers is empty on a non-loopback -listen (lab only; security review S3)")
 	drainAgent := flag.Duration("drain-agent", 5*time.Minute, "on SIGTERM: agent calls that could not be handed to the caller's side get the farewell and BYE after this")
 	flag.Parse()
 
+	var transferHosts []string
 	if *agent != "" { // a bad target would turn every call into 503 (lab 20261202-100943)
-		if _, err := syntax.ParseURI(strings.ReplaceAll(*agent, "{user}", "x")); err != nil {
+		u, err := syntax.ParseURI(strings.ReplaceAll(*agent, "{user}", "x"))
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "bad -agent URI:", *agent, err)
 			os.Exit(2)
 		}
+		// a host name needs DNS servers, or every call fails with 503 while
+		// /readyz says ready (service review V4)
+		if _, err := netip.ParseAddr(u.Host); err != nil && *dns == "" {
+			fmt.Fprintln(os.Stderr, "-agent host", u.Host, "is a name: give -dns")
+			os.Exit(2)
+		}
+		transferHosts = append(transferHosts, u.Host)
+	}
+	for _, h := range strings.Split(*transferTo, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			transferHosts = append(transferHosts, h)
+		}
+	}
+	if *botLost != "" {
+		u, err := syntax.ParseURI(*botLost)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bad -bot-lost URI:", err)
+			os.Exit(2)
+		}
+		transferHosts = append(transferHosts, u.Host)
+	}
+	if err := checkPeers(*listen, *trusted, *open); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	lg := obs.Discard()
 	if *logLevel != "off" {
@@ -154,11 +189,22 @@ func main() {
 	var uacs []*ua.UAC
 	var st *transaction.Stack
 	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
+	// fault isolation: too many panics mark the process unhealthy and drain it
+	// (service review V7); the admin server, made later, reads fatal
+	var fatal atomic.Bool
+	sigSelf := make(chan os.Signal, 1)
+	fault := transaction.FaultConfig{ShutdownAfter: *fatalPanics, ShutdownWindow: time.Minute, OnFatal: func() {
+		fatal.Store(true)
+		fmt.Fprintln(os.Stderr, "vbgw: too many panics, draining for a restart")
+		sigSelf <- syscall.SIGTERM
+	}}
 	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
+		Timers: transaction.Config{MaxTransactions: *maxTx}, Fault: fault,
+		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			t := &tu{}
 			cfg := b2b.Config{Media: mm, Mids: mids, Post: post, Shard: i, Shards: *shards, Host: host, Log: lg,
-				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record}
+				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost}
 			from := "sip:vbgw@" + adv
 			// the agent sees the customer's number (the B leg's PAI carries it too, B2B-004)
 			fromFor := func(c *ua.Call) string {
@@ -249,9 +295,23 @@ func main() {
 			if botOnly {
 				botUp = mm.BotUp()
 			}
-			return notReady(mm.Up(), botUp, callsNow(), *maxCalls)
+			if why := notReady(mm.Up(), botUp, callsNow(), *maxCalls); why != "" {
+				return why
+			}
+			if mm.Accepting() == 0 {
+				return "media full or draining"
+			}
+			return ""
 		}
 		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
+		go func() {        // OnFatal runs on a shard: the admin learns it here
+			for range time.Tick(time.Second) {
+				if fatal.Load() {
+					adm.SetFatal()
+					return
+				}
+			}
+		}()
 		go func() {
 			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
 				fmt.Fprintln(os.Stderr, "admin:", err)
@@ -292,10 +352,18 @@ func main() {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		if s := <-sigSelf; s != nil {
+			sig <- s
+		}
+	}()
 	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
 		gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent))
 	}
 	_ = st.Stop(context.Background())
+	if fatal.Load() {
+		os.Exit(3) // non-zero: the supervisor restarts us (operations-faults.md 6)
+	}
 }
 
 // drainStages are the times after SIGTERM (operations-vbgw.md 2장).
@@ -493,4 +561,21 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 			emit("vbgw_mctl_rtt", "counter", "mctl replies by round trip bucket (not cumulative)", float64(mctl.Totals.RTT[i].Load()), "le", le)
 		}
 	}
+}
+
+// checkPeers refuses to listen beyond loopback with no access list: every
+// INVITE from anywhere would reach the bot or an agent (security review S3,
+// service review V8). -open allows it for a lab.
+func checkPeers(listen, trusted string, open bool) error {
+	if strings.TrimSpace(trusted) != "" || open {
+		return nil
+	}
+	ap, err := netip.ParseAddrPort(listen)
+	if err != nil {
+		return fmt.Errorf("bad -listen %q: %v", listen, err)
+	}
+	if ap.Addr().IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("-listen %s is not loopback and -trusted-peers is empty: give the PBX/SBC addresses (or -open for a lab)", listen)
 }

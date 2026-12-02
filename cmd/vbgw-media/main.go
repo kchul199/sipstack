@@ -37,12 +37,16 @@ func main() {
 	recordMax := flag.Duration("record-max", 4*time.Hour, "longest recording")
 	farewellPath := flag.String("farewell", "", "farewell prompt played when a drained call ends: WAV, PCM 16-bit mono 8000 Hz, at most 15 s (empty or missing file: a built-in chime)")
 	botProbe := flag.Duration("bot-probe", 5*time.Second, "check that each bot engine accepts TCP this often; vbgw is not ready when none does (HAA-002, 0: off)")
-	drain := flag.Duration("drain", 120*time.Second, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once)")
+	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
 	flag.Parse()
 
 	ip, err := netip.ParseAddr(*mediaIP)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "-media-ip is required:", err)
+		os.Exit(2)
+	}
+	if err := checkMediaIP(ip); err != nil { // service review V2
+		fmt.Fprintln(os.Stderr, "-media-ip:", err)
 		os.Exit(2)
 	}
 	if *rtpMin < 1024 || *rtpMax <= *rtpMin {
@@ -110,10 +114,10 @@ func main() {
 					time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
 					v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
 				fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
-					"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d}\n",
+					"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d}\n",
 					time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
 					st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
-					st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load())
+					st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load())
 			}
 		}()
 	}
@@ -135,4 +139,25 @@ func main() {
 	}
 	_ = l.Close()
 	fmt.Fprintln(os.Stderr, "vbgw-media stopping,", srv)
+}
+
+// checkMediaIP: the address goes into every SDP answer and RTP binds to it,
+// so it must be a unicast address of this host (0.0.0.0 in c= tells the
+// peer to hold; a foreign one makes every call fail with "no free RTP port").
+func checkMediaIP(ip netip.Addr) error {
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("%s is not a unicast address", ip)
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil // cannot tell: the first bind will say
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if x, ok := netip.AddrFromSlice(n.IP); ok && x.Unmap() == ip.Unmap() {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%s is not an address of this host", ip)
 }

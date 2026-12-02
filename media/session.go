@@ -327,6 +327,16 @@ func (s *Session) SetWatch(on bool) {
 	s.mu.Unlock()
 }
 
+// SetRxTimeout sets the receive timeout after New (a media process learns it
+// only when the call starts); 0 turns it off. The count starts afresh.
+func (s *Session) SetRxTimeout(d time.Duration) {
+	s.mu.Lock()
+	s.cfg.RxTimeout = d
+	s.lastRx = time.Now()
+	s.rxFired = false
+	s.mu.Unlock()
+}
+
 // SetHold stops (true) or resumes (false) sending, for hold (OAN-009). Receiving continues.
 func (s *Session) SetHold(h bool) {
 	s.mu.Lock()
@@ -712,11 +722,11 @@ func (s *Session) String() string { return fmt.Sprintf("media(%d)", s.port) }
 
 // checkRx fires OnRxTimeout once when the peer has been silent too long.
 func (s *Session) checkRx(now time.Time) {
-	if s.cfg.RxTimeout <= 0 || s.cfg.OnRxTimeout == nil {
+	if s.cfg.OnRxTimeout == nil {
 		return
 	}
 	s.mu.Lock()
-	fire := s.watch && !s.rxFired && now.Sub(s.lastRx) >= s.cfg.RxTimeout
+	fire := s.cfg.RxTimeout > 0 && s.watch && !s.rxFired && now.Sub(s.lastRx) >= s.cfg.RxTimeout
 	if fire {
 		s.rxFired = true
 	}

@@ -1,74 +1,115 @@
 # 전체 구조와 마일스톤별 구현 영역
 
-작성 2026-11-19. 모듈 `sipstack`(Go, 외부 의존 없음). 아래 그림의 색은 그 부분이 어느 마일스톤에서 구현됐는지를 뜻한다. 의존 방향은 위에서 아래로만 허용되고 `test/depcheck`가 CI에서 검사한다.
+처음 작성 2026-11-19, M4 반영 2026-12-02(G-02). 모듈 `sipstack`(Go, 외부 의존 없음). 아래 그림의 색은 그 부분이 어느 마일스톤에서 구현됐는지를 뜻한다. 의존 방향은 위에서 아래로만 허용되고 `test/depcheck`가 CI에서 검사한다.
 
 ## 1. 구조도
 
+### 1.1 패키지
+
 ```mermaid
 flowchart TB
-  subgraph APP["응용 (실행 파일과 도구)"]
-    echobot["cmd/echobot 콜봇 시험기"]:::m3
+  subgraph APP["실행 파일"]
+    vbgw["cmd/vbgw 시그널링 프로세스"]:::m4
+    vbgwm["cmd/vbgw-media 미디어 프로세스"]:::m4
+    sipproxy["cmd/sipproxy proxy"]:::m4
+    echobot["cmd/echobot 시험 콜봇"]:::m3
     echouas["cmd/echouas 시험 UAS"]:::m2
     sipsim["tools/sipsim 시험 도구"]:::m1
-    vbgw["VBGW 서비스 (콜봇 연동)"]:::next
   end
-  subgraph BOT["콜봇 면"]
-    bot["bot 오디오 API"]:::m3
+  subgraph CALL["호 제어"]
+    b2b["b2b: B2BUA, 레그, 미디어 풀, 드레인"]:::m4
+    proxy["proxy: stateful·stateless, 포킹"]:::m4
   end
-  subgraph UA["ua: 호 처리 (UAC, UAS, 다이얼로그)"]
-    uas["UAS 코어: 요청 처리, 2xx 재전송, ACK 매칭"]:::m2
-    uac["UAC 코어: 발신, CANCEL, 인증 재시도"]:::m2
-    dlg["다이얼로그, re-INVITE, 글레어"]:::m2
-    prack["100rel/PRACK"]:::m3
-    upd["UPDATE, Session Timer"]:::m3
-    oan["Offer/Answer 연결"]:::m3
+  subgraph UA["ua: UAC, UAS, 다이얼로그"]
+    core["UAS·UAC 코어, 2xx 재전송, ACK, 인증 재시도"]:::m2
+    usage["대화 중 요청 공통 계층 (re-INVITE, UPDATE, 세션 타이머)"]:::m4
+    m3ua["100rel/PRACK, UPDATE, Session Timer, Offer/Answer"]:::m3
+    refer["REFER·NOTIFY, Replaces, PAI·Privacy, 샤드 간 조회"]:::m4
   end
+  subgraph MEDIAP["미디어 면"]
+    mediasrv["mediasrv: 세션·브리지·녹취·안내"]:::m4
+    vbg["vbg: 봇 세션, ws, grpc, pb"]:::m4
+    media["media: RTP, RTCP, G.711, DTMF, 지터, 세션"]:::m3
+    relay["media: 중계(앵커링), 녹취 탭, WAV"]:::m4
+    bot["bot: 같은 프로세스용 PCM API"]:::m3
+  end
+  mctl["mctl: 시그널링 ↔ 미디어 제어"]:::m4
   subgraph MID["프로토콜 보조"]
-    auth["auth: Digest 클라이언트와 서버"]:::m2
+    auth["auth: Digest"]:::m2
     sdp["sdp: 파서, 작성, Offer/Answer"]:::m3
-    reg["REGISTER 클라이언트, registrar, NAT 대응"]:::gap
-  end
-  subgraph MEDIA["미디어"]
-    media["media: RTP, RTCP, 지터 버퍼, G.711, DTMF, 세션"]:::m3
-    relay["릴레이, latching"]:::next
+    resolve["resolve: DNS 코덱, RFC 3263, 캐시"]:::m4
+    reg["REGISTER, NAT"]:::gap
   end
   subgraph TXN["transaction (RFC 3261 §17)"]
-    txn["ICT, IST, NICT, NIST, 매칭, 타이머, 과부하 제어"]:::m1
+    txn["ICT, IST, NICT, NIST, 과부하 제어, SendURI·다음 서버"]:::m1
     shard["internal/shard: 샤드 루프, 타이머 휠"]:::m1
   end
   subgraph TP["transport"]
     udp["UDP, 응답 경로 규칙"]:::m1
-    tcp["TCP, Mux, 응답 경로 resolver"]:::m2
-    tls["TLS, WebSocket"]:::next
+    tcp["TCP, Mux, 큰 요청 TCP 전환"]:::m2
+    tls["TLS, WebSocket(SIP)"]:::next
   end
   subgraph BASE["기반"]
-    syntax["syntax: 메시지, 헤더, URI, 빌더"]:::m1
+    syntax["syntax"]:::m1
     obs["obs: 로그, 마스킹, 지표, 관리 포트"]:::m1
     clock["internal/clock"]:::m1
   end
-  bot --> media
-  bot --> sdp
-  echobot --> bot
+  vbgw --> b2b
+  vbgw --> mctl
+  vbgwm --> mediasrv
+  sipproxy --> proxy
   echobot --> UA
+  echobot --> bot
+  b2b --> UA
+  b2b --> mctl
+  proxy --> txn
+  proxy --> resolve
   UA --> auth
   UA --> sdp
+  UA --> resolve
   UA --> txn
+  mediasrv --> mctl
+  mediasrv --> media
+  mediasrv --> vbg
+  bot --> media
+  bot --> sdp
   txn --> shard
   txn --> TP
   TP --> syntax
-  TXN --> obs
   TP --> obs
+  resolve --> syntax
   shard --> clock
   classDef m1 fill:#dbeafe,stroke:#1d4ed8,color:#111
   classDef m2 fill:#dcfce7,stroke:#15803d,color:#111
   classDef m3 fill:#fef3c7,stroke:#b45309,color:#111
+  classDef m4 fill:#ede9fe,stroke:#6d28d9,color:#111
   classDef gap fill:#fee2e2,stroke:#b91c1c,color:#111,stroke-dasharray: 4 3
   classDef next fill:#f3f4f6,stroke:#6b7280,color:#111,stroke-dasharray: 4 3
 ```
 
-그림 파일: `architecture.png`(같은 내용).
+범례: 파랑 = M1, 초록 = M2, 노랑 = M3, 보라 = M4, 빨강 점선 = 계획했지만 미룸(D-17, P2), 회색 점선 = M5.
 
-범례: 파랑 = M1, 초록 = M2, 노랑 = M3, 빨강 점선 = M2 범위지만 아직 없음, 회색 점선 = M4 이후.
+`architecture.png`는 M3 시점(2026-11-19) 그림이다. 위 Mermaid가 최신이다.
+
+### 1.2 VBGW 배치 (D-24, D-19)
+
+```mermaid
+flowchart LR
+  pbx["PBX·SBC·트렁크"] -- SIP --> front["앞단 (Kamailio dispatcher 또는 DNS SRV)"]
+  front -- SIP --> v1["vbgw (노드 1)"]
+  front -- SIP --> v2["vbgw (노드 2)"]
+  v1 -- "mctl (127.0.0.1/유닉스 소켓)" --> m1["vbgw-media a"]
+  v1 -- mctl --> m2["vbgw-media b"]
+  pbx -- RTP --> m1
+  pbx -- RTP --> m2
+  m1 -- "WebSocket 또는 gRPC (호마다 연결)" --> botE["봇 엔진"]
+  m2 --> botE
+  v1 -- "SIP (B 레그, REFER)" --> agent["상담사 (PBX 내선)"]
+```
+
+- 시그널링 한 개가 미디어 프로세스 여러 개를 쓴다(MCT-011). 새 호는 호가 가장 적은 미디어로, B 레그는 A 레그와 같은 미디어로 간다.
+- 봇 엔진에는 미디어 프로세스가 클라이언트로 붙는다(D-27). 봇 엔진은 일반 부하 분산기 뒤에서 늘린다.
+- 노드가 내려갈 때 앞단이 `/readyz`나 OPTIONS 503으로 새 호를 다른 노드로 보낸다. 진행 중 호는 아름다운 종료(D-36)로 내보낸다.
 
 ## 2. 패키지별 구현 영역
 
@@ -83,21 +124,43 @@ flowchart TB
 | `auth` | Digest 클라이언트(MD5, SHA-256, SHA-512-256)와 서버(상태 없는 nonce, nc, 실패 제한) | M2 | AUT |
 | `transport` (TCP) | 연결 관리, 프레이밍, 쓰기 고루틴, 소스별 연결 상한, `Mux`, 응답 경로 resolver | M2 | TCP, LIM |
 | `sdp` | SDP 읽기·쓰기, Offer/Answer 협상기 | M3 | SDP, OAN |
-| `media` | RTP, G.711, DTMF(RFC 4733), 미디어 세션, 지터 버퍼, RTCP | M3 | RTP, COD, DTM, REL, JIT, RTC |
+| `media` | RTP, G.711, DTMF(RFC 4733), 미디어 세션, 지터 버퍼, RTCP, CN 수신 | M3 | RTP, COD, DTM, REL, JIT, RTC |
 | `ua` 확장 | SDP 협상 연결, 100rel/PRACK, UPDATE, Session Timer | M3 | OAN, PRK, UPD, SST |
-| `bot`, `cmd/echobot` | 콜봇용 PCM 프레임 API와 시험용 콜봇 | M3 | REL |
-| REGISTER, registrar, NAT | 등록 클라이언트와 서버, 저장 주소로 역방향 요청 | M2 범위, **미구현**. IP 트렁크 우선, 등록은 확장(D-13) | REG, NAT |
-| 요청 경로 resolver, proxy, B2BUA | RFC 3263 요청 경로, 포킹, 레그 매핑, 미디어 앵커링 | M4 | RSV 외 |
-| TLS, WebSocket, SRTP, ICE, SBC 정책 | | M5 | |
+| `bot`, `cmd/echobot` | 같은 프로세스용 PCM 프레임 API와 시험용 콜봇 | M3 | REL |
+| `ua` 구조 정리 | 역할별 대화 상태, 대화 중 요청 공통 계층(`usage*.go`), `uac_*.go` 분할 | M4 (S1) | (기존 ID) |
+| `ua` 발신번호 | PAI 읽기(신뢰 경계 `TrustedPeers`), 발신 PAI·Privacy, 경계 밖으로 나가는 PAI 제거 | M4 | PAI |
+| `resolve`, `transaction` `SendURI` | 자체 DNS 코덱, RFC 3263 해석(NAPTR, SRV, A/AAAA), 캐시, 일꾼 풀, 실패 서버 넘김, 큰 요청 TCP 전환 | M4 | RSV |
+| `ua` 전환 | REFER 송수신, `Event: refer` NOTIFY, Replaces, 샤드 간 조회 | M4 | RFR, XSH |
+| `b2b` | B2BUA 레그 쌍(같은 샤드), 헤더 정책, 응답·CANCEL·BYE 전달, 레그별 PRACK·세션 타이머, 고아 정리, 미디어 풀, 드레인·아름다운 종료 | M4 | B2B, HAA |
+| `mctl`, `mediasrv`, `cmd/vbgw-media` | 제어 프로토콜(길이 접두 JSON, 하트비트 3초 D-29), 미디어 프로세스 서버, 포트 임대 | M4 | MCT |
+| `media` 중계·녹취 | 두 세션 사이 RTP·DTMF 중계(SSRC·순서 번호 다시 쓰기), 녹취 탭, 2채널 WAV | M4 | ANC |
+| `vbg` | 봇 세션(오디오 큐, 제어, 종료 예고), WebSocket·gRPC 클라이언트, 최소 protobuf, 규격 v0.3 | M4 | VBG |
+| `proxy`, `cmd/sipproxy` | stateful proxy(§16), 포킹, Timer C, Max-Breadth, 이중 Record-Route, stateless proxy(§16.11) | M4 | PRX, FRK |
+| `cmd/vbgw` | 시그널링 실행 파일: SIP, 호 정책, 미디어 풀, 관리 포트, 드레인 | M4 | VBG, HAA |
+| REGISTER, registrar, NAT | 등록 클라이언트와 서버 | **미구현**. IP 트렁크 우선(D-13, D-17), 상용 장비가 요구하면 P1 | REG, NAT |
+| 소크 | 24시간 소크, 누수 그래프 | M5 뒤(D-35) | SOK |
+| TLS, WebSocket(SIP), SRTP, ICE, SBC 정책, CDR | | M5 | TLS, WSK, SRT, ICE, SBC, CDR |
 
 ## 3. 의존 규칙 (`test/depcheck`)
 
-- `syntax`, `auth`, `sdp`, `media`, `internal/clock`은 다른 모듈 패키지를 가져오지 않는다.
-- `transport` → `syntax`, `clock`, `obs`. `transaction` → `syntax`, `transport`, `clock`, `shard`, `obs`.
-- `ua` → `auth`, `sdp`, `syntax`, `transport`, `transaction`, `shard`, `obs`. `ua`는 `media`를 모른다.
-- `bot` → `sdp`, `media`. 실행 파일이 `ua`와 `bot`을 엮는다.
+`test/depcheck/depcheck_test.go`의 표가 기준이다. 요약:
+
+- `syntax`, `auth`, `sdp`, `media`, `mctl`, `internal/clock`, `vbg/pb`, `vbg/ws`, `vbg/grpc`는 다른 모듈 패키지를 가져오지 않는다.
+- `transport` → `syntax`, `clock`, `obs`. `transaction` → `syntax`, `transport`, `clock`, `shard`, `obs`. `resolve` → `syntax`.
+- `ua` → `resolve`, `auth`, `sdp`, `syntax`, `transport`, `transaction`, `shard`, `obs`. `ua`는 `media`를 모른다.
+- `b2b` → `ua`, `sdp`, `syntax`, `shard`, `mctl`. 미디어는 `mctl`로만 다룬다.
+- `proxy` → `syntax`, `transaction`, `transport`, `resolve`, `shard`, `obs`. **UA 코드를 쓰지 않는다**(proxy는 스스로 트랜잭션 사용자다).
+- `mediasrv` → `mctl`, `media`, `vbg`. `vbg` → `vbg/pb`, `vbg/ws`, `vbg/grpc`.
+- `cmd/vbgw`는 `media`·`vbg`·`mediasrv`를 링크하지 않고, `cmd/vbgw-media`는 SIP 패키지(`syntax`, `transport`, `transaction`, `ua`, `b2b`)를 링크하지 않는다.
+- `bot` → `sdp`, `media`. `bot`과 `cmd/echobot`은 같은 프로세스 시험용으로 남는다.
+- `tools/sipsim`은 스택 패키지를 하나도 쓰지 않는다(밖에서 검사하기 위해).
 - 새 패키지는 표에 등록해야 CI가 통과한다.
 
 ## 4. 신호와 미디어 경계
 
-SIP 신호(`ua`, `transaction`, `transport`)와 RTP 미디어(`media`)는 같은 프로세스지만 서로 가져오지 않는다. 둘을 잇는 것은 SDP(`sdp`)와 응용 코드(`bot`, `cmd/echobot`)다. 미디어를 별도 프로세스로 뗄 수 있는지는 M4 미디어 앵커링 전에 결정한다(기획안 "방침과 구현의 차이").
+M3까지는 SIP 신호와 RTP 미디어가 같은 프로세스에 있었고 `bot`과 `cmd/echobot`이 둘을 이었다. M4에서 VBGW는 두 프로세스로 나뉘었다(D-24, `media-process.md`).
+
+- 경계는 `mctl`이다. 시그널링은 SDP 협상 결과(상대 주소, PT, ptime, DTMF PT)와 호 정책만 보내고, 미디어는 포트·세션·브리지·봇 연결을 가진다.
+- 호 식별은 mctl 호 ID(`c-<세대>-<일련번호>`)로 한다. SIP Call-ID는 미디어 프로세스와 봇 엔진으로 가지 않는다.
+- 미디어 프로세스가 죽으면 그 미디어의 호만 BYE로 정리되고(MCT-015), 다른 미디어의 호는 유지된다. 시그널링이 죽으면 미디어는 제어 채널 끊김 뒤 정해진 시간 안에 포트를 정리한다. 진행 중 호의 보존은 HA 2단계(D-19) 범위다.
+- 운영 절차는 `operations-vbgw.md`, 제어 메시지는 `mctl-protocol.md`, 봇 연동은 `vbgw-protocol.md`.

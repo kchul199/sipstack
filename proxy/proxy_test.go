@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -572,6 +574,25 @@ func TestTimerC(t *testing.T) {
 	if fmt.Sprint(s.codes()) != "[404]" {
 		t.Fatal(s.codes())
 	}
+	// only a 100 came: that is a provisional response too, so Timer C sends
+	// CANCEL and the branch ends with its 487, not with a made-up 408 that
+	// left the client transaction in Proceeding (rfc review R1)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	b = g.st.sent[len(g.st.sent)-1]
+	cancels := len(g.st.cancels)
+	g.resp(b, 100, "")
+	g.sched.adv(3*time.Minute + time.Second)
+	if len(g.st.cancels) != cancels+1 {
+		t.Fatal("no CANCEL at Timer C after a 100")
+	}
+	if len(s.resps) != 0 {
+		t.Fatalf("answered before the 487: %v", s.codes())
+	}
+	g.resp(b, 487, "")
+	if fmt.Sprint(s.codes()) != "[487]" {
+		t.Fatal(s.codes())
+	}
 }
 
 // A non-INVITE whose branches all time out gets no 408 from us (RFC 4320).
@@ -638,6 +659,26 @@ func TestDoubleRecordRoute(t *testing.T) {
 	}
 }
 
+// A 3xx recursed on when the branch cap leaves no room for its contacts:
+// the context still answers (408, §16.7 step 6) and goes away (rfc review R2).
+// req: FRK-006, FRK-011
+func TestRecurseAtCapStillAnswers(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.Recurse3xx = true; c.MaxBranches = 1 })
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.resp(g.st.sent[0], 302, "Contact: <sip:z@10.0.0.7>")
+	if len(g.st.sent) != 1 {
+		t.Fatal("went past the branch cap")
+	}
+	if fmt.Sprint(s.codes()) != "[408]" {
+		t.Fatalf("answer %v", s.codes())
+	}
+	g.end(g.st.sent[0])
+	if n := g.p.cfg.Stats.Contexts.Load(); n != 0 {
+		t.Fatalf("contexts left %d", n)
+	}
+}
+
 // 3xx recursion by policy; the branch cap.
 // req: FRK-006, FRK-011
 func TestRecurseAndCap(t *testing.T) {
@@ -682,3 +723,141 @@ func TestCollect(t *testing.T) {
 }
 
 var _ = netip.Addr{}
+
+// The locator answers off the shard; when the shard queue is full the answer
+// is posted again a moment later instead of being dropped, so the branch is
+// sent and the context does not hang (security review S5).
+// req: PRX-018
+func TestLocatedRetriedWhenShardFull(t *testing.T) {
+	run := make(chan func(), 1)
+	fails := 3
+	var mu sync.Mutex
+	g := newRig(t, func(c *Config) {
+		c.Post = func(_ string, fn func()) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if fails > 0 {
+				fails--
+				return errors.New("queue full")
+			}
+			run <- fn
+			return nil
+		}
+	})
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	select {
+	case fn := <-run:
+		fn() // on the test goroutine, as on the shard
+	case <-time.After(2 * time.Second):
+		t.Fatal("locator answer was dropped")
+	}
+	if len(g.st.sent) != 1 {
+		t.Fatalf("branch not sent: %d", len(g.st.sent))
+	}
+}
+
+// peerServer is a fakeServer that knows its source address.
+type peerServer struct {
+	*fakeServer
+	src netip.AddrPort
+}
+
+func (s peerServer) Peer() transport.Addr {
+	return transport.Addr{Proto: transport.ProtoUDP, Remote: s.src}
+}
+
+// The trust boundary (RFC 3325, security review S1): a source outside
+// TrustedPeers loses its PAI and cannot use the proxy as a relay to other
+// domains; a trusted one keeps its PAI, which is still not sent to an
+// untrusted next hop; Relay opens the relay.
+// req: PAI-006, PRX-004
+func TestTrustBoundary(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.TrustedPeers = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} })
+	g.route = []Target{{URI: uri("sip:a@192.0.2.9")}, {URI: uri("sip:b@10.0.0.3")}}
+	g.p.cfg.Parallel = true
+	untrusted := netip.MustParseAddrPort("203.0.113.5:5060")
+	trusted := netip.MustParseAddrPort("192.0.2.1:5060")
+	send := func(src netip.AddrPort, ruri string) *fakeServer {
+		m := g.req("INVITE", ruri, "P-Asserted-Identity: <sip:+8210@pbx>\n")
+		s := &fakeServer{key: transaction.Key{Branch: fmt.Sprint("z9hG4bKpeer", len(g.st.sent), ruri), Method: "INVITE"}, req: m}
+		g.p.OnRequest(peerServer{s, src}, m)
+		return s
+	}
+	// untrusted, to another domain: 403, nothing sent
+	n := len(g.st.sent)
+	if s := send(untrusted, "sip:x@elsewhere.example"); fmt.Sprint(s.codes()) != "[403]" || len(g.st.sent) != n {
+		t.Fatalf("relay: %v", s.codes())
+	}
+	// untrusted, to our domain: forwarded without PAI
+	send(untrusted, "sip:bob@example.com")
+	for _, x := range g.st.sent[n:] {
+		if x.req.Headers.Count("P-Asserted-Identity") != 0 {
+			t.Fatal("PAI from an untrusted source went on")
+		}
+	}
+	// trusted: PAI kept toward the trusted hop only
+	n = len(g.st.sent)
+	send(trusted, "sip:bob@example.com")
+	got := map[string]int{}
+	for _, x := range g.st.sent[n:] {
+		got[x.hop.Dst.Remote.Addr().String()] = x.req.Headers.Count("P-Asserted-Identity")
+	}
+	if got["192.0.2.9"] != 1 || got["10.0.0.3"] != 0 {
+		t.Fatalf("PAI per hop %v", got)
+	}
+	g.p.cfg.Relay = true
+	n = len(g.st.sent)
+	send(untrusted, "sip:x@192.0.2.50")
+	if len(g.st.sent) != n+1 {
+		t.Fatal("Relay did not open the relay")
+	}
+}
+
+// twoLoc answers every lookup with two UDP targets and records failures.
+type twoLoc struct{ failed []netip.AddrPort }
+
+func (l *twoLoc) Lookup(_ syntax.URI, done func([]resolve.Target, error)) {
+	done([]resolve.Target{
+		{Transport: resolve.UDP, Addr: netip.MustParseAddrPort("192.0.2.1:5060")},
+		{Transport: resolve.UDP, Addr: netip.MustParseAddrPort("192.0.2.2:5060")},
+	}, nil)
+}
+func (l *twoLoc) MarkFailed(t resolve.Target) { l.failed = append(l.failed, t.Addr) }
+
+// A branch whose server answers 503, fails to send, or times out before any
+// response moves to the next address of the DNS answer with a new branch,
+// and the failed one is marked (RFC 3263 §4.3, RSV-010; rfc review R3). After
+// a 1xx it stays.
+// req: RSV-010, PRX-011
+func TestNextServer(t *testing.T) {
+	loc := &twoLoc{}
+	g := newRig(t, func(c *Config) { c.Locator = loc })
+	g.route = []Target{{URI: uri("sip:a@pbx.example")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	first := g.st.sent[0]
+	g.resp(first, 503, "")
+	if len(g.st.sent) != 2 || g.st.sent[1].hop.Dst.Remote.String() != "192.0.2.2:5060" || g.st.sent[1].ref.Branch == first.ref.Branch {
+		t.Fatalf("no next server after 503: %d sent", len(g.st.sent))
+	}
+	if len(loc.failed) != 1 || loc.failed[0].String() != "192.0.2.1:5060" || len(s.resps) != 0 {
+		t.Fatalf("failed %v, answered %v", loc.failed, s.codes())
+	}
+	// the last server times out: that is the answer (408)
+	g.p.OnTimeout(fakeClient{key: transaction.Key{Branch: g.st.sent[1].ref.Branch, Method: "INVITE"}})
+	if fmt.Sprint(s.codes()) != "[408]" {
+		t.Fatal(s.codes())
+	}
+	// after a 1xx a 503 is the branch's answer
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	b := g.st.sent[len(g.st.sent)-1]
+	n := len(g.st.sent)
+	g.resp(b, 180, "")
+	g.resp(b, 503, "")
+	if len(g.st.sent) != n {
+		t.Fatal("moved on after a 1xx")
+	}
+	if fmt.Sprint(s.codes()) != "[180 500]" { // PRX-010: our 503 goes up as 500
+		t.Fatal(s.codes())
+	}
+}
