@@ -13,6 +13,7 @@ Nov 12, 2026 · @이관철
 | [m2.md](m2.md) | M2: dialog, UA, REGISTER, TCP |
 | [m3.md](m3.md) | M3: SDP, 미디어, 지터 버퍼, RTCP, PRACK |
 | [m4.md](m4.md) | M4: resolver, 전환, 발신번호, B2BUA, 미디어 프로세스, VBG, proxy, 소크, HA (2026-12-02) |
+| [m5.md](m5.md) | M5: TLS, 봇 TLS, SRTP, SBC, CDR, 관리 API, SIP over WebSocket, ICE-lite, DTLS-SRTP, 벤더 프로파일, Outbound (초안 2026-12-02) |
 | [later.md](later.md) | M3 이후 기능 단위 목록 |
 | [design-review.md](design-review.md) | 설계서 2차 검토 반영 요구사항 |
 | [status.md](status.md) | 구현 현황과 검수 결과 |
