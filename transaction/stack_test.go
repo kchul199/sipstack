@@ -202,3 +202,29 @@ func TestStack_RefusedClientIsReported(t *testing.T) {
 		t.Fatalf("refused %d", s.Refused.Load())
 	}
 }
+
+// PostShard runs work on the named shard (design review D10: shard-wide work
+// used to borrow a made-up Call-ID); an unknown shard is an error.
+// req: SHD-001
+func TestStack_PostShard(t *testing.T) {
+	u := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort("127.0.0.1:0")})
+	tu := &e2eTU{events: make(chan string, 4)}
+	s := NewStack(StackConfig{Shards: 3, Tick: 5 * time.Millisecond, QueueLen: 64}, u, clock.Real{}, func(int) TU { return tu })
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.SetSentBy(u.LocalAddr().String())
+	t.Cleanup(func() { s.Stop(context.Background()) })
+	done := make(chan struct{})
+	if err := s.PostShard(2, func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("not run")
+	}
+	if s.PostShard(3, func() {}) == nil || s.PostShard(-1, func() {}) == nil {
+		t.Fatal("unknown shard accepted")
+	}
+}

@@ -61,18 +61,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bad RTP port range")
 		os.Exit(2)
 	}
-	network, addr := "tcp", *listen
-	if strings.HasPrefix(addr, "unix:") {
-		network, addr = "unix", strings.TrimPrefix(addr, "unix:")
-		_ = os.Remove(addr)
-	}
-	if network == "tcp" && *token == "" {
-		h, _, err := net.SplitHostPort(addr)
-		hip, perr := netip.ParseAddr(strings.Trim(h, "[]"))
-		if err != nil || perr != nil || !hip.IsLoopback() {
-			fmt.Fprintln(os.Stderr, "-token is required when -listen is not a loopback address (MCT-013)")
-			os.Exit(2)
-		}
+	network, addr, err := listenAddr(*listen, *token)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if *node == "" {
 		*node, _ = os.Hostname()
@@ -85,29 +77,14 @@ func main() {
 	if *botToken == "" {
 		*botToken = os.Getenv("VBGW_BOT_TOKEN")
 	}
-	if *recordDir != "" {
-		if err := os.MkdirAll(*recordDir, 0o700); err != nil {
-			fmt.Fprintln(os.Stderr, "record-dir:", err)
-			os.Exit(2)
-		}
-		if fi, err := os.Stat(*recordDir); err == nil && fi.Mode().Perm()&0o077 != 0 {
-			// recordings hold callers' voices: other local users should not list them (security review S10)
-			say("record-dir: %s is %v; 0700 is advised", *recordDir, fi.Mode().Perm())
-		}
+	if err := prepareRecordDir(*recordDir); err != nil {
+		fmt.Fprintln(os.Stderr, "record-dir:", err)
+		os.Exit(2)
 	}
-	var farewell []int16
-	if *farewellPath != "" {
-		f, err := mediasrv.LoadWAV(*farewellPath)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			say("farewell: no file %s - using the built-in chime", *farewellPath)
-		case err != nil:
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		default:
-			farewell = f
-			say("farewell: %s, %.1f s", *farewellPath, float64(len(f))/8000)
-		}
+	farewell, err := loadFarewell(*farewellPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	targets := vbg.NewTargets(*botURL)
 	if len(targets.URLs) > 0 && *botProbe > 0 {
@@ -119,47 +96,109 @@ func main() {
 	say("vbgw-media listening on %s %s", network, addr)
 	go func() { _ = srv.Serve(l) }()
 	if *adminAddr != "" {
-		hs := &http.Server{Addr: *adminAddr, Handler: adminHandler(srv), ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
-		go func() {
-			if err := hs.ListenAndServe(); err != nil {
-				say("admin: %v", err)
-			}
-		}()
+		go serveAdmin(*adminAddr, srv)
 	}
 	if *stats > 0 {
-		go func() {
-			for range time.Tick(*stats) {
-				st, v := &srv.Stats, &vbg.Counters
-				fmt.Printf("{\"t\":%q,\"bot_sessions\":%d,\"bot_connect_failed\":%d,\"bot_auth_failed\":%d,\"bot_lost\":%d,\"to_bot\":%d,\"to_bot_dropped\":%d,\"from_bot\":%d,\"played\":%d,\"bot_ctl_in\":%d,\"bot_unknown\":%d,\"bot_rejected\":%d,\"bot_protocol_errors\":%d}\n",
-					time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
-					v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
-				fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
-					"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d,\"record_no_space\":%d}\n",
-					time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
-					st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
-					st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load(), st.RecordNoSpace.Load())
-			}
-		}()
+		go printStats(*stats, srv)
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
-		// new calls go to the other media processes; the calls here finish
-		// (or end after -drain: vbgw sees the loss and sends BYE, MCT-015)
-		srv.SetDraining(true)
-		say("vbgw-media draining: calls %d wait up to %s", srv.Calls(), *drain)
-		end := time.Now().Add(*drain)
-		for srv.Calls() > 0 && time.Now().Before(end) {
-			select {
-			case <-sig:
-				end = time.Now()
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
+		waitDrain(srv, *drain, sig)
 	}
 	_ = l.Close()
 	say("vbgw-media stopping, %s", srv)
+}
+
+// listenAddr splits -listen into network and address. A TCP address that is
+// not loopback needs a token (MCT-013).
+func listenAddr(listen, token string) (network, addr string, err error) {
+	if strings.HasPrefix(listen, "unix:") {
+		addr = strings.TrimPrefix(listen, "unix:")
+		_ = os.Remove(addr)
+		return "unix", addr, nil
+	}
+	if token == "" {
+		h, _, err := net.SplitHostPort(listen)
+		hip, perr := netip.ParseAddr(strings.Trim(h, "[]"))
+		if err != nil || perr != nil || !hip.IsLoopback() {
+			return "", "", errors.New("-token is required when -listen is not a loopback address (MCT-013)")
+		}
+	}
+	return "tcp", listen, nil
+}
+
+// prepareRecordDir makes the recording directory; recordings hold callers'
+// voices, so a directory other local users can list is reported (security
+// review S10). Empty: recording is off.
+func prepareRecordDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		say("record-dir: %s is %v; 0700 is advised", dir, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// loadFarewell reads the farewell prompt; a missing file means the built-in
+// chime (nil), a bad one is an error.
+func loadFarewell(path string) ([]int16, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := mediasrv.LoadWAV(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		say("farewell: no file %s - using the built-in chime", path)
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	say("farewell: %s, %.1f s", path, float64(len(f))/8000)
+	return f, nil
+}
+
+func serveAdmin(addr string, srv *mediasrv.Server) {
+	hs := &http.Server{Addr: addr, Handler: adminHandler(srv), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
+	if err := hs.ListenAndServe(); err != nil {
+		say("admin: %v", err)
+	}
+}
+
+// printStats prints the counters as JSON lines every period.
+func printStats(every time.Duration, srv *mediasrv.Server) {
+	for range time.Tick(every) {
+		st, v := &srv.Stats, &vbg.Counters
+		fmt.Printf("{\"t\":%q,\"bot_sessions\":%d,\"bot_connect_failed\":%d,\"bot_auth_failed\":%d,\"bot_lost\":%d,\"to_bot\":%d,\"to_bot_dropped\":%d,\"from_bot\":%d,\"played\":%d,\"bot_ctl_in\":%d,\"bot_unknown\":%d,\"bot_rejected\":%d,\"bot_protocol_errors\":%d}\n",
+			time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
+			v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
+		fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
+			"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d,\"record_no_space\":%d}\n",
+			time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
+			st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
+			st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load(), st.RecordNoSpace.Load())
+	}
+}
+
+// waitDrain refuses new calls (vbgw uses another media process) and waits up
+// to d for the calls here to end; a second signal stops the wait. Calls left
+// end when the process does: vbgw sees the loss and sends BYE (MCT-015).
+func waitDrain(srv *mediasrv.Server, d time.Duration, sig <-chan os.Signal) {
+	srv.SetDraining(true)
+	say("vbgw-media draining: calls %d wait up to %s", srv.Calls(), d)
+	end := time.Now().Add(d)
+	for srv.Calls() > 0 && time.Now().Before(end) {
+		select {
+		case <-sig:
+			end = time.Now()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // checkMediaIP: the address goes into every SDP answer and RTP binds to it,

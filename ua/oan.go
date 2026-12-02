@@ -135,39 +135,19 @@ func (r *Reinvite) Offer() (*sdp.Session, error) { return BodyOffer(r.Req) }
 // acceptable; the old session then stays in force (OAN-008, UAS-018).
 func (r *Reinvite) AcceptSDP(n *sdp.Negotiator, caps sdp.Caps) error {
 	off, err := r.Offer()
-	if err == nil {
-		if off == nil {
-			if n.Pending() {
-				return r.rejectConflict(n)
-			}
-			body := sdp.NewOffer(caps, 0, 0)
-			if err = n.SendOffer(body); err == nil {
-				return r.Accept(SDPType, body.Bytes())
-			}
-		} else if err = n.ReceiveOffer(off); errors.Is(err, sdp.ErrOfferPending) {
-			return r.rejectConflict(n)
-		} else if err == nil {
-			var ans *sdp.Session
-			if ans, err = sdp.Answer(off, caps, 0, 0); err == nil {
-				if err = n.SendAnswer(ans); err == nil {
-					return r.Accept(SDPType, ans.Bytes())
-				}
-			}
-			n.Rollback()
-		}
+	switch {
+	case err != nil:
+		return rejectWith(err, r.Reject)
+	case off != nil:
+		return answerOffer(off, n, caps, r.Accept, r.Reject)
+	case n.Pending():
+		return rejectConflict(n, r.Reject)
 	}
-	if rerr := r.Reject(rejectCode(err)); rerr != nil {
-		return rerr
+	body := sdp.NewOffer(caps, 0, 0) // no offer in it: ours goes in the 2xx, the answer comes in the ACK
+	if err := n.SendOffer(body); err != nil {
+		return rejectWith(err, r.Reject)
 	}
-	return err
-}
-
-func (r *Reinvite) rejectConflict(n *sdp.Negotiator) error {
-	code := n.ConflictStatus()
-	if code == 500 {
-		return r.Reject(500, "Retry-After", "3")
-	}
-	return r.Reject(code)
+	return r.Accept(SDPType, body.Bytes())
 }
 
 // SetOffer puts our offer, numbered by n, into the INVITE (OAN-001).

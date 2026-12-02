@@ -108,17 +108,10 @@ func (r *Reinvite) Accept(contentType string, body []byte) error {
 
 // Reject answers the re-INVITE with a 3xx-6xx code. The session stays as it was.
 func (r *Reinvite) Reject(code int, hdrs ...string) error {
-	if code < 300 || code > 699 {
-		return errors.New("ua: Reject needs a 3xx-6xx code")
-	}
 	if r.final {
 		return errors.New("ua: re-INVITE already answered")
 	}
-	resp := syntax.NewResponse(r.Req, code, "")
-	for i := 0; i+1 < len(hdrs); i += 2 {
-		resp.Headers.Add(hdrs[i], hdrs[i+1])
-	}
-	if err := r.tx.Respond(resp); err != nil {
+	if err := respondFinal(r.tx, r.Req, code, hdrs); err != nil {
 		return err
 	}
 	r.final = true

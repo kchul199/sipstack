@@ -93,7 +93,7 @@ func (p *MediaPool) poll(ctx context.Context) {
 				Draining bool   `json:"draining"`
 			}
 			qctx, cancel := context.WithTimeout(ctx, time.Second)
-			if err := c.Do(qctx, "stats", "", nil, &res); err == nil {
+			if err := c.Do(qctx, mctl.OpStats, "", nil, &res); err == nil {
 				n.bot.Store(res.Bot)
 				// a leg pair needs two: one free slot is not room for a call
 				n.full.Store(res.Draining || (res.MaxCalls > 0 && res.Calls+2 > res.MaxCalls))
@@ -208,7 +208,7 @@ func (p *MediaPool) resync(n *MediaNode, c *mctl.Conn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := c.Do(ctx, "sync", "", map[string]any{"calls": mids}, &res)
+	err := c.Do(ctx, mctl.OpSync, "", mctl.SyncArgs{Calls: mids}, &res)
 	kept := map[string]bool{}
 	if err == nil {
 		for _, id := range res.Calls {
@@ -411,7 +411,7 @@ func (p *MediaPool) node(mid string) *MediaNode {
 }
 
 // Start applies the negotiated media on the leg's process.
-func (p *MediaPool) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error)) {
+func (p *MediaPool) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
 	if n := p.node(mid); n != nil {
 		n.mm.Start(mid, remote, pt, dtmfPT, mode, bot, fn)
 		return

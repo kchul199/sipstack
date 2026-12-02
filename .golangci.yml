@@ -8,7 +8,10 @@ linters:
     - staticcheck
     - unused
     - gosec
+    - gocyclo
   settings:
+    gocyclo:
+      min-complexity: 30 # design review D12: no function above 30; aim for 15 in new code
     staticcheck:
       checks: ["all", "-QF*", "-ST1000", "-ST1003", "-ST1020", "-ST1021", "-ST1022"]
     gosec:
@@ -21,3 +24,5 @@ linters:
         linters: [errcheck, gosec]
       - path: ^(tools|test)/
         linters: [errcheck, gosec]
+      - path: _test\.go
+        linters: [gocyclo]

@@ -58,40 +58,81 @@ var sessRank = map[byte]int{'v': 0, 'o': 1, 's': 2, 'i': 3, 'u': 4, 'e': 5, 'p':
 var mediaRank = map[byte]int{'i': 1, 'c': 2, 'b': 3, 'k': 4, 'a': 5}
 
 func (p *parser) line(n int, typ byte, val string) error {
-	fail := func(c ErrorCode, msg string) error { return &Error{Code: c, Line: n, Msg: msg} }
 	if typ == 'm' {
-		if len(p.s.Media) >= p.lim.MaxMedia {
-			return &Error{Code: ErrLimit, Line: n, Msg: "more media sections than " + strconv.Itoa(p.lim.MaxMedia)}
-		}
-		m, err := parseMedia(val, p.lim)
-		if err != nil {
-			err.Line = n
-			return err
-		}
-		p.s.Media = append(p.s.Media, m)
-		p.cur = &p.s.Media[len(p.s.Media)-1]
-		p.med, p.rank = true, 0
-		return nil
+		return p.media(n, val)
 	}
-	rank, ok := 0, false
+	if err := p.order(n, typ); err != nil {
+		return err
+	}
+	var err *Error
+	switch typ {
+	case 'v':
+		if val != "0" {
+			err = &Error{Code: ErrVersion, Msg: "v=" + val}
+		} else {
+			p.seen.v = true
+		}
+	case 'o':
+		var o Origin
+		if o, err = parseOrigin(val); err == nil {
+			p.s.Origin, p.seen.o = o, true
+		}
+	case 's':
+		p.s.Name, p.seen.s = val, true
+	case 't':
+		if f := strings.Fields(val); len(f) != 2 || !digits(f[0]) || !digits(f[1]) {
+			err = &Error{Code: ErrSyntax, Msg: "t= needs two numbers"}
+		} else {
+			p.s.Times, p.seen.t = append(p.s.Times, val), true
+		}
+	case 'u', 'e', 'p':
+		p.s.Extra = append(p.s.Extra, Extra{typ, val})
+	case 'r', 'z':
+		p.s.Repeat = append(p.s.Repeat, Extra{typ, val})
+	default: // c b k i a: session or media level
+		err = p.either(typ, val)
+	}
+	if err != nil {
+		err.Line = n
+		return err
+	}
+	return nil
+}
+
+// media opens a new m= section.
+func (p *parser) media(n int, val string) error {
+	if len(p.s.Media) >= p.lim.MaxMedia {
+		return &Error{Code: ErrLimit, Line: n, Msg: "more media sections than " + strconv.Itoa(p.lim.MaxMedia)}
+	}
+	m, err := parseMedia(val, p.lim)
+	if err != nil {
+		err.Line = n
+		return err
+	}
+	p.s.Media = append(p.s.Media, m)
+	p.cur = &p.s.Media[len(p.s.Media)-1]
+	p.med, p.rank = true, 0
+	return nil
+}
+
+// order checks that typ may appear here (RFC 4566 §5 line order).
+func (p *parser) order(n int, typ byte) error {
+	fail := func(c ErrorCode, msg string) error { return &Error{Code: c, Line: n, Msg: msg} }
+	rank, ok := sessRank[typ]
 	if p.med {
 		rank, ok = mediaRank[typ]
-	} else {
-		rank, ok = sessRank[typ]
 	}
-	if !ok {
-		if p.med {
-			return fail(ErrOrder, "line type "+string(typ)+"= not allowed in a media section")
-		}
+	switch {
+	case !ok && p.med:
+		return fail(ErrOrder, "line type "+string(typ)+"= not allowed in a media section")
+	case !ok:
 		return fail(ErrSyntax, "unknown line type "+string(typ))
-	}
-	if rank < p.rank {
-		if p.lim.StrictOrder {
-			return fail(ErrOrder, string(typ)+"= out of order")
-		}
-		p.disorder = true
-	} else {
+	case rank >= p.rank:
 		p.rank = rank
+	case p.lim.StrictOrder:
+		return fail(ErrOrder, string(typ)+"= out of order")
+	default:
+		p.disorder = true
 	}
 	if !p.med && !p.seen.v && typ != 'v' {
 		return fail(ErrMissing, "v= must come first")
@@ -99,25 +140,15 @@ func (p *parser) line(n int, typ byte, val string) error {
 	if typ == 'v' && p.seen.v {
 		return fail(ErrOrder, "second v= line")
 	}
+	return nil
+}
+
+// either stores a line that may sit at session or media level.
+func (p *parser) either(typ byte, val string) *Error {
 	switch typ {
-	case 'v':
-		if val != "0" {
-			return fail(ErrVersion, "v="+val)
-		}
-		p.seen.v = true
-	case 'o':
-		o, err := parseOrigin(val)
-		if err != nil {
-			err.Line = n
-			return err
-		}
-		p.s.Origin, p.seen.o = o, true
-	case 's':
-		p.s.Name, p.seen.s = val, true
 	case 'c':
 		c, err := parseConn(val)
 		if err != nil {
-			err.Line = n
 			return err
 		}
 		if p.med {
@@ -131,12 +162,6 @@ func (p *parser) line(n int, typ byte, val string) error {
 		} else {
 			p.s.Bandwidth = append(p.s.Bandwidth, val)
 		}
-	case 't':
-		f := strings.Fields(val)
-		if len(f) != 2 || !digits(f[0]) || !digits(f[1]) {
-			return fail(ErrSyntax, "t= needs two numbers")
-		}
-		p.s.Times, p.seen.t = append(p.s.Times, val), true
 	case 'k':
 		if p.med {
 			p.cur.Key = val
@@ -147,16 +172,11 @@ func (p *parser) line(n int, typ byte, val string) error {
 		if p.med {
 			p.cur.Info = val
 		} else {
-			p.s.Extra = append(p.s.Extra, Extra{typ, val})
+			p.s.Extra = append(p.s.Extra, Extra{'i', val})
 		}
-	case 'u', 'e', 'p':
-		p.s.Extra = append(p.s.Extra, Extra{typ, val})
-	case 'r', 'z':
-		p.s.Repeat = append(p.s.Repeat, Extra{typ, val})
 	case 'a':
 		a, err := parseAttr(val)
 		if err != nil {
-			err.Line = n
 			return err
 		}
 		if p.med {

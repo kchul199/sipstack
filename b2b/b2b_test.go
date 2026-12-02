@@ -15,6 +15,7 @@ import (
 
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
+	"sipstack/mctl"
 	"sipstack/resolve"
 	"sipstack/syntax"
 	"sipstack/transaction"
@@ -29,7 +30,7 @@ type fakeMedia struct {
 	log      []string
 	failNext bool
 	failBot  bool
-	bot      map[string]any
+	bot      *mctl.BotArgs
 	port     int
 }
 
@@ -63,7 +64,7 @@ func (f *fakeMedia) Alloc(mid, _ string, fn func(netip.Addr, int, error)) {
 		fn(netip.MustParseAddr("192.0.2.50"), port, nil)
 	}()
 }
-func (f *fakeMedia) Start(mid string, r netip.AddrPort, pt, _ uint8, mode string, bot map[string]any, fn func(error)) {
+func (f *fakeMedia) Start(mid string, r netip.AddrPort, pt, _ uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
 	f.add(fmt.Sprintf("start %s %s %d %s", mid, r, pt, mode))
 	f.mu.Lock()
 	failBot := f.failBot
@@ -151,7 +152,7 @@ func newB2BWith(t *testing.T, agent bool, renew time.Duration, mod func(*Config)
 	g.st = transaction.NewStack(transaction.StackConfig{Shards: 2, Tick: 10 * time.Millisecond, SentBy: adv,
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			x := &rigTU{}
-			cfg := Config{Media: g.media, Mids: mids, Post: post, Shard: i, Shards: 2, Host: "127.0.0.1", Renew: renew}
+			cfg := Config{Media: g.media, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return g.st.PostShard(i, fn) }, Shard: i, Shards: 2, Host: "127.0.0.1", Renew: renew}
 			if agent {
 				target := fmt.Sprintf("sip:1002@%s", g.agent.LocalAddr())
 				cfg.Target = func(*ua.Call) (string, string, bool) { return target, "sip:vbgw@" + adv, true }
@@ -571,7 +572,7 @@ func TestBotAnswersAndHangsUp(t *testing.T) {
 	bot := g.media.bot
 	g.media.mu.Unlock()
 	// the rig trusts no PAI sender: the number comes from From (PAI-002)
-	if bot["to"] != "bot" || bot["from"] != "caller" || bot["caller_id_source"] != "from" || bot["direction"] != "inbound" {
+	if bot == nil || bot.To != "bot" || bot.From != "caller" || bot.CallerIDSource != "from" || bot.Direction != "inbound" {
 		t.Fatalf("bot fields %v", bot)
 	}
 	g.event("call-1@x", "c-5-1", "bot_hangup", `{"reason":"done"}`)

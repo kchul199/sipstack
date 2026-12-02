@@ -104,50 +104,17 @@ func main() {
 	if *mediaToken == "" {
 		*mediaToken = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11
 	}
-	var transferHosts []string
-	if *agent != "" { // a bad target would turn every call into 503 (lab 20261202-100943)
-		u, err := syntax.ParseURI(strings.ReplaceAll(*agent, "{user}", "x"))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "bad -agent URI:", *agent, err)
-			os.Exit(2)
-		}
-		// a host name needs DNS servers, or every call fails with 503 while
-		// /readyz says ready (service review V4)
-		if _, err := netip.ParseAddr(u.Host); err != nil && *dns == "" {
-			fmt.Fprintln(os.Stderr, "-agent host", u.Host, "is a name: give -dns")
-			os.Exit(2)
-		}
-		transferHosts = append(transferHosts, u.Host)
-	}
-	for _, h := range strings.Split(*transferTo, ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			transferHosts = append(transferHosts, h)
-		}
-	}
-	for name, v := range map[string]string{"-bot-lost": *botLost, "-bot-hangup": *botHangup} {
-		if v == "" {
-			continue
-		}
-		u, err := syntax.ParseURI(v)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "bad", name, "URI:", err)
-			os.Exit(2)
-		}
-		transferHosts = append(transferHosts, u.Host)
+	transferHosts, err := transferHostsFor(*agent, *dns, *transferTo, *botLost, *botHangup)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if err := checkPeers(*listen, *trusted, *open); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	checkCommon(*shards, *logLevel)
-	lg := obs.Discard()
-	if *logLevel != "off" {
-		lvl := slog.LevelInfo
-		if *logLevel == "debug" {
-			lvl = slog.LevelDebug
-		}
-		lg = obs.NewLogger(os.Stderr, lvl)
-	}
+	lg := newLogger(*logLevel)
 	adv := *advertise
 	if adv == "" {
 		adv = *listen
@@ -159,37 +126,11 @@ func main() {
 	// the media processes first: without one no call can be answered (HAA-002).
 	// Each keeps its own connection, which comes back after a loss; the calls of
 	// a process that stays away end (MCT-009, MCT-015).
-	mm := &b2b.MediaPool{Poll: 2 * time.Second, Log: lifeLog}
-	for _, a := range strings.Split(*mediaAddr, ",") {
-		if a = strings.TrimSpace(a); a == "" {
-			continue
-		}
-		network, addr := "tcp", a
-		if strings.HasPrefix(addr, "unix:") {
-			network, addr = "unix", strings.TrimPrefix(addr, "unix:")
-		}
-		mm.Nodes = append(mm.Nodes, &b2b.MediaNode{Name: a, Dial: func(ctx context.Context, onEvt func(*mctl.Conn, *mctl.Msg)) (*mctl.Conn, error) {
-			dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			c, err := mctl.Dial(dctx, network, addr, mctl.Config{Role: mctl.RoleSignal, Node: host, Epoch: epoch, Token: *mediaToken, OnEvt: onEvt})
-			if err == nil {
-				say("media process %s at %s connected", c.Peer.Node, c.Peer.Addr)
-			}
-			return c, err
-		}})
-	}
+	mm := mediaPool(*mediaAddr, mctl.Config{Role: mctl.RoleSignal, Node: host, Epoch: epoch, Token: *mediaToken})
 	ctx, stopMedia := context.WithCancel(context.Background())
 	defer stopMedia()
 
-	var servers []netip.AddrPort
-	for _, f := range strings.Split(*dns, ",") {
-		if f = strings.TrimSpace(f); f != "" {
-			if !strings.Contains(f, ":") {
-				f += ":53"
-			}
-			servers = append(servers, addrPort("-dns", f))
-		}
-	}
+	servers := dnsServers(*dns)
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: []string{resolve.UDP}})
 
 	tp := transport.NewUDP(transport.UDPConfig{Listen: addrPort("-listen", *listen), Clock: clock.Real{}, Log: lg})
@@ -214,36 +155,12 @@ func main() {
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			t := &tu{}
-			cfg := b2b.Config{Media: mm, Mids: mids, Post: post, Shard: i, Shards: *shards, Host: host, Log: lg,
+			cfg := b2b.Config{Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
-			from := "sip:vbgw@" + adv
-			// the agent sees the customer's number (the B leg's PAI carries it too, B2B-004)
-			fromFor := func(c *ua.Call) string {
-				if !*fromCaller {
-					return from
-				}
-				id := c.CallerID()
-				switch {
-				case id.Restricted:
-					return ua.AnonymousFrom
-				case id.Number != "" && userSafe(id.Number):
-					return "sip:" + id.Number + "@" + host
-				}
-				return from
-			}
+			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)
 			cfg.From, cfg.Bot = fromFor, *bot
 			if *agent != "" {
-				target := *agent
-				cfg.Target = func(c *ua.Call) (string, string, bool) {
-					if *botPrefix != "" && strings.HasPrefix(c.Req.RequestURI.User, *botPrefix) {
-						return "", "", false
-					}
-					target := target
-					if u := c.Req.RequestURI.User; strings.Contains(target, "{user}") && userSafe(u) && u != "" {
-						target = strings.ReplaceAll(target, "{user}", u) // the dialled number picks the agent (lab)
-					}
-					return target, fromFor(c), true
-				}
+				cfg.Target = targetFunc(*agent, *botPrefix, fromFor)
 			}
 			t.b = b2b.New(cfg)
 			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.b.OnACK}, tp, lateStack{&st}, sched)
@@ -255,21 +172,7 @@ func main() {
 			return t
 		}}, tp, clock.Real{}, nil)
 	dialer := ua.NewDialer(st, uacs)
-	xs := ua.NewShards(*shards, post) // dialogs of other shards: Replaces (XSH)
-	peers := make([]*b2b.B2B, len(tus))
-	for i, t := range tus {
-		xs.Set(i, t.Server)
-		peers[i] = t.b
-	}
-	for _, t := range tus {
-		t.b.SetPeers(peers)
-	}
-	for i, t := range tus {
-		cfg := t.b // the B2BUA of shard i gets the dialer and the server
-		_ = i
-		cfg.SetDialer(dialer)
-		cfg.SetServer(t.Server)
-	}
+	wire(tus, dialer, ua.NewShards(*shards, post))
 	mm.OnEvent = func(callID, mid, op string, a json.RawMessage) {
 		t := tus[shard.Index(callID, len(tus))]
 		_ = st.Post(callID, func() { t.b.OnMediaEvent(callID, mid, op, a) })
@@ -306,29 +209,9 @@ func main() {
 			default: // already asked
 			}
 		}
-		botOnly := *bot && *agent == "" // every call goes to the bot engine
-		adm.NotReady = func() string {
-			botUp := -1 // not asked
-			if botOnly {
-				botUp = mm.BotUp()
-			}
-			if why := notReady(mm.Up(), botUp, callsNow(), *maxCalls); why != "" {
-				return why
-			}
-			if mm.Accepting() == 0 {
-				return "media full or draining"
-			}
-			return ""
-		}
+		adm.NotReady = readiness(mm, *bot && *agent == "", callsNow, *maxCalls)
 		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
-		go func() {        // OnFatal runs on a shard: the admin learns it here
-			for range time.Tick(time.Second) {
-				if fatal.Load() {
-					adm.SetFatal()
-					return
-				}
-			}
-		}()
+		go watchFatal(&fatal, adm)
 		go func() {
 			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
 				say("admin: %v", err)
@@ -336,36 +219,7 @@ func main() {
 		}()
 	}
 	if *stats > 0 {
-		go func() {
-			for range time.Tick(*stats) {
-				var legs int
-				var pairs, bLegs, removed, refused uint64
-				for _, t := range tus {
-					legs += t.b.Table.Len()
-					s := &t.b.Table.Stats
-					pairs, bLegs, removed, refused = pairs+s.Pairs.Load(), bLegs+s.BLegs.Load(), removed+s.Removed.Load(), refused+s.Refused.Load()
-				}
-				busy, _ := json.Marshal(mm.Busy())
-				var ls [10]uint64 // B2B-019
-				for _, t := range tus {
-					x := &t.b.Stats
-					for i, v := range []uint64{x.BAttempts.Load(), x.BAnswered.Load(), x.BFailed4xx.Load(), x.BFailed5xx.Load(), x.BFailed6xx.Load(),
-						x.BNoAnswer.Load(), x.RingTimeouts.Load(), x.Orphans.Load(), x.Replaced.Load(), x.MediaLost.Load()} {
-						ls[i] += v
-					}
-				}
-				var rtt [6]uint64 // MCT-014
-				for i := range rtt {
-					rtt[i] = mctl.Totals.RTT[i].Load()
-				}
-				rttJSON, _ := json.Marshal(rtt)
-				fmt.Printf("{\"t\":%q,\"b_attempts\":%d,\"b_answered\":%d,\"b_4xx\":%d,\"b_5xx\":%d,\"b_6xx\":%d,\"b_noanswer\":%d,\"ring_timeouts\":%d,\"orphans\":%d,\"replaced\":%d,\"media_lost_calls\":%d,\"mctl_rtt_1_5_20_100_500ms\":%s,\"mctl_timeouts\":%d}\n",
-					time.Now().Format(time.RFC3339), ls[0], ls[1], ls[2], ls[3], ls[4], ls[5], ls[6], ls[7], ls[8], ls[9], rttJSON, mctl.Totals.Timeouts.Load())
-				fmt.Printf("{\"t\":%q,\"legs\":%d,\"pairs\":%d,\"b_legs\":%d,\"removed\":%d,\"refused\":%d,\"media_up\":%d,\"media_busy\":%s,\"media_lost\":%d,\"media_reconnects\":%d,\"media_synced\":%d,\"media_ended\":%d,\"media_failovers\":%d,\"no_media\":%d}\n",
-					time.Now().Format(time.RFC3339), legs, pairs, bLegs, removed, refused, mm.Up(), busy, mm.Stats.Lost.Load(), mm.Stats.Reconnects.Load(),
-					mm.Stats.Synced.Load(), mm.Stats.Ended.Load(), mm.Stats.Failovers.Load(), mm.Stats.NoMedia.Load())
-			}
-		}()
+		go printStats(*stats, tus, mm)
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

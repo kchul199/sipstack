@@ -99,3 +99,30 @@ func TestWindStages(t *testing.T) {
 		t.Fatalf("hurry: %v", got)
 	}
 }
+
+// The configured targets are checked at start and their hosts become allowed
+// transfer targets (security review S2); a name without -dns is refused
+// (service review V4).
+// req: VBG-007, VBG-010
+func TestTransferHostsFor(t *testing.T) {
+	h, err := transferHostsFor("sip:{user}@10.0.0.9", "", "pbx.example, 10.0.0.7", "sip:lost@10.0.0.8", "sip:bye@10.0.0.6")
+	if err != nil || fmt.Sprint(h) != "[10.0.0.9 pbx.example 10.0.0.7 10.0.0.8 10.0.0.6]" {
+		t.Fatal(h, err)
+	}
+	if _, err := transferHostsFor("sip:a@agents.example", "", "", "", ""); err == nil {
+		t.Fatal("agent name without -dns accepted")
+	}
+	if _, err := transferHostsFor("sip:a@agents.example", "10.0.0.53", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transferHostsFor("", "", "", "not a uri", ""); err == nil {
+		t.Fatal("bad -bot-lost accepted")
+	}
+}
+
+// -dns entries get port 53 unless they name one.
+func TestDNSServers(t *testing.T) {
+	if got := fmt.Sprint(dnsServers(" 10.0.0.53, 10.0.0.54:5353,")); got != "[10.0.0.53:53 10.0.0.54:5353]" {
+		t.Fatal(got)
+	}
+}
