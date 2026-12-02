@@ -72,10 +72,12 @@ var RTTBounds = []time.Duration{time.Millisecond, 5 * time.Millisecond, 20 * tim
 // by bucket and timeouts (MCT-014).
 var Totals struct {
 	RTT      [6]atomic.Uint64
+	RTTSum   atomic.Int64 // nanoseconds, for a histogram's _sum
 	Timeouts atomic.Uint64
 }
 
 func observe(d time.Duration) {
+	Totals.RTTSum.Add(int64(d))
 	for i, b := range RTTBounds {
 		if d <= b {
 			Totals.RTT[i].Add(1)

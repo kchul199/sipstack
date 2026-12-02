@@ -1,0 +1,262 @@
+package b2b
+
+// The caller's side: the incoming call (A leg), its answer and its end.
+
+import (
+	"net/netip"
+	"strings"
+	"time"
+
+	"sipstack/mctl"
+	"sipstack/sdp"
+	"sipstack/syntax"
+	"sipstack/ua"
+)
+
+// OnInvite takes a new incoming call (A leg).
+func (b *B2B) OnInvite(c *ua.Call) {
+	if r, _, ok := c.Replaces(); ok {
+		b.takeOver(c, r)
+		return
+	}
+	callID, _ := c.Req.CallID()
+	p, err := b.Table.Open(callID)
+	if err != nil {
+		_ = c.RejectWith(503, [2]string{"Retry-After", "5"}) // B2B-016
+		return
+	}
+	off, err := c.Offer()
+	if err != nil || off == nil {
+		b.Table.Remove(p)
+		_ = c.Reject(488) // v0: an early offer is required
+		return
+	}
+	st := &state{p: p, a: c, offerA: off, midA: b.cfg.Mids.Next(), negA: sdp.NewNegotiator(uint64(len(callID)) + 1)}
+	b.st[p] = st
+	target, from, ok := "", "", false
+	if b.cfg.Target != nil {
+		target, from, ok = b.cfg.Target(c)
+	}
+	st.echo = !ok
+	st.bot = !ok && b.cfg.Bot
+	if st.bot {
+		b.Stats.BotCalls.Add(1)
+	}
+	b.renew(st, callID)
+	b.cfg.Media.Alloc(st.midA, callID, func(addr netip.Addr, port int, err error) {
+		b.post(callID, func() {
+			if st.ended {
+				return
+			}
+			if err != nil {
+				b.fail(st, 503, "media: "+err.Error())
+				return
+			}
+			st.capsA = sdp.Caps{Addr: addr.String(), Port: port, TelephoneEvent: b.cfg.TelephoneEvent}
+			if st.bot {
+				b.answerBot(st, callID)
+				return
+			}
+			if st.echo {
+				b.answerA(st, "echo")
+				return
+			}
+			b.placeB(st, callID, target, from)
+		})
+	})
+}
+
+// renew re-sends alloc for the legs while A is not answered, so the media
+// lease (32 s) does not run out on a long ring (lab 20261202-101859).
+func (b *B2B) renew(st *state, callID string) {
+	every := b.cfg.Renew
+	if every < 0 {
+		return
+	}
+	if every == 0 {
+		every = 10 * time.Second
+	}
+	time.AfterFunc(every, func() {
+		b.post(callID, func() {
+			if st.ended || (st.answered() && (st.midB == "" || st.bDlg != nil)) {
+				return // nothing rings any more
+			}
+			nop := func(netip.Addr, int, error) {}
+			b.cfg.Media.Alloc(st.midA, callID, nop)
+			if st.midB != "" {
+				b.cfg.Media.Alloc(st.midB, callID, nop)
+			}
+			b.renew(st, callID)
+		})
+	})
+}
+
+// answerA answers the A leg and starts its media (echo, or bridged to B).
+func (b *B2B) answerA(st *state, mode string) bool {
+	d, err := st.a.AcceptSDP(st.negA, st.capsA)
+	if err != nil {
+		b.fail(st, 488, err.Error())
+		return false
+	}
+	st.aDlg = d
+	sa, ok := streamOf(st.offerA)
+	if ans, ok2 := streamOf(st.negA.Local()); ok && ok2 {
+		sa.pt = ans.pt // we send what our answer chose
+	}
+	if !ok || mode == "" { // "" : started already (bot)
+		st.p.Set(st.p.A, Connected, "", 0)
+		return true
+	}
+	b.cfg.Media.Start(st.midA, sa.remote, sa.pt, sa.dtmf, mode, nil, func(err error) {
+		if err != nil {
+			b.post(d.ID.CallID, func() { b.hangupBoth(st, "media start failed") })
+		}
+	})
+	st.p.Set(st.p.A, Connected, "", 0)
+	return true
+}
+
+// OnACK lets A's media send once the caller's ACK arrived (no RTP before the
+// ACK, security review S2). Wire it to ua.Config.OnACK.
+func (b *B2B) OnACK(d *ua.Dialog, _ *syntax.Message) {
+	if r := b.remote[d.ID.CallID]; r != nil && r.dlg == d {
+		b.cfg.Media.Send(r.midA, true)
+		return
+	}
+	if p, _ := b.Table.Find(d.ID.CallID); p != nil {
+		if st := b.st[p]; st != nil && st.aDlg == d {
+			b.cfg.Media.Send(st.midA, true)
+		}
+	}
+}
+
+// fail ends a pair that has no answered A leg.
+func (b *B2B) fail(st *state, code int, reason string) {
+	if st.ended {
+		return
+	}
+	if !st.a.Final() {
+		if code == 503 { // our own overload (leg limit, no media): the caller may retry elsewhere (B2B-016)
+			_ = st.a.RejectWith(503, [2]string{"Retry-After", "5"})
+		} else {
+			_ = st.a.Reject(code)
+		}
+	}
+	b.lg(st).Info("b2b: call failed", "code", code, "reason", reason)
+	b.finish(st)
+}
+
+// finish releases media and the table entry once.
+func (b *B2B) finish(st *state) {
+	if st.ended {
+		return
+	}
+	st.ended = true
+	st.p.Set(st.p.A, Ended, "", 0)
+	if st.p.B != nil {
+		st.p.Set(st.p.B, Ended, "", 0)
+	}
+	reason := st.endReason
+	if reason == "" {
+		reason = "caller_hangup"
+	}
+	b.cfg.Media.Release(st.midA, reason)
+	if st.midB != "" {
+		b.cfg.Media.Release(st.midB, reason)
+	}
+	b.Table.Remove(st.p)
+	delete(b.st, st.p)
+}
+
+// hangupBoth ends both legs (B2B-009, B2B-010).
+func (b *B2B) hangupBoth(st *state, reason string) {
+	if st.ended {
+		return
+	}
+	if st.b != nil {
+		_ = st.b.Hangup()
+	}
+	if st.aRemote != "" { // the caller's leg is on another shard now
+		b.peerOf(st.aRemote).post(st.aRemote, func(x *B2B) { x.dropRemote(st.aRemote) })
+	} else if st.aDlg != nil {
+		_ = b.cfg.Server.Hangup(st.aDlg)
+	} else if !st.a.Final() {
+		_ = st.a.Reject(480)
+	}
+	b.lg(st).Info("b2b: call ended", "reason", reason)
+	b.finish(st)
+}
+
+// OnCancelled: the caller gave up before the answer; cancel B (B2B-008).
+func (b *B2B) OnCancelled(c *ua.Call) {
+	callID, _ := c.Req.CallID()
+	if p, _ := b.Table.Find(callID); p != nil {
+		if st := b.st[p]; st != nil {
+			if st.b != nil {
+				_ = st.b.Cancel()
+			}
+			b.finish(st)
+		}
+	}
+}
+
+// OnTerminated: the A dialog ended (BYE, ACK timeout, session timer); end B.
+func (b *B2B) OnTerminated(d *ua.Dialog, reason string) {
+	if r := b.remote[d.ID.CallID]; r != nil && r.dlg == d { // a replacing A leg: the pair lives elsewhere
+		delete(b.remote, d.ID.CallID)
+		old := r.oldID
+		b.peerOf(old).post(old, func(y *B2B) { y.remoteEnded(old, reason) })
+		return
+	}
+	if p, _ := b.Table.Find(d.ID.CallID); p != nil {
+		if st := b.st[p]; st != nil && st.aDlg == d {
+			st.aDlg = nil // already over
+			if st.moving || st.aRemote != "" {
+				return // replaced (RFC 3891): the call goes on with the new A leg
+			}
+			if st.endReason == "" && strings.Contains(strings.ToLower(reason), "session") {
+				st.endReason = "session_timer"
+			}
+			if st.endReason == "" && st.xfer == xferAttended && st.referred {
+				st.endReason = "transferred" // the caller's side joined the agent and hung up on us first
+			}
+			b.hangupBoth(st, "a: "+reason)
+		}
+	}
+}
+
+// answerBot connects the bot before the 200 (D-28): 180 while the media
+// process reaches the bot engine, then the answer; 503 when it cannot.
+func (b *B2B) answerBot(st *state, callID string) {
+	_ = st.a.Ringing()
+	sa, ok := streamOf(st.offerA)
+	if !ok {
+		b.fail(st, 488, "no usable audio")
+		return
+	}
+	if ans, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err == nil {
+		if a, ok := streamOf(ans); ok {
+			sa.pt = a.pt // what our answer will choose (AcceptSDP repeats the same)
+		}
+	}
+	id := st.a.CallerID()
+	bot := &mctl.BotArgs{Direction: "inbound", To: st.a.Req.RequestURI.User, Privacy: id.Restricted, CallerIDSource: "from"}
+	if !id.Restricted {
+		bot.From = id.Number
+	}
+	if id.Source == ua.IDPAISIP || id.Source == ua.IDPAITel {
+		bot.CallerIDSource = "pai"
+	}
+	b.cfg.Media.Start(st.midA, sa.remote, sa.pt, sa.dtmf, "bot", bot, func(err error) {
+		b.post(callID, func() {
+			if st.ended {
+				return
+			}
+			if err != nil {
+				b.fail(st, 503, "bot: "+err.Error()) // VBG-010 default policy
+				return
+			}
+			b.answerA(st, "")
+		})
+	})
+}

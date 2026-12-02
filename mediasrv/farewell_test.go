@@ -171,3 +171,24 @@ func TestRecordBridge(t *testing.T) {
 	}
 	g.do(t, "release", "c-3-1", nil)
 }
+
+// No recording starts when the disk is almost full (RecordMinFree; D-38,
+// security review S10): the record command fails and the refusal is counted.
+// req: ANC-012
+func TestRecordNeedsFreeSpace(t *testing.T) {
+	g := newRig(t, Config{RecordDir: t.TempDir(), RecordMinFree: 1 << 62})
+	_, aaddr := udp(t)
+	_, baddr := udp(t)
+	g.do(t, "alloc", "c-3-1", nil)
+	g.do(t, "alloc", "c-3-2", nil)
+	for id, rem := range map[string]string{"c-3-1": aaddr, "c-3-2": baddr} {
+		g.do(t, "start", id, map[string]any{"remote": rem, "pt": 0, "dtmf_pt": 101, "mode": "bridge_only"})
+	}
+	g.do(t, "bridge", "c-3-1", map[string]any{"peer": "c-3-2"})
+	if err := g.c.Do(context.Background(), "record", "c-3-1", map[string]any{"on": true}, nil); code(err) != mctl.ErrBadArgs {
+		t.Fatalf("record on a full disk: %v", err)
+	}
+	if g.srv.Stats.RecordNoSpace.Load() != 1 {
+		t.Fatalf("no-space %d", g.srv.Stats.RecordNoSpace.Load())
+	}
+}

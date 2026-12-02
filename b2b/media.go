@@ -19,7 +19,7 @@ type Media interface {
 	// Start starts the leg's media: mode "echo", "bridge_only" or "bot" (bot
 	// holds the start fields for the bot engine, VBG-001). With "bot", fn runs
 	// once the bot engine has the start (D-28) or could not be reached.
-	Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error))
+	Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error))
 	Send(mid string, on bool)
 	Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool)
 	Bridge(a, b string, fn func(error))
@@ -80,15 +80,12 @@ func (m *MctlMedia) timeout() time.Duration {
 // Alloc leases a port pair.
 func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 	m.ids.Store(mid, callID)
-	m.Conn().DoAsync("alloc", mid, nil, m.timeout(), func(raw json.RawMessage, err error) {
+	m.Conn().DoAsync(mctl.OpAlloc, mid, nil, m.timeout(), func(raw json.RawMessage, err error) {
 		if err != nil {
 			fn(netip.Addr{}, 0, err)
 			return
 		}
-		var r struct {
-			Addr string `json:"addr"`
-			RTP  int    `json:"rtp"`
-		}
+		var r mctl.AllocResult
 		if err := json.Unmarshal(raw, &r); err != nil {
 			fn(netip.Addr{}, 0, err)
 			return
@@ -99,17 +96,14 @@ func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 }
 
 // Start applies the negotiated media and starts the session.
-func (m *MctlMedia) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error)) {
-	args := map[string]any{"remote": remote.String(), "pt": pt, "dtmf_pt": dtmfPT, "mode": mode, "rx_timeout_s": 30}
-	if bot != nil {
-		args["bot"] = bot
-	}
-	m.Conn().DoAsync("start", mid, args, 3500*time.Millisecond, func(_ json.RawMessage, err error) { fn(err) })
+func (m *MctlMedia) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
+	args := mctl.StartArgs{Remote: remote.String(), PT: pt, DTMFPT: dtmfPT, Mode: mode, RxTimeout: 30, Bot: bot}
+	m.Conn().DoAsync(mctl.OpStart, mid, args, 3500*time.Millisecond, func(_ json.RawMessage, err error) { fn(err) })
 }
 
 // Send turns our sending on or off.
 func (m *MctlMedia) Send(mid string, on bool) {
-	m.Conn().DoAsync("send", mid, map[string]any{"on": on}, m.timeout(), func(json.RawMessage, error) {})
+	m.Conn().DoAsync(mctl.OpSend, mid, mctl.OnArgs{On: on}, m.timeout(), func(json.RawMessage, error) {})
 }
 
 // Update applies a re-negotiation (hold, new address).
@@ -118,32 +112,30 @@ func (m *MctlMedia) Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, 
 	if hold {
 		dir = "recvonly"
 	}
-	args := map[string]any{"remote": remote.String(), "pt": pt, "dtmf_pt": dtmfPT, "direction": dir}
-	m.Conn().DoAsync("update", mid, args, m.timeout(), func(json.RawMessage, error) {})
+	args := mctl.StartArgs{Remote: remote.String(), PT: pt, DTMFPT: dtmfPT, Direction: dir}
+	m.Conn().DoAsync(mctl.OpUpdate, mid, args, m.timeout(), func(json.RawMessage, error) {})
 	m.Send(mid, !hold)
 }
 
 // Bridge anchors the two legs.
 func (m *MctlMedia) Bridge(a, b string, fn func(error)) {
-	m.Conn().DoAsync("bridge", a, map[string]any{"peer": b}, m.timeout(), func(_ json.RawMessage, err error) { fn(err) })
+	m.Conn().DoAsync(mctl.OpBridge, a, mctl.BridgeArgs{Peer: b}, m.timeout(), func(_ json.RawMessage, err error) { fn(err) })
 }
 
 // TransferResult passes the transfer result to the bot.
 func (m *MctlMedia) TransferResult(mid string, ok bool, code int, reason string) {
-	m.Conn().DoAsync("transfer_result", mid, map[string]any{"ok": ok, "sip_code": code, "reason": reason}, m.timeout(), func(json.RawMessage, error) {})
+	m.Conn().DoAsync(mctl.OpTransferResult, mid, mctl.TransferResultArgs{OK: ok, SIPCode: code, Reason: reason}, m.timeout(), func(json.RawMessage, error) {})
 }
 
 // Shutdown passes the drain notice to the leg's bot.
 func (m *MctlMedia) Shutdown(mid string, deadline time.Duration) {
-	m.Conn().DoAsync("shutdown", mid, map[string]any{"deadline_ms": deadline.Milliseconds()}, m.timeout(), func(json.RawMessage, error) {})
+	m.Conn().DoAsync(mctl.OpShutdown, mid, mctl.ShutdownArgs{DeadlineMs: deadline.Milliseconds()}, m.timeout(), func(json.RawMessage, error) {})
 }
 
 // Farewell plays the farewell on the leg.
 func (m *MctlMedia) Farewell(mid string, fn func(time.Duration, error)) {
-	m.Conn().DoAsync("farewell", mid, nil, m.timeout(), func(raw json.RawMessage, err error) {
-		var r struct {
-			DurationMs int `json:"duration_ms"`
-		}
+	m.Conn().DoAsync(mctl.OpFarewell, mid, nil, m.timeout(), func(raw json.RawMessage, err error) {
+		var r mctl.FarewellResult
 		if err == nil {
 			_ = json.Unmarshal(raw, &r)
 		}
@@ -153,15 +145,15 @@ func (m *MctlMedia) Farewell(mid string, fn func(time.Duration, error)) {
 
 // Record turns the recording of the leg's bridge on or off.
 func (m *MctlMedia) Record(mid string, on bool) {
-	m.Conn().DoAsync("record", mid, map[string]any{"on": on}, m.timeout(), func(json.RawMessage, error) {})
+	m.Conn().DoAsync(mctl.OpRecord, mid, mctl.OnArgs{On: on}, m.timeout(), func(json.RawMessage, error) {})
 }
 
 // Release frees the leg's port and session.
 func (m *MctlMedia) Release(mid, reason string) {
 	m.ids.Delete(mid)
-	var args map[string]any
+	var args any
 	if reason != "" {
-		args = map[string]any{"reason": reason}
+		args = mctl.EndArgs{Reason: reason}
 	}
-	m.Conn().DoAsync("release", mid, args, m.timeout(), func(json.RawMessage, error) {})
+	m.Conn().DoAsync(mctl.OpRelease, mid, args, m.timeout(), func(json.RawMessage, error) {})
 }

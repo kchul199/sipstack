@@ -15,6 +15,7 @@ import (
 
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
+	"sipstack/mctl"
 	"sipstack/resolve"
 	"sipstack/syntax"
 	"sipstack/transaction"
@@ -29,7 +30,7 @@ type fakeMedia struct {
 	log      []string
 	failNext bool
 	failBot  bool
-	bot      map[string]any
+	bot      *mctl.BotArgs
 	port     int
 }
 
@@ -63,7 +64,7 @@ func (f *fakeMedia) Alloc(mid, _ string, fn func(netip.Addr, int, error)) {
 		fn(netip.MustParseAddr("192.0.2.50"), port, nil)
 	}()
 }
-func (f *fakeMedia) Start(mid string, r netip.AddrPort, pt, _ uint8, mode string, bot map[string]any, fn func(error)) {
+func (f *fakeMedia) Start(mid string, r netip.AddrPort, pt, _ uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
 	f.add(fmt.Sprintf("start %s %s %d %s", mid, r, pt, mode))
 	f.mu.Lock()
 	failBot := f.failBot
@@ -151,7 +152,7 @@ func newB2BWith(t *testing.T, agent bool, renew time.Duration, mod func(*Config)
 	g.st = transaction.NewStack(transaction.StackConfig{Shards: 2, Tick: 10 * time.Millisecond, SentBy: adv,
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			x := &rigTU{}
-			cfg := Config{Media: g.media, Mids: mids, Post: post, Shard: i, Shards: 2, Host: "127.0.0.1", Renew: renew}
+			cfg := Config{Media: g.media, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return g.st.PostShard(i, fn) }, Shard: i, Shards: 2, Host: "127.0.0.1", Renew: renew}
 			if agent {
 				target := fmt.Sprintf("sip:1002@%s", g.agent.LocalAddr())
 				cfg.Target = func(*ua.Call) (string, string, bool) { return target, "sip:vbgw@" + adv, true }
@@ -314,6 +315,23 @@ func TestBridgeCall(t *testing.T) {
 	waitFor(t, "table empty", func() bool { return g.b2bOf("call-1@x").Table.Len() == 0 })
 }
 
+// The B leg's Max-Forwards is A's less one, and a call that arrives with 1
+// left is refused with 483 instead of placing a B leg (RFC 7332 §3; rfc
+// review R12).
+// req: B2B-003
+func TestBLegMaxForwards(t *testing.T) {
+	g := newB2B(t, true)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	inv, _ := recv(t, g.agent, "INVITE")
+	if hdr(inv, "Max-Forwards") != "69" {
+		t.Fatalf("Max-Forwards %q", hdr(inv, "Max-Forwards"))
+	}
+	g2 := newB2B(t, true)
+	req := strings.Replace(g2.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")), "Max-Forwards: 70", "Max-Forwards: 1", 1)
+	g2.send(g2.caller, fmt.Sprintf("127.0.0.1:%d", g2.port), req)
+	recv(t, g2.caller, "SIP/2.0 483")
+}
+
 // B's 401/407 and 503 mean something else on A's side: A gets 403 and 500
 // (rfc review R6); other codes go on as they are.
 // req: B2B-007
@@ -394,6 +412,91 @@ func TestHoldAndSilence(t *testing.T) {
 	recv(t, g.agent, "BYE")
 }
 
+// quiet reads c for d and returns the messages starting with want.
+func quiet(c *net.UDPConn, want string, d time.Duration) int {
+	b := make([]byte, 8000)
+	n := 0
+	_ = c.SetReadDeadline(time.Now().Add(d))
+	for {
+		k, _, err := c.ReadFromUDP(b)
+		if err != nil {
+			return n
+		}
+		if strings.HasPrefix(string(b[:k]), want) {
+			n++
+		}
+	}
+}
+
+// A second 180 from the agent is not passed to the caller again (B2B-005;
+// function review F9).
+// req: B2B-005
+func TestNoSecond180(t *testing.T) {
+	g := newB2B(t, true)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 180, "", ""))
+	recv(t, g.caller, "SIP/2.0 180")
+	g.send(g.agent, from.String(), reply(bInv, 180, "", ""))
+	if n := quiet(g.caller, "SIP/2.0 180", 300*time.Millisecond); n != 0 {
+		t.Fatalf("second 180 passed on (%d)", n)
+	}
+}
+
+// A re-INVITE the other side answers with 491 gets 491 too; a resume after
+// hold reaches the other side as sendrecv (B2B-012; function review F9).
+// req: B2B-012
+func TestReinvite491AndResume(t *testing.T) {
+	g := newB2B(t, true)
+	_, _, ok, from := g.connect(t)
+	agentCT := "Contact: <sip:1002@" + g.agent.LocalAddr().String() + ">\r\nContent-Type: application/sdp\r\n"
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 3, toTag(ok), "", strings.Replace(sdpBody(30000, "sendonly"), "o=- 1 1", "o=- 1 2", 1)))
+	re, _ := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(re, 491, "", ""))
+	recv(t, g.caller, "SIP/2.0 491")
+	recv(t, g.agent, "ACK")
+	// hold, then resume
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 4, toTag(ok), "", strings.Replace(sdpBody(30000, "sendonly"), "o=- 1 1", "o=- 1 3", 1)))
+	re, _ = recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(re, 200, agentCT, strings.Replace(sdpBody(31000, "recvonly"), "o=- 1 1", "o=- 1 3", 1)))
+	h, _ := recv(t, g.caller, "SIP/2.0 200")
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("ACK", 4, toTag(h), "", ""))
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 5, toTag(ok), "", strings.Replace(sdpBody(30000, "sendrecv"), "o=- 1 1", "o=- 1 4", 1)))
+	re, _ = recv(t, g.agent, "INVITE")
+	if !strings.Contains(re, "a=sendrecv") || strings.Contains(re, "a=sendonly") {
+		t.Fatalf("resume not passed as sendrecv:\n%s", re)
+	}
+}
+
+// A 481 to a request passed to the other leg means that dialog is gone:
+// both legs end (B2B-010 "481"; function review F9).
+// req: B2B-010
+func TestOther481EndsBoth(t *testing.T) {
+	g := newB2B(t, true)
+	_, _, ok, from := g.connect(t)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 3, toTag(ok), "", strings.Replace(sdpBody(30000, "sendonly"), "o=- 1 1", "o=- 1 2", 1)))
+	re, _ := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(re, 481, "", ""))
+	recv(t, g.caller, "SIP/2.0 481")
+	recv(t, g.caller, "BYE")
+}
+
+// Over the leg limit no B leg is placed and the caller gets 503 with
+// Retry-After: our own overload, not mapped like a B failure (B2B-016;
+// function review F9).
+// req: B2B-016
+func TestLegLimit503(t *testing.T) {
+	g := newB2BWith(t, true, 0, func(c *Config) { c.MaxLegs = 1 }) // the A leg fills its shard
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	r, _ := recv(t, g.caller, "SIP/2.0 503")
+	if hdr(r, "Retry-After") == "" {
+		t.Fatalf("503 without Retry-After:\n%s", r)
+	}
+	if n := quiet(g.agent, "INVITE", 200*time.Millisecond); n != 0 {
+		t.Fatal("a B leg was placed over the limit")
+	}
+}
+
 // echo mode and a media failure
 func TestEchoAndMediaFailure(t *testing.T) {
 	g := newB2B(t, false)
@@ -469,7 +572,7 @@ func TestBotAnswersAndHangsUp(t *testing.T) {
 	bot := g.media.bot
 	g.media.mu.Unlock()
 	// the rig trusts no PAI sender: the number comes from From (PAI-002)
-	if bot["to"] != "bot" || bot["from"] != "caller" || bot["caller_id_source"] != "from" || bot["direction"] != "inbound" {
+	if bot == nil || bot.To != "bot" || bot.From != "caller" || bot.CallerIDSource != "from" || bot.Direction != "inbound" {
 		t.Fatalf("bot fields %v", bot)
 	}
 	g.event("call-1@x", "c-5-1", "bot_hangup", `{"reason":"done"}`)
@@ -592,6 +695,26 @@ func TestBotLostPolicy(t *testing.T) {
 	waitFor(t, "release media_error", func() bool { return g.media.has("release c-5-1 media_error") == 1 })
 }
 
+// VBG-007 policy: with BotHangupTarget set, a call whose bot hangs up is
+// bridged there; the agent answers and the legs bridge (D-38).
+// req: VBG-007
+func TestBotHangupPolicy(t *testing.T) {
+	g := botRig(t)
+	agent := g.agent.LocalAddr().String()
+	for _, x := range g.tus {
+		x.b.cfg.BotHangupTarget = "sip:1002@" + agent
+	}
+	g.connectBot(t)
+	g.event("call-1@x", "c-5-1", "bot_hangup", `{"reason":"done"}`)
+	inv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(inv, 200, "Contact: <sip:1002@"+agent+">\r\nContent-Type: application/sdp\r\n", sdpBody(31000, "sendrecv")))
+	recv(t, g.agent, "ACK")
+	waitFor(t, "bridge", func() bool { return g.media.has("bridge c-5-1 c-5-2") == 1 })
+	if g.media.has("release c-5-1") != 0 {
+		t.Fatal("the caller's leg ended")
+	}
+}
+
 // After an attended transfer fails (the caller's side rejects the REFER),
 // the consultation call is dropped and the bot can transfer again: the
 // second try places a new call to the agent instead of failing with 503
@@ -662,6 +785,37 @@ func TestBotCallReplaced(t *testing.T) {
 	// the replaced dialog again, now that it ended a moment ago: 603 (RFC 3891 §3)
 	g.send(c2, fmt.Sprintf("127.0.0.1:%d", g.port), strings.Replace(strings.Replace(inv, newID, "x"+newID, 1), "branch=z9hG4bKrep1", "branch=z9hG4bKrep3", 1))
 	recv(t, c2, "SIP/2.0 603")
+}
+
+// A Replaces from another device than the one the A leg talks to is
+// refused with 403 and the call stays (RFC 3891 §7; security review S8).
+// req: RFR-020
+func TestReplacesFromOtherDeviceRefused(t *testing.T) {
+	g := botRig(t)
+	ok := g.connectBot(t)
+	c2, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
+	if err != nil {
+		t.Skip("no 127.0.0.2 on this host")
+	}
+	defer c2.Close()
+	sp := c2.LocalAddr().String()
+	repl := "call-1@x" + strings.Replace(toTag(ok), ";tag=", ";to-tag=", 1) + ";from-tag=f1"
+	body := sdpBody(32000, "sendrecv")
+	inv := fmt.Sprintf("INVITE sip:bot@127.0.0.1:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bKrepx\r\nMax-Forwards: 70\r\n"+
+		"From: <sip:caller@x>;tag=f2\r\nTo: <sip:bot@x>\r\nCall-ID: other-1@x\r\nCSeq: 1 INVITE\r\nContact: <sip:caller2@%s>\r\n"+
+		"Replaces: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", g.port, sp, sp, repl, len(body), body)
+	g.send(c2, fmt.Sprintf("127.0.0.1:%d", g.port), inv)
+	recv(t, c2, "SIP/2.0 403")
+	if g.media.has("release") != 0 {
+		t.Fatal("the replaced call went")
+	}
+	var n uint64
+	for _, x := range g.tus {
+		n += x.b.Stats.ReplacesRefused.Load()
+	}
+	if n != 1 {
+		t.Fatalf("refused %d", n)
+	}
 }
 
 // An agent that rings too long is cancelled and the caller gets 408.

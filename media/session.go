@@ -165,27 +165,28 @@ type Session struct {
 
 	Stats SessionStats
 
-	mu         sync.Mutex // guards remote, snd, dtmf state
-	remote     netip.AddrPort
-	snd        *Sender
-	dtmf       []TimedPacket
-	dtmfT0     time.Time
-	pullBuf    []int16
-	watch      bool      // receiving is expected: the receive timeout runs
-	lastRx     time.Time // last valid packet from the peer
-	rxFired    bool
-	rtcpRemote netip.AddrPort                     // a=rtcp of the peer (RFC 3605); invalid: RTP port + 1
-	cb         atomic.Int32                       // callbacks running now
-	hold       bool                               // no sending (call on hold)
-	tap        atomic.Pointer[func(*Packet) bool] // relay: takes received packets before decoding (relay.go)
-	bridged    atomic.Bool                        // relay: the other leg's packets replace our own audio
-	relayOff   uint32                             // relay: our timestamp minus the source's
-	relaySSRC  uint32                             // relay: source SSRC the offset belongs to
-	relayHave  bool
-	pt         uint8   // codec payload type
-	dpt        uint8   // telephone-event payload type, 0 = none
-	accept     [2]bool // PCMU (0) and PCMA (8) we may receive: every codec of the answer (RFC 3264 §6.1)
-	latched    bool    // LatchFollow has taken its one address
+	mu          sync.Mutex // guards remote, snd, dtmf state
+	remote      netip.AddrPort
+	snd         *Sender
+	dtmf        []TimedPacket
+	dtmfT0      time.Time
+	pullBuf     []int16
+	watch       bool      // receiving is expected: the receive timeout runs
+	lastRx      time.Time // last valid packet from the peer
+	rxFired     bool
+	rtcpRemote  netip.AddrPort                     // a=rtcp of the peer (RFC 3605); invalid: RTP port + 1
+	cb          atomic.Int32                       // callbacks running now
+	hold        bool                               // no sending (call on hold)
+	tap         atomic.Pointer[func(*Packet) bool] // relay: takes received packets before decoding (relay.go)
+	bridged     atomic.Bool                        // relay: the other leg's packets replace our own audio
+	relayOff    uint32                             // relay: our timestamp minus the source's
+	relaySSRC   uint32                             // relay: source SSRC the offset belongs to
+	relaySeqOff uint16                             // relay: our sequence number minus the source's
+	relayHave   bool
+	pt          uint8   // codec payload type
+	dpt         uint8   // telephone-event payload type, 0 = none
+	accept      [2]bool // PCMU (0) and PCMA (8) we may receive: every codec of the answer (RFC 3264 §6.1)
+	latched     bool    // LatchFollow has taken its one address
 
 	q   chan []int16
 	rcv DTMFReceiver

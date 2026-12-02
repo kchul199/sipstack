@@ -91,10 +91,39 @@ type Conn struct {
 
 	closeOnce sync.Once
 	closed    chan struct{}
+	tcpOnce   sync.Once
+	tcpTimer  *time.Timer // closes TCP after closeLinger when we started the closing handshake
 	sentClose atomic.Bool
 	lastRx    atomic.Int64 // unix nanos
 	frag      []byte       // message being assembled
 	fragOp    int
+}
+
+// maxHandshake bounds the server's handshake answer (status line and headers).
+const maxHandshake = 16 << 10
+
+// closeLinger is how long we wait for the server's close after ours.
+const closeLinger = time.Second
+
+// handshakeLimit reads at most n bytes while n >= 0; n < 0 lifts the limit.
+type handshakeLimit struct {
+	r io.Reader
+	n int
+}
+
+func (l *handshakeLimit) Read(p []byte) (int, error) {
+	if l.n < 0 {
+		return l.r.Read(p)
+	}
+	if l.n == 0 {
+		return 0, errors.New("ws: handshake answer too long")
+	}
+	if len(p) > l.n {
+		p = p[:l.n]
+	}
+	k, err := l.r.Read(p)
+	l.n -= k
+	return k, err
 }
 
 // AcceptKey is Sec-WebSocket-Accept for key (§4.2.2).
@@ -158,12 +187,16 @@ func Dial(ctx context.Context, cfg Config) (*Conn, *http.Response, error) {
 		_ = nc.Close()
 		return nil, nil, err
 	}
-	br := bufio.NewReader(nc)
+	// the handshake answer is read through a byte limit (security review S7:
+	// endless header lines grew the heap without bound); frames after it are not
+	lim := &handshakeLimit{r: nc, n: maxHandshake}
+	br := bufio.NewReader(lim)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
 	if err != nil {
 		_ = nc.Close()
 		return nil, nil, err
 	}
+	lim.n = -1
 	fail := func(why string) (*Conn, *http.Response, error) {
 		_ = nc.Close()
 		return nil, resp, fmt.Errorf("%w: %s", ErrHandshake, why)
@@ -281,22 +314,45 @@ func (c *Conn) WriteBinary(b []byte) error {
 
 // CloseWith sends a close frame with code (1000 ours, 1008, 1009, §7.4) and
 // closes the TCP connection. 1005/1006 are never sent on the wire.
-func (c *Conn) CloseWith(code int, reason string) error {
+func (c *Conn) CloseWith(code int, reason string) error { return c.closeWith(code, reason, true) }
+
+// closeWith sends the close frame (when the code goes on the wire) and ends
+// the connection. When we start the closing handshake (linger) the TCP
+// connection stays open up to closeLinger so the server's close frame and
+// TCP close can come first (RFC 6455 §7.1.1; rfc review R11): the reader
+// sees that close and ends it at once. Answers to the server's close and
+// protocol errors close at once.
+func (c *Conn) closeWith(code int, reason string, linger bool) error {
 	var err error
+	sent := false
 	if code != CloseAbnormal && code != CloseNoStatus && c.sentClose.CompareAndSwap(false, true) {
 		p := binary.BigEndian.AppendUint16(nil, uint16(code))
 		if len(reason) > 123 {
 			reason = reason[:123]
 		}
 		err = c.writeFrame(OpClose, append(p, reason...))
+		sent = err == nil
 	}
 	c.closeOnce.Do(func() {
 		close(c.closed)
+		if linger && sent {
+			c.tcpTimer = time.AfterFunc(closeLinger, c.closeTCP)
+			return
+		}
+		c.closeTCP()
+	})
+	if !linger { // the handshake is over (their close came, or an error): no more waiting
+		c.closeTCP()
+	}
+	return err
+}
+
+func (c *Conn) closeTCP() {
+	c.tcpOnce.Do(func() {
 		c.wmu.Lock()
 		_ = c.c.Close()
 		c.wmu.Unlock()
 	})
-	return err
 }
 
 // Close is CloseWith(1000).
@@ -311,10 +367,10 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 		if err != nil {
 			var ce *CloseError
 			if errors.As(err, &ce) {
-				_ = c.CloseWith(ce.Code, ce.Reason)
+				_ = c.closeWith(ce.Code, ce.Reason, false)
 				return 0, nil, ce
 			}
-			_ = c.CloseWith(CloseAbnormal, "")
+			_ = c.closeWith(CloseAbnormal, "", false)
 			return 0, nil, err
 		}
 		c.lastRx.Store(time.Now().UnixNano())
@@ -332,26 +388,28 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 				code, reason = int(binary.BigEndian.Uint16(payload)), string(payload[2:])
 			}
 			if len(payload) == 1 || !utf8.ValidString(reason) || (len(payload) >= 2 && !validCloseCode(code)) {
-				_ = c.CloseWith(CloseProtocol, "bad close")
+				_ = c.closeWith(CloseProtocol, "bad close", false)
 				return 0, nil, &CloseError{Code: CloseProtocol}
 			}
 			echo := code // answer with the same code (VBG-017)
 			if code == CloseNoStatus {
 				echo = CloseNormal
 			}
-			_ = c.CloseWith(echo, "")
+			_ = c.closeWith(echo, "", false)
 			return 0, nil, &CloseError{Code: code, Reason: reason}
 		case OpText, OpBinary:
-			if c.frag != nil {
+			if c.fragOp != 0 {
 				return c.fail(CloseProtocol, "new message inside a fragmented one")
 			}
 			if !h.fin {
-				c.frag, c.fragOp = append([]byte(nil), payload...), h.op
+				// fragOp marks the message in progress: a first fragment may be
+				// empty (RFC 6455 §5.4; rfc review R10)
+				c.frag, c.fragOp = append(make([]byte, 0, len(payload)), payload...), h.op
 				continue
 			}
 			return c.deliver(h.op, payload)
 		case OpCont:
-			if c.frag == nil {
+			if c.fragOp == 0 {
 				return c.fail(CloseProtocol, "continuation without a message")
 			}
 			if len(c.frag)+len(payload) > c.cfg.MaxMessage {
@@ -360,7 +418,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			c.frag = append(c.frag, payload...)
 			if h.fin {
 				msg, op := c.frag, c.fragOp
-				c.frag = nil
+				c.frag, c.fragOp = nil, 0
 				return c.deliver(op, msg)
 			}
 		default:
@@ -378,7 +436,7 @@ func (c *Conn) deliver(op int, msg []byte) (int, []byte, error) {
 }
 
 func (c *Conn) fail(code int, why string) (int, []byte, error) {
-	_ = c.CloseWith(code, why)
+	_ = c.closeWith(code, why, false)
 	return 0, nil, &CloseError{Code: code, Reason: why}
 }
 

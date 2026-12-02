@@ -16,6 +16,7 @@ type rctx struct {
 	p       *Proxy
 	stx     transaction.ServerTx
 	req     *syntax.Message // after §16.4
+	src     transport.Addr  // where it came from, when the transaction knows
 	callID  string
 	tag     string // loop hash for our branches
 	breadth int
@@ -65,6 +66,10 @@ func (c *rctx) nextGroup() {
 		g = g[:max(room, 0)]
 	}
 	if len(g) > c.breadth { // PRX-015: each parallel branch needs at least 1
+		// the rest go after these, serially (RFC 5393 §5.3.3 allows serial
+		// forking; dropping them silently lost targets: rfc review R8)
+		rest := append([]Target(nil), g[c.breadth:]...)
+		c.groups = append(c.groups[:c.next], append([][]Target{rest}, c.groups[c.next:]...)...)
 		g = g[:c.breadth]
 	}
 	if len(g) == 0 {
@@ -161,10 +166,10 @@ func (p *Proxy) sendBranch(b *branch) {
 	proto, _ := p.supports(t.Transport)
 	dst := transport.Addr{Proto: proto, Remote: t.Addr}
 	req := b.base.Clone()
-	out := p.iface(dst.Proto)
+	out := p.outIface(dst)
 	if p.cfg.RecordRoute && recordRoutes(req) {
-		in := p.iface(c.inProto())
-		if in != out { // PRX-016: one for each side, the outbound one on top
+		in := p.inIface(c.inAddr())
+		if !in.same(out) { // PRX-016: one for each side, the outbound one on top
 			req.Headers.Prepend("Record-Route", rrValue(in))
 		}
 		req.Headers.Prepend("Record-Route", rrValue(out))
@@ -234,11 +239,17 @@ func lower(s string) string {
 	return string(b)
 }
 
-func (c *rctx) inProto() transport.Proto {
-	if vias, err := c.stx.Request().Via(); err == nil && len(vias) > 0 {
-		return protoOf(vias[0].Transport)
+// inAddr is where the request came in: the transaction's socket when it
+// knows it, else the protocol of the top Via.
+func (c *rctx) inAddr() transport.Addr {
+	if c.src.Proto != 0 || c.src.Local.IsValid() {
+		return c.src
 	}
-	return transport.ProtoUDP
+	a := transport.Addr{Proto: transport.ProtoUDP}
+	if vias, err := c.stx.Request().Via(); err == nil && len(vias) > 0 {
+		a.Proto = protoOf(vias[0].Transport)
+	}
+	return a
 }
 
 // timerC is §16.8 (FRK-007): a branch that rang too long is cancelled; one
@@ -447,9 +458,21 @@ func (c *rctx) best() *final {
 			best = f
 		case cl == best.resp.StatusCode/100 && best.made && !f.made:
 			best = f
+		case cl == 4 && best.resp.StatusCode/100 == 4 && !f.made && preferred4xx(f.resp.StatusCode) && !preferred4xx(best.resp.StatusCode):
+			best = f // §16.7 6: a 4xx the caller can act on (rfc review R7)
 		}
 	}
 	return best
+}
+
+// preferred4xx: the 4xx responses a client can fix and retry (§16.7 6
+// SHOULD): credentials, a supported body or extension, a longer number.
+func preferred4xx(code int) bool {
+	switch code {
+	case 401, 407, 415, 420, 484:
+		return true
+	}
+	return false
 }
 
 // mergeAuth puts every challenge of every 401 and 407 into r (§16.7 7).

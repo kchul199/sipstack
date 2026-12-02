@@ -250,98 +250,108 @@ func readMap(dst *map[string]string, b []byte) error {
 	return nil
 }
 
+// bodyField maps "type:field-number" of vbgw.proto to the Msg field it fills
+// (*string, *uint32 or *bool); the nested ones are decoded by decodeNested.
+var bodyField = map[string]func(m *Msg) any{
+	"start:1":           func(m *Msg) any { return &m.SessionID },
+	"start:2":           func(m *Msg) any { return &m.Direction },
+	"start:3":           func(m *Msg) any { return &m.From },
+	"start:4":           func(m *Msg) any { return &m.To },
+	"start:5":           func(m *Msg) any { return &m.CallerIDSource },
+	"start:6":           func(m *Msg) any { return &m.Privacy },
+	"start:9":           func(m *Msg) any { return &m.Version },
+	"dtmf:1":            func(m *Msg) any { return &m.Digit },
+	"dtmf:2":            func(m *Msg) any { return &m.DurationMs },
+	"send_dtmf:2":       func(m *Msg) any { return &m.DurationMs },
+	"mark:1":            func(m *Msg) any { return &m.Name },
+	"mark:2":            func(m *Msg) any { return &m.Cleared },
+	"transfer_result:1": func(m *Msg) any { return &m.OK },
+	"transfer_result:2": func(m *Msg) any { return &m.SIPCode },
+	"end:2":             func(m *Msg) any { return &m.SIPCode },
+	"transfer_result:3": func(m *Msg) any { return &m.Reason },
+	"end:1":             func(m *Msg) any { return &m.Reason },
+	"hangup:1":          func(m *Msg) any { return &m.Reason },
+	"shutdown:2":        func(m *Msg) any { return &m.Reason },
+	"transfer:1":        func(m *Msg) any { return &m.Target },
+	"transfer:2":        func(m *Msg) any { return &m.Mode },
+	"send_dtmf:1":       func(m *Msg) any { return &m.Digits },
+	"shutdown:1":        func(m *Msg) any { return &m.DeadlineMs },
+}
+
 func decodeBody(m *Msg, b []byte) error {
 	r := pb.NewReader(b)
 	for f, ok := r.Next(); ok; f, ok = r.Next() {
-		s := func(dst *string) {
-			if f.Type == pb.Bytes {
-				*dst = string(f.Data)
-			}
+		key := m.Type + ":" + strconv.Itoa(f.Num)
+		if get, ok := bodyField[key]; ok {
+			setField(get(m), f)
+			continue
 		}
-		u := func(dst *uint32) {
-			if f.Type == pb.Varint {
-				*dst = uint32(f.U)
-			}
-		}
-		bl := func(dst *bool) {
-			if f.Type == pb.Varint {
-				*dst = f.U != 0
-			}
-		}
-		switch m.Type + ":" + strconv.Itoa(f.Num) {
-		case "start:1":
-			s(&m.SessionID)
-		case "start:2":
-			s(&m.Direction)
-		case "start:3":
-			s(&m.From)
-		case "start:4":
-			s(&m.To)
-		case "start:5":
-			s(&m.CallerIDSource)
-		case "start:6":
-			bl(&m.Privacy)
-		case "start:7":
-			if f.Type == pb.Bytes {
-				a := &AudioFormat{}
-				ar := pb.NewReader(f.Data)
-				for g, ok := ar.Next(); ok; g, ok = ar.Next() {
-					switch {
-					case g.Num == 1 && g.Type == pb.Bytes:
-						a.Encoding = string(g.Data)
-					case g.Num == 2 && g.Type == pb.Varint:
-						a.Rate = uint32(g.U)
-					case g.Num == 3 && g.Type == pb.Varint:
-						a.Channels = uint32(g.U)
-					case g.Num == 4 && g.Type == pb.Varint:
-						a.FrameMs = uint32(g.U)
-					}
-				}
-				if ar.Err() != nil {
-					return ErrMessage
-				}
-				m.Audio = a
-			}
-		case "start:8", "transfer:3":
-			if f.Type == pb.Bytes {
-				if err := readMap(&m.Headers, f.Data); err != nil {
-					return err
-				}
-			}
-		case "start:9":
-			s(&m.Version)
-		case "audio:1":
-			if f.Type == pb.Bytes {
-				m.PCM = append([]byte(nil), f.Data...)
-			}
-		case "dtmf:1":
-			s(&m.Digit)
-		case "dtmf:2", "send_dtmf:2":
-			u(&m.DurationMs)
-		case "mark:1":
-			s(&m.Name)
-		case "mark:2":
-			bl(&m.Cleared)
-		case "transfer_result:1":
-			bl(&m.OK)
-		case "transfer_result:2", "end:2":
-			u(&m.SIPCode)
-		case "transfer_result:3", "end:1", "hangup:1":
-			s(&m.Reason)
-		case "transfer:1":
-			s(&m.Target)
-		case "transfer:2":
-			s(&m.Mode)
-		case "send_dtmf:1":
-			s(&m.Digits)
-		case "shutdown:1":
-			u(&m.DeadlineMs)
-		case "shutdown:2":
-			s(&m.Reason)
+		if err := decodeNested(m, key, f); err != nil {
+			return err
 		}
 	}
 	if r.Err() != nil {
 		return ErrMessage
 	}
 	return nil
+}
+
+// setField stores a scalar field; a wire type that does not match is skipped.
+func setField(dst any, f pb.Field) {
+	switch d := dst.(type) {
+	case *string:
+		if f.Type == pb.Bytes {
+			*d = string(f.Data)
+		}
+	case *uint32:
+		if f.Type == pb.Varint {
+			*d = uint32(f.U)
+		}
+	case *bool:
+		if f.Type == pb.Varint {
+			*d = f.U != 0
+		}
+	}
+}
+
+// decodeNested handles the fields that are not scalars: the audio format,
+// the header map and the PCM payload. Unknown fields are skipped.
+func decodeNested(m *Msg, key string, f pb.Field) error {
+	if f.Type != pb.Bytes {
+		return nil
+	}
+	switch key {
+	case "start:7":
+		a, err := decodeAudio(f.Data)
+		if err != nil {
+			return err
+		}
+		m.Audio = a
+	case "start:8", "transfer:3":
+		return readMap(&m.Headers, f.Data)
+	case "audio:1":
+		m.PCM = append([]byte(nil), f.Data...)
+	}
+	return nil
+}
+
+func decodeAudio(b []byte) (*AudioFormat, error) {
+	a := &AudioFormat{}
+	ar := pb.NewReader(b)
+	for g, ok := ar.Next(); ok; g, ok = ar.Next() {
+		switch {
+		case g.Num == 1 && g.Type == pb.Bytes:
+			a.Encoding = string(g.Data)
+		case g.Num == 2 && g.Type == pb.Varint:
+			a.Rate = uint32(g.U)
+		case g.Num == 3 && g.Type == pb.Varint:
+			a.Channels = uint32(g.U)
+		case g.Num == 4 && g.Type == pb.Varint:
+			a.FrameMs = uint32(g.U)
+		}
+	}
+	if ar.Err() != nil {
+		return nil, ErrMessage
+	}
+	return a, nil
 }

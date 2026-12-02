@@ -6,7 +6,6 @@
 package main
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
 	"os"
@@ -32,43 +31,17 @@ func main() {
 	if flag.NArg() > 0 {
 		root = flag.Arg(0)
 	}
-	want := map[string]bool{}
 	files, _ := filepath.Glob(filepath.Join(root, "docs", "requirements", "*.md"))
 	if len(files) == 0 {
 		fmt.Fprintln(os.Stderr, "no docs/requirements/*.md")
 		os.Exit(2)
 	}
-	for _, name := range files {
-		f, err := os.Open(name)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 1<<20), 1<<20)
-		for sc.Scan() {
-			if m := rowRe.FindStringSubmatch(sc.Text()); m != nil {
-				want[m[1]] = true
-			}
-		}
-		_ = f.Close()
+	want, err := rowIDs(files...)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
-
-	have := map[string][]string{}
-	filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || !strings.HasSuffix(p, "_test.go") {
-			return nil
-		}
-		b, _ := os.ReadFile(p)
-		for _, line := range strings.Split(string(b), "\n") {
-			if m := tagRe.FindStringSubmatch(line); m != nil {
-				for _, id := range idRe.FindAllString(m[1], -1) {
-					have[id] = append(have[id], p)
-				}
-			}
-		}
-		return nil
-	})
+	have := testTags(root)
 
 	filter := func(id string) bool {
 		if *prefixes == "" {
@@ -83,15 +56,9 @@ func main() {
 	}
 	byEvidence := map[string]bool{}
 	if *evidence != "" {
-		b, err := os.ReadFile(*evidence)
-		if err != nil {
+		if byEvidence, err = rowIDs(*evidence); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
-		}
-		for _, line := range strings.Split(string(b), "\n") {
-			if m := rowRe.FindStringSubmatch(line); m != nil {
-				byEvidence[m[1]] = true
-			}
 		}
 	}
 	skipped := map[string]bool{}
@@ -147,4 +114,42 @@ func main() {
 	if *strict && (len(missing) > 0 || len(unknown) > 0) {
 		os.Exit(1)
 	}
+}
+
+// rowIDs collects the IDs of the table rows | ID | ... in the files.
+func rowIDs(files ...string) (map[string]bool, error) {
+	ids := map[string]bool{}
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if m := rowRe.FindStringSubmatch(line); m != nil {
+				ids[m[1]] = true
+			}
+		}
+	}
+	return ids, nil
+}
+
+// testTags maps each ID in a // req: tag of a _test.go file under root to
+// the files that carry it.
+func testTags(root string) map[string][]string {
+	have := map[string][]string{}
+	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || !strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		b, _ := os.ReadFile(p)
+		for _, line := range strings.Split(string(b), "\n") {
+			if m := tagRe.FindStringSubmatch(line); m != nil {
+				for _, id := range idRe.FindAllString(m[1], -1) {
+					have[id] = append(have[id], p)
+				}
+			}
+		}
+		return nil
+	})
+	return have
 }

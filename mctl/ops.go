@@ -1,0 +1,115 @@
+package mctl
+
+// Command and event names and their arguments (mctl-protocol.md 5장, 6장).
+// Both sides use these types, so a field cannot be spelled two ways (design
+// review D6).
+
+// Commands (signalling to media).
+const (
+	OpAlloc          = "alloc"
+	OpStart          = "start"
+	OpSend           = "send"
+	OpUpdate         = "update"
+	OpDTMF           = "dtmf"
+	OpBridge         = "bridge"
+	OpUnbridge       = "unbridge"
+	OpRelease        = "release"
+	OpShutdown       = "shutdown"
+	OpRecord         = "record"
+	OpFarewell       = "farewell"
+	OpTransferResult = "transfer_result"
+	OpStats          = "stats"
+	OpDrain          = "drain"
+	OpSync           = "sync"
+)
+
+// Events (media to signalling).
+const (
+	EvDTMF        = "dtmf"
+	EvRxSilence   = "rx_silence"
+	EvReleased    = "released"
+	EvBotTransfer = "bot_transfer"
+	EvBotHangup   = "bot_hangup"
+	EvBotLost     = "bot_lost"
+)
+
+// AllocResult is the answer to alloc.
+type AllocResult struct {
+	Addr string `json:"addr"`
+	RTP  int    `json:"rtp"`
+	RTCP int    `json:"rtcp"`
+}
+
+// StartArgs are the arguments of start and update.
+type StartArgs struct {
+	Remote    string   `json:"remote"`
+	PT        uint8    `json:"pt"`
+	DTMFPT    uint8    `json:"dtmf_pt"`
+	Accept    []uint8  `json:"accept,omitempty"`
+	Direction string   `json:"direction,omitempty"`
+	RxTimeout int      `json:"rx_timeout_s,omitempty"`
+	Mode      string   `json:"mode,omitempty"` // "echo" (tests, lab), "bridge_only" or "bot"
+	Bot       *BotArgs `json:"bot,omitempty"`
+}
+
+// BotArgs are the start fields signalling knows (vbgw-protocol.md 2.1).
+type BotArgs struct {
+	Direction      string            `json:"direction,omitempty"`
+	From           string            `json:"from,omitempty"`
+	To             string            `json:"to,omitempty"`
+	CallerIDSource string            `json:"caller_id_source,omitempty"`
+	Privacy        bool              `json:"privacy,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+}
+
+// OnArgs turn something on or off (send, record, drain).
+type OnArgs struct {
+	On bool `json:"on"`
+}
+
+// EndArgs are the arguments of release.
+type EndArgs struct {
+	Reason  string `json:"reason,omitempty"`
+	SIPCode int    `json:"sip_code,omitempty"`
+}
+
+// DTMFArgs are the arguments of dtmf.
+type DTMFArgs struct {
+	Digits string `json:"digits"`
+}
+
+// BridgeArgs are the arguments of bridge.
+type BridgeArgs struct {
+	Peer string `json:"peer"`
+}
+
+// ShutdownArgs are the arguments of shutdown.
+type ShutdownArgs struct {
+	DeadlineMs int64 `json:"deadline_ms"`
+}
+
+// TransferResultArgs are the arguments of transfer_result.
+type TransferResultArgs struct {
+	OK      bool   `json:"ok"`
+	SIPCode int    `json:"sip_code"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// FarewellResult is the answer to farewell.
+type FarewellResult struct {
+	DurationMs int `json:"duration_ms"`
+}
+
+// SyncArgs are the arguments of sync and its answer.
+type SyncArgs struct {
+	Calls []string `json:"calls"`
+}
+
+// StatsResult is the answer to stats.
+type StatsResult struct {
+	Calls     int    `json:"calls"`
+	MaxCalls  int    `json:"max_calls"`
+	Draining  bool   `json:"draining"`
+	PortsUsed int    `json:"ports_used"`
+	Bot       string `json:"bot"`
+}

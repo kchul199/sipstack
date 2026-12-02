@@ -298,3 +298,74 @@ func FuzzWSFrame(f *testing.F) {
 		}
 	})
 }
+
+// A fragmented message may start with an empty fragment (RFC 6455 §5.4;
+// rfc review R10).
+// req: VBG-013
+func TestEmptyFirstFragment(t *testing.T) {
+	s := newServer(t)
+	c, sc := dial(t, s, nil)
+	_, _ = sc.Write(serverFrame(false, OpBinary, nil))
+	_, _ = sc.Write(serverFrame(true, OpCont, []byte("hi")))
+	op, msg, err := c.ReadMessage()
+	if err != nil || op != OpBinary || string(msg) != "hi" {
+		t.Fatalf("%d %q %v", op, msg, err)
+	}
+}
+
+// After our close frame the TCP connection waits for the server's close
+// (RFC 6455 §7.1.1; rfc review R11): the server still reads our close, can
+// answer it, and then the client goes; without an answer it goes after
+// closeLinger.
+// req: VBG-017
+func TestCloseWaitsForServer(t *testing.T) {
+	s := newServer(t)
+	c, sc := dial(t, s, nil)
+	done := make(chan struct{})
+	go func() { _, _, _ = c.ReadMessage(); close(done) }()
+	t0 := time.Now()
+	_ = c.Close()
+	if code := readCloseCode(t, sc); code != CloseNormal {
+		t.Fatalf("close code %d", code)
+	}
+	_, _ = sc.Write(serverFrame(true, OpClose, binary.BigEndian.AppendUint16(nil, CloseNormal)))
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not end on the server's close")
+	}
+	if time.Since(t0) >= closeLinger {
+		t.Fatal("waited the full linger although the server answered")
+	}
+}
+
+// The handshake answer is read through a byte limit: endless header lines
+// end the dial instead of growing the heap (security review S7).
+// req: VBG-012
+func TestHandshakeAnswerLimited(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = http.ReadRequest(bufio.NewReader(c))
+		_, _ = io.WriteString(c, "HTTP/1.1 101 X\r\n")
+		line := "X-Pad: " + string(bytes.Repeat([]byte("a"), 4000)) + "\r\n"
+		for i := 0; i < 100; i++ {
+			if _, err := io.WriteString(c, line); err != nil {
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, _, err := Dial(ctx, Config{URL: "ws://" + l.Addr().String() + "/x"}); err == nil {
+		t.Fatal("400 KB of headers accepted")
+	}
+}

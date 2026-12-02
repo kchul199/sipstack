@@ -71,96 +71,119 @@ func ParseRTCP(b []byte) ([]RTCPPacket, error) {
 		return nil, ErrRTCPShort
 	}
 	var out []RTCPPacket
-	first := true
 	for len(b) > 0 {
-		if len(b) < 4 {
-			return nil, ErrRTCPShort
-		}
-		if b[0]>>6 != 2 {
-			return nil, ErrRTCPVersion
-		}
-		n := (int(binary.BigEndian.Uint16(b[2:])) + 1) * 4
-		if n > len(b) {
-			return nil, ErrRTCPLength
-		}
-		pad := b[0]&0x20 != 0
-		count := int(b[0] & 0x1f)
-		typ := b[1]
-		if first && typ != RTCPSR && typ != RTCPRR {
-			return nil, ErrRTCPFirst
-		}
-		first = false
-		body := b[4:n]
-		if pad {
-			if n != len(b) {
-				return nil, ErrRTCPPadding
-			}
-			if len(body) == 0 || int(body[len(body)-1]) > len(body) || body[len(body)-1] == 0 {
-				return nil, ErrRTCPPadding
-			}
-			body = body[:len(body)-int(body[len(body)-1])]
+		typ, count, body, n, err := rtcpHeader(b, len(out) == 0)
+		if err != nil {
+			return nil, err
 		}
 		p := RTCPPacket{Type: typ}
 		switch typ {
 		case RTCPSR, RTCPRR:
-			need := 4
-			if typ == RTCPSR {
-				need = 24
-			}
-			if len(body) < need+24*count {
-				return nil, ErrRTCPBody
-			}
-			p.SSRC = binary.BigEndian.Uint32(body)
-			off := 4
-			if typ == RTCPSR {
-				p.Sender = SenderInfo{binary.BigEndian.Uint32(body[4:]), binary.BigEndian.Uint32(body[8:]),
-					binary.BigEndian.Uint32(body[12:]), binary.BigEndian.Uint32(body[16:]), binary.BigEndian.Uint32(body[20:])}
-				off = 24
-			}
-			for i := 0; i < count; i++ {
-				r := body[off+24*i:]
-				lost := int32(binary.BigEndian.Uint32(r[4:]) & 0xFFFFFF)
-				if lost&0x800000 != 0 {
-					lost -= 0x1000000
-				}
-				p.Reports = append(p.Reports, ReportBlock{
-					SSRC: binary.BigEndian.Uint32(r), Fraction: r[4], Lost: lost,
-					ExtHigh: binary.BigEndian.Uint32(r[8:]), Jitter: binary.BigEndian.Uint32(r[12:]),
-					LSR: binary.BigEndian.Uint32(r[16:]), DLSR: binary.BigEndian.Uint32(r[20:]),
-				})
-			}
+			err = p.reports(body, count)
 		case RTCPSDES:
-			if count > 0 && len(body) >= 6 {
-				p.SSRC = binary.BigEndian.Uint32(body)
-				for o := 4; o+2 <= len(body) && body[o] != 0; {
-					l := int(body[o+1])
-					if o+2+l > len(body) {
-						return nil, ErrRTCPBody
-					}
-					if body[o] == 1 && p.CNAME == "" {
-						p.CNAME = string(body[o+2 : o+2+l])
-					}
-					o += 2 + l
-				}
-			}
+			err = p.sdes(body, count)
 		case RTCPBYE:
-			if len(body) < 4*count {
-				return nil, ErrRTCPBody
-			}
-			for i := 0; i < count; i++ {
-				p.Bye = append(p.Bye, binary.BigEndian.Uint32(body[4*i:]))
-			}
-			if rest := body[4*count:]; len(rest) > 0 && int(rest[0]) <= len(rest)-1 {
-				p.Reason = string(rest[1 : 1+int(rest[0])])
-			}
-			if count > 0 {
-				p.SSRC = p.Bye[0]
-			}
+			err = p.bye(body, count)
+		}
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, p)
 		b = b[n:]
 	}
 	return out, nil
+}
+
+// rtcpHeader checks the common header of the packet at the start of b and
+// returns its type, count, body (padding removed) and length.
+func rtcpHeader(b []byte, first bool) (typ uint8, count int, body []byte, n int, err error) {
+	if len(b) < 4 {
+		return 0, 0, nil, 0, ErrRTCPShort
+	}
+	if b[0]>>6 != 2 {
+		return 0, 0, nil, 0, ErrRTCPVersion
+	}
+	n = (int(binary.BigEndian.Uint16(b[2:])) + 1) * 4
+	if n > len(b) {
+		return 0, 0, nil, 0, ErrRTCPLength
+	}
+	typ, count = b[1], int(b[0]&0x1f)
+	if first && typ != RTCPSR && typ != RTCPRR {
+		return 0, 0, nil, 0, ErrRTCPFirst
+	}
+	body = b[4:n]
+	if b[0]&0x20 != 0 { // padding: only on the last packet of the compound
+		if n != len(b) || len(body) == 0 || int(body[len(body)-1]) > len(body) || body[len(body)-1] == 0 {
+			return 0, 0, nil, 0, ErrRTCPPadding
+		}
+		body = body[:len(body)-int(body[len(body)-1])]
+	}
+	return typ, count, body, n, nil
+}
+
+// reports reads an SR or RR body: SSRC, sender info (SR), report blocks.
+func (p *RTCPPacket) reports(body []byte, count int) error {
+	off := 4
+	if p.Type == RTCPSR {
+		off = 24
+	}
+	if len(body) < off+24*count {
+		return ErrRTCPBody
+	}
+	p.SSRC = binary.BigEndian.Uint32(body)
+	if p.Type == RTCPSR {
+		p.Sender = SenderInfo{binary.BigEndian.Uint32(body[4:]), binary.BigEndian.Uint32(body[8:]),
+			binary.BigEndian.Uint32(body[12:]), binary.BigEndian.Uint32(body[16:]), binary.BigEndian.Uint32(body[20:])}
+	}
+	for i := 0; i < count; i++ {
+		r := body[off+24*i:]
+		lost := int32(binary.BigEndian.Uint32(r[4:]) & 0xFFFFFF)
+		if lost&0x800000 != 0 {
+			lost -= 0x1000000
+		}
+		p.Reports = append(p.Reports, ReportBlock{
+			SSRC: binary.BigEndian.Uint32(r), Fraction: r[4], Lost: lost,
+			ExtHigh: binary.BigEndian.Uint32(r[8:]), Jitter: binary.BigEndian.Uint32(r[12:]),
+			LSR: binary.BigEndian.Uint32(r[16:]), DLSR: binary.BigEndian.Uint32(r[20:]),
+		})
+	}
+	return nil
+}
+
+// sdes reads the first chunk of an SDES packet and keeps its CNAME.
+func (p *RTCPPacket) sdes(body []byte, count int) error {
+	if count == 0 || len(body) < 6 {
+		return nil
+	}
+	p.SSRC = binary.BigEndian.Uint32(body)
+	for o := 4; o+2 <= len(body) && body[o] != 0; {
+		l := int(body[o+1])
+		if o+2+l > len(body) {
+			return ErrRTCPBody
+		}
+		if body[o] == 1 && p.CNAME == "" {
+			p.CNAME = string(body[o+2 : o+2+l])
+		}
+		o += 2 + l
+	}
+	return nil
+}
+
+// bye reads the leaving sources and the optional reason.
+func (p *RTCPPacket) bye(body []byte, count int) error {
+	if len(body) < 4*count {
+		return ErrRTCPBody
+	}
+	for i := 0; i < count; i++ {
+		p.Bye = append(p.Bye, binary.BigEndian.Uint32(body[4*i:]))
+	}
+	if rest := body[4*count:]; len(rest) > 0 && int(rest[0]) <= len(rest)-1 {
+		p.Reason = string(rest[1 : 1+int(rest[0])])
+	}
+	if count > 0 {
+		p.SSRC = p.Bye[0]
+	}
+	return nil
 }
 
 func put24(b []byte, v int32) { b[0], b[1], b[2] = byte(v>>16), byte(v>>8), byte(v) }

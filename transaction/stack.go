@@ -417,6 +417,18 @@ func (s *Stack) Post(callID string, fn func()) error {
 	return nil
 }
 
+// PostShard runs fn on shard i's goroutine, for work that belongs to the
+// shard rather than to a call (sweeps, drain). It does not block.
+func (s *Stack) PostShard(i int, fn func()) error {
+	if i < 0 || i >= len(s.loops) {
+		return errors.New("transaction: no such shard")
+	}
+	if !s.loops[i].Post(fn) {
+		return errors.New("transaction: shard queue full")
+	}
+	return nil
+}
+
 func splitSentBy(sb string) (string, int, error) {
 	if sb == "" {
 		return "", 0, errors.New("transaction: StackConfig.SentBy is empty")

@@ -11,6 +11,10 @@ type ReinviteOpts struct {
 	ContentType string
 	Body        []byte
 	Headers     [][2]string
+	// NoRetry reports a 491 at once instead of resending after the glare
+	// delay: a B2BUA passes it to the leg that asked, whose own glare timer
+	// then runs (B2B-012).
+	NoRetry bool
 }
 
 // GlareDelay is the wait before resending a re-INVITE that got 491

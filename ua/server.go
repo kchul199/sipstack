@@ -172,6 +172,14 @@ type Call struct {
 	lookup   bool       // the Replaces target is being looked up: the app has not seen the call
 }
 
+// Source is the transport address the INVITE came from (zero if unknown).
+func (c *Call) Source() netip.Addr {
+	if p, ok := c.tx.(interface{ Peer() transport.Addr }); ok {
+		return p.Peer().Remote.Addr().Unmap()
+	}
+	return netip.Addr{}
+}
+
 // Final reports whether a final response has gone out.
 func (c *Call) Final() bool { return c.final }
 

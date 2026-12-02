@@ -36,12 +36,12 @@ const (
 // agentCall: the call is bridged to an agent leg (B answered, not a
 // consultation call of an attended transfer).
 func (st *state) agentCall() bool {
-	return st.bDlg != nil && !st.attended && st.answered()
+	return st.bDlg != nil && st.xfer != xferAttended && st.answered()
 }
 
 // Drain starts the graceful stop on this shard; done gets the counts, on the shard.
 func (b *B2B) Drain(soft time.Duration, done func(DrainCount)) {
-	b.post(b.shardID(), func() {
+	b.onShard(func() {
 		b.draining = true
 		var n DrainCount
 		for _, st := range b.st {
@@ -102,7 +102,7 @@ func (b *B2B) handOff(st *state) {
 // Wind plays the farewell to the calls of the stage and hangs them up after
 // it with Reason (ReasonShutdown); done gets how many, on the shard.
 func (b *B2B) Wind(stage int, done func(n int)) {
-	b.post(b.shardID(), func() {
+	b.onShard(func() {
 		n := 0
 		for _, st := range b.st {
 			if st.ended || st.farewell {

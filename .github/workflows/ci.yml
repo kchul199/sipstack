@@ -62,6 +62,12 @@ jobs:
           go build -o vbgw-media ./cmd/vbgw-media
           go build -o botengine ./test/botengine/cmd/botengine
           python3 test/smoke/vbgw_drain.py
+      - name: start checks and admin smoke (bad settings exit 2, vbgw-media admin, POST /drain, JSON log lines)
+        run: |
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          go build -o sipproxy ./cmd/sipproxy
+          python3 test/smoke/vbgw_config.py
       - name: sipproxy smoke (parallel and serial forking, CANCEL, Record-Route, loop, stateless mode)
         run: |
           go build -o sipproxy ./cmd/sipproxy

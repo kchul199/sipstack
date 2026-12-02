@@ -14,9 +14,34 @@
 
 - 시작 순서(HAA-005): 미디어 프로세스 연결(최대 10초, 하나도 안 되면 종료 코드 1) → SIP 소켓 → `/readyz`. 봇 전용 모드(`-bot`, `-agent` 없음)에서는 미디어 프로세스가 첫 stats 질의(2초 주기)에 `bot: ok`로 답한 뒤에 200이 된다.
 - 봇 엔진 확인은 `vbgw-media -bot-probe`(기본 5초)의 TCP 연결 시험과 실제 호의 연결 결과다. 토큰 오류처럼 TCP는 되지만 세션이 거절되는 경우는 호가 실패해야(30초 보류) 드러난다. `vbgw-media -stats`의 `bot_auth_failed`를 감시한다.
-- 주요 지표: `vbgw_calls`, `vbgw_legs`, `vbgw_calls_refused_total`, `vbgw_b_failed_total{class}`, `vbgw_ring_timeouts_total`, `vbgw_orphans_total`, `vbgw_media_up`, `vbgw_media_busy{node}`, `vbgw_media_lost_calls_total`, `vbgw_media_failovers_total`, `vbgw_mctl_rtt{le}`(구간별, 누적 아님), `vbgw_mctl_timeouts_total`, 스택과 UDP 전송 지표.
+- 주요 지표(vbgw):
+  - 호와 레그: `vbgw_calls`, `vbgw_legs`, `vbgw_calls_refused_total`, `vbgw_b_failed_total{class}`, `vbgw_ring_timeouts_total`, `vbgw_orphans_total`, `vbgw_replaced_total`, `vbgw_bot_calls_total`
+  - 미디어: `vbgw_media_up`, `vbgw_media_busy{node}`, `vbgw_media_lost_calls_total`, `vbgw_media_failovers_total`, `vbgw_media_lost_total`, `vbgw_media_reconnects_total`, `vbgw_media_ended_total`, `vbgw_no_media_total`
+  - mctl: `vbgw_mctl_rtt_seconds`(Prometheus 히스토그램: `_bucket`, `_sum`, `_count`), `vbgw_mctl_timeouts_total`
+  - 드레인: `vbgw_drain_rejected_total`, `vbgw_drain_bot_notified_total`, `vbgw_drain_handed_off_total`, `vbgw_drain_handoff_failed_total`, `vbgw_drain_farewells_total`
+  - 보안: `vbgw_transfers_refused_total`, `vbgw_replaces_refused_total`
+  - DNS: `sip_resolve_*`(질의, 캐시 적중, 실패, 만료값 재사용 `sip_resolve_stale_total`)
+  - 스택과 UDP 전송 지표
+- vbgw-media도 `-admin 127.0.0.1:9101`로 `/healthz`, `/readyz`(드레인 중 503), `/metrics`를 연다. 주요 지표: `vbgw_media_calls`, `vbgw_media_refused_total`, `vbgw_media_lease_expired_total`, `vbgw_media_orphans_total`, `vbgw_media_record_failed_total`, `vbgw_media_record_no_space_total`, `vbgw_bot_connect_failed_total`, `vbgw_bot_auth_failed_total`, `vbgw_bot_lost_total`, `vbgw_bot_frames_dropped_total`
+- 로그: 세 실행 파일 모두 stderr에 JSON 한 줄씩 쓴다. 시작·연결·드레인 줄(`module: main`/`media`)은 `-log off`여도 나온다. 미디어 프로세스를 잃거나 다시 붙으면 vbgw가 Warn 줄(`b2b: media process lost`, `… back`, `… stayed away`)을 남긴다. `-stats`는 stdout의 JSON 줄이다.
 
-## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37)
+## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37, D-38)
+
+| 플래그 | 프로세스 | 기본값 | 필수·권장 |
+| --- | --- | --- | --- |
+| `-trusted-peers` | vbgw, sipproxy | 없음 | vbgw가 loopback이 아닌 주소에서 들으면 필수. PBX·SBC·앞단 주소 |
+| `-media-token` / `-token` | vbgw / vbgw-media | 없음 | vbgw-media가 loopback이 아닌 주소에서 들으면 필수. 환경 변수 `VBGW_MEDIA_TOKEN`을 권장(`ps`에 보이지 않는다) |
+| `-bot-token` | vbgw-media | 없음 | 환경 변수 `VBGW_BOT_TOKEN`을 권장 |
+| `-dns` | vbgw, sipproxy | 없음 | `-agent`나 경로에 호스트 이름이 있으면 필수 |
+| `-media-ip` | vbgw-media | 없음 | 필수. 이 호스트의 유니캐스트 주소 |
+| `-record-dir` | vbgw-media | 없음 | 녹취를 쓰면 필수. 권한 0700(아니면 경고) |
+| `-record-min-free` | vbgw-media | 1 GiB | 이 아래면 새 녹취를 시작하지 않는다 |
+| `-transfer-to` | vbgw | 없음 | 봇 전환 대상 호스트(고객 쪽, `-agent`, `-bot-lost`, `-bot-hangup` 호스트는 자동으로 허용) |
+| `-bot-lost`, `-bot-hangup` | vbgw | 없음(BYE) | 봇 엔진을 잃었을 때, 봇이 끊었을 때 고객을 넘길 상담사 URI |
+| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다(인증 없음) |
+| `-drain`, `-drain-soft`, `-drain-agent` | vbgw | 120 s, 60 s, 5 min | 2장 |
+| `-drain` | vbgw-media | 6 min | vbgw `-drain-agent`보다 길게 |
+
 
 시작할 때 다음이 맞지 않으면 종료 코드 2와 이유 한 줄로 끝난다.
 
@@ -37,7 +62,7 @@
 
 ## 2. 드레인과 종료 (HAA-003, HAA-004, D-36)
 
-`SIGTERM`을 보내면 새 호를 막고, 남은 호를 상태에 따라 가장 부드러운 방법으로 내보낸다. 호가 0이 되는 순간 종료한다.
+`SIGTERM`을 보내거나 관리 포트에 `POST /drain`(`curl -X POST http://127.0.0.1:9100/drain`, 202)을 보내면 새 호를 막고, 남은 호를 상태에 따라 가장 부드러운 방법으로 내보낸다. 호가 0이 되는 순간 종료한다.
 
 1. 즉시: `/readyz` 503 `draining`. 새 대화 밖 요청(INVITE, OPTIONS)은 503 + Retry-After. 앞단이 OPTIONS로 감시하면 이것으로 노드를 뺀다(HAA-006).
 2. 즉시, 진행 중 호를 상태별로:
@@ -73,7 +98,7 @@
 3. 새 프로세스를 띄운다. 같은 주소·포트로 바로 다시 연다(UDP는 대기 상태가 없고, 관리 포트는 Go가 SO_REUSEADDR를 켠다).
 4. `/readyz` 200과 앞단 복귀를 확인한 뒤 다음 노드로 간다. 노드는 한 번에 하나씩 바꾼다. 남은 노드가 전체 부하를 받을 수 있어야 한다(`sizing.md`).
 
-미디어 프로세스를 바꿀 때: vbgw에 미디어 주소를 여러 개 주었다면(`-media a,b`) 바꿀 프로세스에 mctl `drain`을 보내 새 호를 다른 프로세스로 보낸 뒤 호가 끝나면 내린다. 그냥 내리면 그 프로세스의 호는 2초 안에 다시 붙지 않을 때 양쪽 BYE로 끝난다(MCT-015). 2초 안에 다시 붙으면(같은 프로세스의 짧은 끊김) 호는 이어진다.
+미디어 프로세스를 바꿀 때: vbgw에 미디어 주소를 여러 개 주었다면(`-media a,b`) 바꿀 vbgw-media에 SIGTERM을 보낸다. 그 프로세스는 새 호를 거절하고(vbgw는 다른 미디어로 보낸다) 진행 중 호가 끝나기를 `-drain`(기본 6분)까지 기다린 뒤 끝난다. 그 vbgw-media의 `/readyz`가 503 `draining`인 것으로 확인한다. 그냥 내리면 그 프로세스의 호는 2초 안에 다시 붙지 않을 때 양쪽 BYE로 끝난다(MCT-015). 2초 안에 다시 붙으면(같은 프로세스의 짧은 끊김) 호는 이어진다.
 
 ## 4. 앞단 구성 예 (HAA-007 랩 구성)
 

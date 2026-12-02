@@ -80,45 +80,21 @@ func (u *Update) Accept(contentType string, body []byte) error {
 // flight (UPD-005), 488 when nothing in the offer is acceptable (UPD-006).
 func (u *Update) AcceptSDP(n *sdp.Negotiator, caps sdp.Caps) error {
 	off, err := u.Offer()
-	if err == nil {
-		if off == nil {
-			return u.Accept("", nil) // no offer, no answer
-		}
-		if err = n.ReceiveOffer(off); errors.Is(err, sdp.ErrOfferPending) {
-			code := n.ConflictStatus()
-			if code == 500 {
-				return u.Reject(500, "Retry-After", "3")
-			}
-			return u.Reject(code)
-		} else if err == nil {
-			var ans *sdp.Session
-			if ans, err = sdp.Answer(off, caps, 0, 0); err == nil {
-				if err = n.SendAnswer(ans); err == nil {
-					return u.Accept(SDPType, ans.Bytes())
-				}
-			}
-			n.Rollback()
-		}
+	switch {
+	case err != nil:
+		return rejectWith(err, u.Reject)
+	case off == nil:
+		return u.Accept("", nil) // no offer, no answer
 	}
-	if rerr := u.Reject(rejectCode(err)); rerr != nil {
-		return rerr
-	}
-	return err
+	return answerOffer(off, n, caps, u.Accept, u.Reject)
 }
 
 // Reject answers 3xx-6xx; the session stays as it was (UPD-006).
 func (u *Update) Reject(code int, hdrs ...string) error {
-	if code < 300 || code > 699 {
-		return errors.New("ua: Reject needs a 3xx-6xx code")
-	}
 	if u.final {
 		return errors.New("ua: UPDATE already answered")
 	}
-	resp := syntax.NewResponse(u.Req, code, "")
-	for i := 0; i+1 < len(hdrs); i += 2 {
-		resp.Headers.Add(hdrs[i], hdrs[i+1])
-	}
-	if err := u.tx.Respond(resp); err != nil {
+	if err := respondFinal(u.tx, u.Req, code, hdrs); err != nil {
 		return err
 	}
 	u.final = true

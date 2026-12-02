@@ -53,7 +53,17 @@ type Target struct {
 type Iface struct {
 	Proto  transport.Proto
 	SentBy string
+	// Local is the socket address this interface receives on; a request that
+	// came in on it was received here (multi-homed proxies, RFC 5658). Unset:
+	// interfaces are told apart by protocol only.
+	Local netip.AddrPort
+	// Nets are the destinations reached through this interface; a branch to
+	// one of them goes out here. Unset: the first interface of the protocol.
+	Nets []netip.Prefix
 }
+
+// same reports whether two interfaces are one (PRX-016 needs two RRs when not).
+func (f Iface) same(g Iface) bool { return f.Proto == g.Proto && f.SentBy == g.SentBy }
 
 // Config of a proxy shard.
 type Config struct {
@@ -256,7 +266,21 @@ func (p *Proxy) self(u syntax.URI) bool {
 	if u.Scheme != "sip" && u.Scheme != "sips" {
 		return false
 	}
+	ip, _ := netip.ParseAddr(strings.Trim(u.Host, "[]"))
 	for _, f := range p.cfg.Ifaces {
+		// the socket address counts too: a proxy on 0.0.0.0 that advertises a
+		// public name is also 127.0.0.1 and its own IPs; forwarding there
+		// would send the request back to itself (security review S9)
+		if f.Local.IsValid() && ip.IsValid() {
+			up := u.Port
+			if up == 0 {
+				up = transport.DefaultPort(f.Proto.String())
+			}
+			la := f.Local.Addr()
+			if up == int(f.Local.Port()) && (ip.Unmap() == la.Unmap() || (la.IsUnspecified() && ip.IsLoopback())) {
+				return true
+			}
+		}
 		h, port := splitHostPort(f.SentBy)
 		if !strings.EqualFold(strings.Trim(u.Host, "[]"), h) {
 			continue
@@ -302,6 +326,36 @@ func splitHostPort(s string) (string, int) {
 }
 
 // iface picks our interface for a protocol (the first as fallback).
+// inIface is the interface a request came in on: by its socket address when
+// interfaces have one, else by protocol (rfc review R13).
+func (p *Proxy) inIface(a transport.Addr) Iface {
+	if a.Local.IsValid() {
+		for _, f := range p.cfg.Ifaces {
+			if f.Local.IsValid() && f.Proto == a.Proto && f.Local == a.Local {
+				return f
+			}
+		}
+	}
+	return p.iface(a.Proto)
+}
+
+// outIface is the interface a request to dst leaves on: the one whose Nets
+// hold dst, else the first of the protocol.
+func (p *Proxy) outIface(dst transport.Addr) Iface {
+	ip := dst.Remote.Addr().Unmap()
+	for _, f := range p.cfg.Ifaces {
+		if f.Proto != dst.Proto {
+			continue
+		}
+		for _, n := range f.Nets {
+			if n.Contains(ip) {
+				return f
+			}
+		}
+	}
+	return p.iface(dst.Proto)
+}
+
 func (p *Proxy) iface(proto transport.Proto) Iface {
 	for _, f := range p.cfg.Ifaces {
 		if f.Proto == proto {

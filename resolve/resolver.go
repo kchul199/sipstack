@@ -66,7 +66,12 @@ type Config struct {
 	NegMax, NegDefault time.Duration
 	// MaxTTL caps a positive answer's lifetime (default 1 day), so one forged
 	// or mistaken answer cannot stay until restart (security review S4).
-	MaxTTL        time.Duration
+	MaxTTL time.Duration
+	// StaleFor lets an expired positive answer be used again for this long
+	// when no DNS server answers (RFC 8767 serve-stale; default 1 h, <0 off;
+	// service review V4): a DNS outage does not turn every call into 503
+	// once the TTLs run out.
+	StaleFor      time.Duration
 	FailHold      time.Duration
 	AllowLoopback bool
 	Now           func() time.Time
@@ -76,6 +81,7 @@ type Config struct {
 // Stats are the counters of a Resolver.
 type Stats struct {
 	Resolves, Numeric, CacheHits, Queries, Failed, Busy, RateLimited, Downgrades, Limited atomic.Uint64
+	Stale                                                                                 atomic.Uint64 // expired answers used while DNS failed (RFC 8767)
 }
 
 type entry struct {
@@ -94,7 +100,7 @@ type Resolver struct {
 	mu       sync.Mutex
 	cache    map[string]entry
 	failed   map[string]time.Time // target key -> until
-	sips     map[string]bool      // domains seen with SIPS NAPTR
+	sips     map[string]time.Time // domains seen with SIPS NAPTR, when (bounded: security review S12)
 	tokens   float64
 	lastFill time.Time
 }
@@ -125,6 +131,9 @@ func New(cfg Config) *Resolver {
 	defd(&cfg.NegMax, 300*time.Second)
 	defd(&cfg.NegDefault, 30*time.Second)
 	defd(&cfg.MaxTTL, 24*time.Hour)
+	if cfg.StaleFor == 0 {
+		cfg.StaleFor = time.Hour
+	}
 	defd(&cfg.FailHold, 30*time.Second)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -133,7 +142,7 @@ func New(cfg Config) *Resolver {
 		cfg.Rand = rand.Float64 //nolint:gosec // SRV weighting, not a secret
 	}
 	return &Resolver{cfg: cfg, sem: make(chan struct{}, cfg.Workers), cache: map[string]entry{},
-		failed: map[string]time.Time{}, sips: map[string]bool{}, tokens: float64(cfg.Rate), lastFill: cfg.Now()}
+		failed: map[string]time.Time{}, sips: map[string]time.Time{}, tokens: float64(cfg.Rate), lastFill: cfg.Now()}
 }
 
 func (r *Resolver) supports(t string) bool {
@@ -231,6 +240,12 @@ func (r *Resolver) numeric(u syntax.URI) ([]Target, bool, error) {
 		return nil, false, nil
 	}
 	r.Stats.Numeric.Add(1)
+	// no SIP server is at 0.0.0.0 or a multicast address; the DNS path
+	// drops them too (security review S9). Loopback stays: labs and tests
+	// name 127.0.0.1 on purpose, and a proxy treats its own address as self.
+	if a.Unmap().IsUnspecified() || a.IsMulticast() {
+		return nil, true, ErrNoTarget
+	}
 	t, err := r.pickTransport(u)
 	if err != nil {
 		return nil, true, err
@@ -386,9 +401,16 @@ func (l *lookup) naptr(host string, sips bool) ([]srvName, error) {
 		out = append(out, srvName{rr.Target, t})
 	}
 	l.r.mu.Lock()
-	had := l.r.sips[host]
+	now := l.r.cfg.Now()
+	seen, ok := l.r.sips[host]
+	had := ok && now.Sub(seen) < sipsMemory
 	if hasSIPS {
-		l.r.sips[host] = true
+		if !ok && len(l.r.sips) >= l.r.cfg.CacheMax {
+			l.r.trimSIPS(now)
+		}
+		l.r.sips[host] = now
+	} else if ok && !had {
+		delete(l.r.sips, host)
 	}
 	l.r.mu.Unlock()
 	if had && !hasSIPS {
@@ -398,6 +420,25 @@ func (l *lookup) naptr(host string, sips bool) ([]srvName, error) {
 		}
 	}
 	return out, nil
+}
+
+// sipsMemory is how long a domain is remembered as offering SIPS (RSV-016).
+const sipsMemory = 24 * time.Hour
+
+// trimSIPS makes room in the SIPS memory: expired entries go, and if it is
+// still full, an arbitrary one (the map stays within CacheMax). r.mu held.
+func (r *Resolver) trimSIPS(now time.Time) {
+	for h, t := range r.sips {
+		if now.Sub(t) >= sipsMemory {
+			delete(r.sips, h)
+		}
+	}
+	for h := range r.sips {
+		if len(r.sips) < r.cfg.CacheMax {
+			break
+		}
+		delete(r.sips, h)
+	}
 }
 
 // srv orders the SRV records of s and looks up their addresses (RSV-008).
@@ -558,7 +599,13 @@ func (l *lookup) one(name string, t Type) ([]RR, string, error) {
 	r.Stats.Queries.Add(1)
 	m, err := r.cfg.DNS.Query(l.ctx, name, t)
 	if err != nil {
-		return nil, "", err // server trouble is not cached: the next request asks again
+		// server trouble is not cached: the next request asks again. Meanwhile
+		// a recently expired positive answer is better than none (RFC 8767)
+		if ok && e.err == nil && len(e.rrs) > 0 && r.cfg.StaleFor > 0 && now.Sub(e.expires) < r.cfg.StaleFor {
+			r.Stats.Stale.Add(1)
+			return cnameOf(e.rrs, name, t, nil)
+		}
+		return nil, "", err
 	}
 	e = r.entryFor(m, name, t, now)
 	r.store(key, e)
@@ -756,4 +803,27 @@ func (r *Resolver) LookupNetIP(ctx context.Context, network, host string) ([]net
 		return nil, &net.DNSError{Err: "no address", Name: host, IsNotFound: true}
 	}
 	return out, nil
+}
+
+// Collect reports the resolver's counters in the obs.Collector shape (/metrics,
+// service review V4).
+func (r *Resolver) Collect(emit func(name, kind, help string, value float64, labels ...string)) {
+	st := &r.Stats
+	for _, c := range []struct {
+		name, help string
+		v          uint64
+	}{
+		{"sip_resolve_total", "Resolve calls (RFC 3263).", st.Resolves.Load()},
+		{"sip_resolve_numeric_total", "Resolves of numeric URIs (no DNS).", st.Numeric.Load()},
+		{"sip_resolve_cache_hits_total", "DNS answers taken from the cache.", st.CacheHits.Load()},
+		{"sip_resolve_queries_total", "DNS queries sent.", st.Queries.Load()},
+		{"sip_resolve_failed_total", "Resolves that ended without a target.", st.Failed.Load()},
+		{"sip_resolve_stale_total", "Expired answers used while DNS failed (RFC 8767).", st.Stale.Load()},
+		{"sip_resolve_busy_total", "Lookups refused: all workers busy.", st.Busy.Load()},
+		{"sip_resolve_rate_limited_total", "Lookups refused by the rate limit.", st.RateLimited.Load()},
+		{"sip_resolve_limited_total", "Lookups stopped at the query limit.", st.Limited.Load()},
+		{"sip_resolve_downgrades_total", "Domains whose NAPTR records lost SIPS.", st.Downgrades.Load()},
+	} {
+		emit(c.name, "counter", c.help, float64(c.v))
+	}
 }

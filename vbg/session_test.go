@@ -189,6 +189,36 @@ func TestToBotDropsOldest(t *testing.T) {
 	if Counters.DroppedToBot.Load()-before < 40 {
 		t.Fatalf("dropped %d", Counters.DroppedToBot.Load()-before)
 	}
+	// the bot reads again: what is left are the newest frames (the oldest
+	// were dropped; function review F11), at most one older one in flight
+	var got []int
+	deadline := time.After(time.Second)
+	for len(got) < 6 {
+		select {
+		case m := <-p.toBot:
+			if m.Type == TAudio && len(m.PCM) >= 2 {
+				got = append(got, int(int16(m.PCM[0])|int16(m.PCM[1])<<8))
+			}
+		case <-deadline:
+			if len(got) == 0 {
+				t.Fatal("no audio after the bot read again")
+			}
+			goto check
+		}
+	}
+check:
+	if last := got[len(got)-1]; last != 49 {
+		t.Fatalf("newest frame lost: got %v", got)
+	}
+	old := 0
+	for _, v := range got {
+		if v < 45 {
+			old++
+		}
+	}
+	if old > 1 {
+		t.Fatalf("old frames kept: %v", got)
+	}
 }
 
 // req: VBG-005
@@ -266,6 +296,21 @@ func TestLimitsAndLoss(t *testing.T) {
 	}
 	r = open(t, Config{})
 	r.p.fromBot <- &Msg{Type: TAudio, PCM: make([]byte, 100)} // not a frame multiple
+	if e := r.event(t, "bot_lost"); e.Reason != "protocol_error: audio size" {
+		t.Fatal(e)
+	}
+	// the largest message is 16000 bytes (50 frames): exactly that plays, one
+	// frame more is a protocol error (VBG-002; function review F11)
+	r = open(t, Config{PlayFrames: 100})
+	r.p.fromBot <- &Msg{Type: TAudio, PCM: pcmBytes(50, 1)}
+	time.Sleep(30 * time.Millisecond)
+	r.s.mu.Lock()
+	queued := r.s.frames
+	r.s.mu.Unlock()
+	if queued != 50 {
+		t.Fatalf("16000 bytes: %d frames queued", queued)
+	}
+	r.p.fromBot <- &Msg{Type: TAudio, PCM: pcmBytes(51, 1)}
 	if e := r.event(t, "bot_lost"); e.Reason != "protocol_error: audio size" {
 		t.Fatal(e)
 	}

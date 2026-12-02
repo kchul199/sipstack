@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
-	"net/netip"
 	"strconv"
 
 	"sipstack/internal/shard"
@@ -58,7 +57,7 @@ func (s *Stateless) OnMessage(in transport.Inbound) {
 		s.p.strayResponse(in.Msg) // ours on top: on by the next Via; else dropped (PRX-021)
 		return
 	}
-	s.request(in.Msg, in.Src.Remote.Addr())
+	s.request(in.Msg, in.Src)
 }
 
 // OnConnClosed needs nothing: there is no state.
@@ -100,7 +99,8 @@ func (s *Stateless) answer(req *syntax.Message, code int, extra ...string) {
 	s.p.sendUp(r)
 }
 
-func (s *Stateless) request(in *syntax.Message, src netip.Addr) {
+func (s *Stateless) request(in *syntax.Message, from transport.Addr) {
+	src := from.Remote.Addr()
 	p := s.p
 	p.cfg.Stats.Requests.Add(1)
 	if code, extra := p.validate(in); code != 0 {
@@ -152,8 +152,12 @@ func (s *Stateless) request(in *syntax.Message, src netip.Addr) {
 			if !ok {
 				continue
 			}
-			f := p.iface(proto)
+			dst := transport.Addr{Proto: proto, Remote: t.Addr}
+			f := p.outIface(dst)
 			if p.cfg.RecordRoute && recordRoutes(req) {
+				if in := p.inIface(from); !in.same(f) { // PRX-016 here too (rfc review R13)
+					req.Headers.Prepend("Record-Route", rrValue(in))
+				}
 				req.Headers.Prepend("Record-Route", rrValue(f))
 			}
 			host, port := splitHostPort(f.SentBy)

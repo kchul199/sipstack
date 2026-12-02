@@ -74,35 +74,47 @@
 | F7 | farewell 재생 위치를 `release`와 tick 고루틴이 동시에 읽고 써서 race 검사에 걸렸다. `atomic.Int64`로 바꿨다 |
 | F8 | `e.Sessions()[0]`를 길이 확인 없이 읽던 시험 네 곳에 길이 확인을 넣었다 |
 
-## 3. 남긴 것 (P2, 다음 단계에서 판단)
+## 3. P2 처리 결과 (D-38, 2026-12-02)
 
-| ID | 내용 | 제안 |
+처음에는 P2 36건을 다음 단계로 남겼다. D-38에 따라 M5 전에 모두 처리했다. 커밋은 `m4-p2` 브랜치의 세 개다(프로토콜·보안, 기능·운영, 구조 정리).
+
+| ID | 내용 | 처리 |
 |---|---|---|
-| R7 | 4xx 중에서 응답을 고를 때 401/407/415/420/484를 우선하지 않는다(§16.7 6 SHOULD) | M5 proxy 정리 |
-| R8 | Max-Breadth가 병렬 그룹보다 작으면 남는 대상을 조용히 버린다(RFC 5393 §5.3.3) | M5 |
-| R9 | 중계할 때 출력 seq가 도착 순서 카운터라, 원본의 순서 바뀜과 중복이 가려진다 | 중계 품질 지표와 함께 |
-| R10, R11 | WebSocket: 첫 조각이 빈 payload이면 1002로 끊는다. close 직후 TCP를 바로 닫는다 | VBG 규격 v0.4 때 |
-| R12 | B2BUA가 B 레그 Max-Forwards를 70으로 새로 쓴다 | 루프 위험이 낮아 보류 |
-| R13 | 이중 Record-Route가 인터페이스를 프로토콜로만 고른다(다중 홈) | 다중 홈 배치 때 |
-| S7 | WebSocket 핸드셰이크 응답 헤더 크기에 상한이 없다 | 봇 엔진은 운영자가 정하는 상대. M5 TLS와 함께 |
-| S8 | Replaces를 받을 때 출발지가 원래 대화 상대인지 보지 않는다(RFC 3891 §7) | `TrustedPeers`가 1차 방어. M5 |
-| S9 | 숫자 URI는 loopback, 0.0.0.0, 멀티캐스트를 거르지 않는다 | 전환 대상 허용 목록(S2)이 1차 방어 |
-| S10 | 녹취에 보존 기간, 용량 상한, 디스크 여유 감시가 없다 | 운영 정책(보존 기간)이 정해지면 |
-| S11, V10 | mctl 토큰을 명령줄로만 받아 `ps`에 보인다 | 환경 변수 추가(작음) |
-| S12 | `Resolver.sips` 맵에 상한이 없다 | 작음 |
-| D4 | mediasrv가 호를 다 만들기 전에 등록해, 동시 `release`가 포트를 놓칠 수 있다(코드 읽기로 찾음, 재현 안 됨) | 구조 정리 때 |
-| D5, D6, D10, D12 | b2b.go 크기(1100행)와 상태 플래그 12개, mctl 명령의 타입 없는 인자, 가짜 Call-ID로 샤드 작업을 보내는 방식, 받는 쪽 re-INVITE·UPDATE 중복, 복잡도 15 초과 함수 44개 | M5 착수 전 구조 정리 스프린트 |
-| D7 | `TestProcessSplit`의 금지 목록이 좁다(지금 실제 링크는 깨끗하다) | 작음 |
-| D11 | `MediaPool.forget`이 전역 잠금 안에서 모든 레그를 훑는다 | 소크 측정 뒤 |
-| F9, F10, F11 | 변이에도 통과하는 약한 시험: B2B-005/010/012/016, RSV-012 음성 캐시 상한, RSV-023, RFR-018 UAS early 481, VBG-002/004 상한 | 시험 보강 |
-| F12 | 드레인 단계 조율(`gracefulStop`)과 기본값(mctl Dead 3초, 임대 32초, Timer C 185초)의 단위 시험이 없다 | 시험 보강 |
-| F13 | HAA-003의 "관리 요청으로 드레인"(`/drain`) 경로가 없다. 지금은 SIGTERM뿐이다 | 요구사항 문구를 고치거나 추가(작음) |
-| VBG-007 | 봇이 끊을 때 동작을 바꾸는 설정이 없다(지금은 BYE). F4에서 봇 엔진 유실만 고쳤다 | 결정 필요 |
-| V4 잔여 | DNS: 만료된 값을 쓰지 않음(serve-stale 없음), resolve 지표가 `/metrics`에 없음 | M5 |
-| V9 | 잘못된 플래그가 panic으로 끝나거나 조용히 무시된다 | 작음 |
-| V11, V12 | `vbgw_mctl_rtt`가 히스토그램 관례와 다르다. 드레인 카운터가 `/metrics`에 없다. vbgw-media에 `/metrics`가 없다. stderr에 JSON과 평문이 섞인다 | 운영 지표 정리 |
-| V13 | 운영자용 mctl `drain` 도구가 없다. sizing.md에 M4 내용(두 프로세스, 호당 자원)이 없다 | 소크(M5 뒤)와 함께 |
-| V14 | 위 P1 경로(두 프로세스 동시 종료, 잘못된 설정)를 CI 스모크가 시험하지 않는다 | 스모크 추가 |
+| R7 | 4xx 중에서 응답을 고를 때 401/407/415/420/484를 우선하지 않는다(§16.7 6 SHOULD) | 고침. `preferred4xx` |
+| R8 | Max-Breadth가 병렬 그룹보다 작으면 남는 대상을 조용히 버린다(RFC 5393 §5.3.3) | 고침. 넘친 대상은 뒤의 직렬 그룹으로 간다 |
+| R9 | 중계할 때 출력 seq가 도착 순서 카운터라, 원본의 순서 바뀜과 중복이 가려진다 | 고침. 원본 seq에 고정 오프셋(`relaySeqOff`) |
+| R10, R11 | WebSocket: 첫 조각이 빈 payload이면 1002로 끊는다. close 직후 TCP를 바로 닫는다 | 고침. 빈 첫 조각 허용. 우리 close 뒤 상대 close를 1초 기다린다 |
+| R12 | B2BUA가 B 레그 Max-Forwards를 70으로 새로 쓴다 | 고침. A의 값에서 1을 빼고, 1이면 483(RFC 7332 §3) |
+| R13 | 이중 Record-Route가 인터페이스를 프로토콜로만 고른다(다중 홈) | 고침. 받은 소켓과 목적지 인터페이스로 고른다(stateless 포함) |
+| S7 | WebSocket 핸드셰이크 응답 헤더 크기에 상한이 없다 | 고침. 16 KB |
+| S8 | Replaces를 받을 때 출발지가 원래 대화 상대인지 보지 않는다(RFC 3891 §7) | 고침. 바꿀 대화의 상대 주소에서 온 것만 받는다(`ReplacesRefused`) |
+| S9 | 숫자 URI는 loopback, 0.0.0.0, 멀티캐스트를 거르지 않는다 | 고침. 0.0.0.0, ::, 멀티캐스트는 대상 없음. proxy는 와일드카드 수신 주소의 자기 주소를 self로 본다 |
+| S10 | 녹취에 보존 기간, 용량 상한, 디스크 여유 감시가 없다 | 고침(D-38 범위). `-record-min-free`(기본 1 GiB) 아래면 새 녹취를 하지 않고 `record_no_space`를 센다. 디렉터리가 다른 사용자에게 열려 있으면 경고. 보존 기간 삭제는 운영 몫 |
+| S11, V10 | mctl 토큰을 명령줄로만 받아 `ps`에 보인다 | 고침. `VBGW_MEDIA_TOKEN` 환경 변수 |
+| S12 | `Resolver.sips` 맵에 상한이 없다 | 고침. 24시간 만료와 크기 상한 |
+| D4 | mediasrv가 호를 다 만들기 전에 등록해, 동시 `release`가 포트를 놓칠 수 있다 | 고침. `released` 표시로 alloc·봇 연결이 끝난 뒤 스스로 닫는다 |
+| D5 | b2b.go 크기(1100행)와 상태 플래그 | 고침. 관심사별 파일 8개로 나눔. 다이얼로그별 협상기 찾기는 `sideOf` 하나. 전환 플래그 둘은 `xferKind` 하나 |
+| D6 | mctl 명령의 타입 없는 인자 | 고침. `mctl/ops.go`에 명령·이벤트 이름과 인자 타입. mediasrv는 표로 분기 |
+| D7 | `TestProcessSplit`의 금지 목록이 좁다 | 고침. vbgw-media가 링크해도 되는 패키지 허용 목록 |
+| D10 | 가짜 Call-ID로 샤드 작업을 보낸다 | 고침. `Stack.PostShard` |
+| D11 | `MediaPool.forget`이 전역 잠금 안에서 모든 레그를 훑는다 | 고침. 호별 색인으로 O(1) |
+| D12 | 받는 쪽 re-INVITE·UPDATE 중복, 복잡도 상한 없음 | 고침. `ua/inusage.go`(`answerOffer`, `rejectConflict`, `respondFinal`). 복잡도 30 초과 함수 6개(vbgw main 61, decodeBody 42, sdp line 37, ParseRTCP 34, vbgw-media main 34, reqcheck 37)를 모두 30 이하로. golangci에 `gocyclo`(min 30, 시험 파일 제외) |
+| F9, F10, F11 | 변이에도 통과하는 약한 시험 | 보강. 두 번째 180, 491과 재개, 481이면 양쪽 종료, 레그 상한 503, 음성 캐시 상한, DNS 질문 확인, UAS early Replaces, 봇 큐가 가장 오래된 것을 버림, 16000바이트 오디오 상한. 단 RFR-018 UAS early 481 시험은 early UAS 대화가 표에 없어 조건을 지워도 통과한다(아래 남은 것) |
+| F12 | 드레인 단계 조율과 기본값의 단위 시험이 없다 | 고침. `windStages`·`stageName`을 떼어 시험. mctl Dead, 임대, Timer C 기본값 시험 |
+| F13 | HAA-003의 "관리 요청으로 드레인"이 없다 | 고침. vbgw·sipproxy `POST /drain`(SIGTERM과 같은 경로) |
+| VBG-007 | 봇이 끊을 때 동작을 바꾸는 설정이 없다 | 고침(D-38). `vbgw -bot-hangup <URI>`. 기본은 BYE |
+| B2B 실패 처리 | (F 보강 중 발견) 다른 레그의 491을 UAC가 재시도했다. 우리 레그 상한 503이 B 실패처럼 매핑됐다 | 고침. `ReinviteOpts.NoRetry`로 491을 바로 돌려준다. 레그 상한 503은 Retry-After를 붙이고 매핑하지 않는다 |
+| V4 잔여 | DNS serve-stale 없음, resolve 지표가 `/metrics`에 없음 | 고침. DNS 서버가 모두 답하지 않으면 만료된 값을 1시간까지 쓴다(RFC 8767). `Resolver.Collect` |
+| V9 | 잘못된 플래그가 panic으로 끝나거나 조용히 무시된다 | 고침. 잘못된 -dns/-listen, -shards < 1, 모르는 -log는 종료 코드 2 |
+| V11, V12 | 지표·로그 정리 | 고침. `vbgw_mctl_rtt_seconds` 히스토그램, 드레인·미디어 연결·Replaces·전환 거부 카운터, vbgw-media `-admin`(/healthz /readyz /metrics, 표준 라이브러리만, D-24 유지), 시작·연결·드레인 로그는 stderr JSON |
+| V13 | 운영자용 drain 도구, sizing.md M4 내용 | 고침. `POST /drain`. sizing.md M4 장(두 프로세스, 호당 자원) |
+| V14 | P1 경로를 CI 스모크가 시험하지 않는다 | 고침. `test/smoke/vbgw_config.py`(시작 검사, admin 경로, POST /drain, JSON 로그). CI 스모크 10개 |
+
+남은 것:
+
+- RFR-018 UAS early 481 시험이 조건을 확인하지 못한다. early UAS 대화를 표에 올리는 구조 변경이 필요해 M5에서 본다.
+- 복잡도 15 초과 비시험 함수는 44개로 그대로다(30 초과는 0). 상한 30은 CI가 지키고, 새 코드는 15를 목표로 한다.
+- 녹취 보존 기간 삭제는 운영 절차(cron 등)로 한다(D-38).
 
 ## 4. 검수 뒤 측정 (2026-12-02)
 
@@ -113,3 +125,13 @@
 | 요구사항 | `reqcheck -strict`: 633/633 |
 | 커버리지 | 패키지 교차 89.1 %(CI 하한 80 %) |
 | 정적 검사 | `go vet`, gofmt 0건. golangci-lint는 이 작업 공간에 없어 CI에서 확인한다 |
+
+P2 처리 뒤(D-38, `m4-p2`):
+
+| 항목 | 값 |
+|---|---|
+| 시험 | 함수 694개(+32), 퍼저 15개. `go test -race ./...` 통과 |
+| 스모크 | CI 스모크 10개(echobot 4, vbgw 5, sipproxy 1) 통과 |
+| 요구사항 | `reqcheck -strict`: 633/633 |
+| 커버리지 | 패키지 교차 89.4 % |
+| 정적 검사 | `go vet`, gofmt, golangci-lint v2.5.0(gocyclo min 30 포함) 0건 |

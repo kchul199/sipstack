@@ -41,6 +41,10 @@ type Config struct {
 	RecordDir string
 	// RecordMax bounds one recording (default 4 h).
 	RecordMax time.Duration
+	// RecordMinFree: below this many free bytes in RecordDir no recording
+	// starts (default 1 GiB, <0: no check; D-38, security review S10).
+	// Deleting old recordings is the operator's job (operations-vbgw.md).
+	RecordMinFree int64
 	// Farewell is played by the farewell command before a drained call ends
 	// (8 kHz samples; nil: DefaultFarewell).
 	Farewell []int16
@@ -53,6 +57,8 @@ type Stats struct {
 	// recordings that could not start or whose file could not be finished
 	// (disk full, permissions; service review V6)
 	RecordFailed atomic.Uint64
+	// RecordNoSpace counts recordings refused for want of disk space.
+	RecordNoSpace atomic.Uint64
 	// of released calls (lab diagnosis): RTP in, in but not played (another
 	// payload type, comfort noise), silence frames for gaps, RTP out, farewell frames
 	RxPackets, RxBadPT, RxCN, RxFilled, TxPackets, FarewellFrames atomic.Uint64
@@ -75,6 +81,10 @@ type call struct {
 	rec     *media.WAVRecorder     // the recording of this call's bridge (under Server.bmu)
 	digits  chan string            // send_dtmf from the bot, sent one digit at a time
 	quit    chan struct{}
+	// released: release ran (under Server.mu). alloc and openBot check it
+	// when they finish, so what they made is closed even when a release
+	// (orphan, sync) came in between (design review D4).
+	released bool
 }
 
 // Server is the media process.
@@ -105,6 +115,9 @@ func (s *Server) Calls() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.ca
 // SetDraining refuses new calls (alloc answers draining, so the signalling
 // process puts them on another media process, MCT-012) or takes them again.
 func (s *Server) SetDraining(on bool) { s.mu.Lock(); s.draining = on; s.mu.Unlock() }
+
+// Draining reports whether new calls are refused (/readyz).
+func (s *Server) Draining() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.draining }
 
 // Serve accepts signalling connections on l until it is closed.
 func (s *Server) Serve(l net.Listener) error {
@@ -175,50 +188,20 @@ func epochOf(id string) (uint64, bool) {
 
 func bad(msg string) *mctl.Error { return &mctl.Error{Code: mctl.ErrBadArgs, Msg: msg} }
 
-// Args of the commands (mctl-protocol.md 5장).
-type (
-	startArgs struct {
-		Remote    string   `json:"remote"`
-		PT        uint8    `json:"pt"`
-		DTMFPT    uint8    `json:"dtmf_pt"`
-		Accept    []uint8  `json:"accept"`
-		Direction string   `json:"direction"`
-		RxTimeout int      `json:"rx_timeout_s"`
-		Mode      string   `json:"mode"` // "echo" (tests, lab), "bridge_only" or "bot"
-		Bot       *botArgs `json:"bot"`
-	}
-	// botArgs are the start fields signalling knows (vbgw-protocol.md 2.1).
-	botArgs struct {
-		Direction      string            `json:"direction"`
-		From           string            `json:"from"`
-		To             string            `json:"to"`
-		CallerIDSource string            `json:"caller_id_source"`
-		Privacy        bool              `json:"privacy"`
-		Headers        map[string]string `json:"headers"`
-	}
-	endArgs struct {
-		Reason  string `json:"reason"`
-		SIPCode int    `json:"sip_code"`
-	}
-	onArgs struct {
-		On bool `json:"on"`
-	}
-)
-
 func (s *Server) cmd(c *mctl.Conn, m *mctl.Msg) (any, *mctl.Error) {
 	switch m.Op {
-	case "stats":
+	case mctl.OpStats:
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return map[string]any{"calls": len(s.calls), "max_calls": s.cfg.MaxCalls, "draining": s.draining, "ports_used": s.cfg.Pool.InUse(), "bot": s.botHealth()}, nil
-	case "drain":
-		var a onArgs
-		_ = json.Unmarshal(m.A, &a)
-		s.mu.Lock()
-		s.draining = a.On
-		s.mu.Unlock()
+		return mctl.StatsResult{Calls: len(s.calls), MaxCalls: s.cfg.MaxCalls, Draining: s.draining, PortsUsed: s.cfg.Pool.InUse(), Bot: s.botHealth()}, nil
+	case mctl.OpDrain:
+		var a mctl.OnArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
+		}
+		s.SetDraining(a.On)
 		return nil, nil
-	case "sync":
+	case mctl.OpSync:
 		return s.sync(c, m)
 	}
 	ep, ok := epochOf(m.Call)
@@ -228,41 +211,66 @@ func (s *Server) cmd(c *mctl.Conn, m *mctl.Msg) (any, *mctl.Error) {
 	if ep != c.Peer.Epoch { // a command from an older signalling process (MCT-010)
 		return nil, &mctl.Error{Code: mctl.ErrStaleEpoch}
 	}
-	if m.Op == "alloc" {
+	if m.Op == mctl.OpAlloc {
 		return s.alloc(c, m.Call, ep)
 	}
 	s.mu.Lock()
 	x := s.calls[m.Call]
 	s.mu.Unlock()
 	if x == nil {
-		if m.Op == "release" { // already gone: still ok (MCT-005)
+		if m.Op == mctl.OpRelease { // already gone: still ok (MCT-005)
 			return nil, nil
 		}
 		return nil, &mctl.Error{Code: mctl.ErrUnknownCall}
 	}
-	switch m.Op {
-	case "start":
-		var a startArgs
-		if err := json.Unmarshal(m.A, &a); err != nil {
-			return nil, bad(err.Error())
+	h := callOps[m.Op]
+	if h == nil {
+		return nil, &mctl.Error{Code: mctl.ErrUnknownOp, Msg: m.Op}
+	}
+	return h(s, x, m)
+}
+
+// decode reads a command's arguments; a bad argument object is bad_args
+// (design review D6: decode errors used to be ignored). No arguments is fine.
+func decode(m *mctl.Msg, v any) *mctl.Error {
+	if len(m.A) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(m.A, v); err != nil {
+		return bad(err.Error())
+	}
+	return nil
+}
+
+// callOps are the commands for one call, by name (mctl-protocol.md 5장).
+var callOps = map[string]func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error){
+	mctl.OpStart: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
+		var a mctl.StartArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
 		}
 		return nil, s.start(x, a)
-	case "send":
-		var a onArgs
-		_ = json.Unmarshal(m.A, &a)
+	},
+	mctl.OpSend: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
+		var a mctl.OnArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
+		}
 		x.s.SetHold(!a.On)
 		return nil, nil
-	case "update":
-		var a startArgs
-		if err := json.Unmarshal(m.A, &a); err != nil {
-			return nil, bad(err.Error())
+	},
+	mctl.OpUpdate: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
+		var a mctl.StartArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
 		}
 		return nil, s.apply(x, a)
-	case "dtmf":
-		var a struct {
-			Digits string `json:"digits"`
+	},
+	mctl.OpDTMF: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
+		var a mctl.DTMFArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
 		}
-		_ = json.Unmarshal(m.A, &a)
 		if len(a.Digits) > 32 {
 			return nil, bad("too many digits")
 		}
@@ -272,39 +280,49 @@ func (s *Server) cmd(c *mctl.Conn, m *mctl.Msg) (any, *mctl.Error) {
 			}
 		}
 		return nil, nil
-	case "bridge":
-		var a struct {
-			Peer string `json:"peer"`
+	},
+	mctl.OpBridge: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
+		var a mctl.BridgeArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
 		}
-		_ = json.Unmarshal(m.A, &a)
 		return nil, s.bridge(x, a.Peer)
-	case "unbridge":
+	},
+	mctl.OpUnbridge: func(s *Server, x *call, _ *mctl.Msg) (any, *mctl.Error) {
 		s.unbridge(x)
 		return nil, nil
-	case "release":
-		var a endArgs
-		_ = json.Unmarshal(m.A, &a)
+	},
+	mctl.OpRelease: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
+		var a mctl.EndArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
+		}
 		if a.Reason == "" {
 			a.Reason = "caller_hangup"
 		}
 		st := x.s.RxStats()
 		s.release(x, a.Reason, a.SIPCode)
 		return map[string]any{"rx": st.Received, "lost": st.Lost}, nil
-	case "shutdown": // drain: the bot hears it should finish (vbgw-protocol.md 0.3)
-		var a struct {
-			DeadlineMs int `json:"deadline_ms"`
+	},
+	mctl.OpShutdown: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // drain: the bot hears it should finish (vbgw-protocol.md 0.3)
+		var a mctl.ShutdownArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
 		}
-		_ = json.Unmarshal(m.A, &a)
 		b := x.bot.Load()
 		if b != nil {
 			b.Shutdown(time.Duration(a.DeadlineMs)*time.Millisecond, "gateway_shutdown")
 		}
 		return map[string]any{"bot": b != nil}, nil
-	case "record": // ANC-012: on and off during the call; it records the bridge
-		var a onArgs
-		_ = json.Unmarshal(m.A, &a)
+	},
+	mctl.OpRecord: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // ANC-012: on and off during the call; it records the bridge
+		var a mctl.OnArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
+		}
 		return s.setRecord(x, a.On)
-	case "farewell": // drain time over: end the bot and the bridge, play the farewell
+	},
+	mctl.OpFarewell: func(s *Server, x *call, _ *mctl.Msg) (any, *mctl.Error) { // drain time over: end the bot and the bridge, play the farewell
 		if b := x.bot.Swap(nil); b != nil {
 			b.End("gateway_shutdown", 0)
 		}
@@ -315,20 +333,18 @@ func (s *Server) cmd(c *mctl.Conn, m *mctl.Msg) (any, *mctl.Error) {
 			pcm = DefaultFarewell()
 		}
 		x.fare.Store(&player{pcm: pcm})
-		return map[string]any{"duration_ms": len(pcm) / 8}, nil
-	case "transfer_result": // the result of the bot's transfer (VBG-006)
-		var a struct {
-			OK      bool   `json:"ok"`
-			SIPCode int    `json:"sip_code"`
-			Reason  string `json:"reason"`
+		return mctl.FarewellResult{DurationMs: len(pcm) / 8}, nil
+	},
+	mctl.OpTransferResult: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // the result of the bot's transfer (VBG-006)
+		var a mctl.TransferResultArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
 		}
-		_ = json.Unmarshal(m.A, &a)
 		if b := x.bot.Load(); b != nil {
 			b.TransferResult(a.OK, a.SIPCode, a.Reason)
 		}
 		return nil, nil
-	}
-	return nil, &mctl.Error{Code: mctl.ErrUnknownOp, Msg: m.Op}
+	},
 }
 
 // alloc leases a port pair; the same call ID gets the same port (MCT-005, MCT-006).
@@ -362,7 +378,7 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 			if b := x.bot.Load(); b != nil {
 				b.Digit(d, 100)
 			}
-			_ = x.conn.Load().Event("dtmf", x.id, map[string]any{"digit": string(d)})
+			_ = x.conn.Load().Event(mctl.EvDTMF, x.id, map[string]any{"digit": string(d)})
 		},
 		Pull: func(dst []int16) bool {
 			if p := x.fare.Load(); p != nil {
@@ -372,7 +388,7 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 			return b != nil && b.Pull(dst)
 		},
 		OnRxTimeout: func() {
-			_ = x.conn.Load().Event("rx_silence", x.id, nil)
+			_ = x.conn.Load().Event(mctl.EvRxSilence, x.id, nil)
 		}})
 	if err != nil {
 		s.mu.Lock()
@@ -382,7 +398,14 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 		return nil, &mctl.Error{Code: mctl.ErrNoPorts, Msg: err.Error()}
 	}
 	sess.SetHold(true) // nothing goes out before "send" (after the ACK)
+	s.mu.Lock()
+	if x.released { // a release came while the ports opened
+		s.mu.Unlock()
+		_ = sess.Close()
+		return nil, &mctl.Error{Code: mctl.ErrNoPorts, Msg: "released while allocating"}
+	}
 	x.s = sess
+	s.mu.Unlock()
 	lease := time.AfterFunc(s.cfg.Lease, func() {
 		s.mu.Lock()
 		started := x.started
@@ -390,7 +413,7 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 		if !started {
 			s.Stats.LeaseExpired.Add(1)
 			s.release(x, "media_error", 0)
-			_ = x.conn.Load().Event("released", x.id, map[string]any{"reason": "lease"})
+			_ = x.conn.Load().Event(mctl.EvReleased, x.id, map[string]any{"reason": "lease"})
 		}
 	})
 	s.mu.Lock()
@@ -400,11 +423,11 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 	return s.where(x), nil
 }
 
-func (s *Server) where(x *call) map[string]any {
-	return map[string]any{"addr": s.cfg.Pool.IP.String(), "rtp": x.s.Port(), "rtcp": x.s.Port() + 1}
+func (s *Server) where(x *call) mctl.AllocResult {
+	return mctl.AllocResult{Addr: s.cfg.Pool.IP.String(), RTP: x.s.Port(), RTCP: x.s.Port() + 1}
 }
 
-func (s *Server) apply(x *call, a startArgs) *mctl.Error {
+func (s *Server) apply(x *call, a mctl.StartArgs) *mctl.Error {
 	rem, err := netip.ParseAddrPort(a.Remote)
 	if err != nil {
 		return bad("remote")
@@ -422,7 +445,7 @@ func (s *Server) apply(x *call, a startArgs) *mctl.Error {
 
 // start applies the negotiated media and starts the session (MCT-005: a
 // second start is a no-op).
-func (s *Server) start(x *call, a startArgs) *mctl.Error {
+func (s *Server) start(x *call, a mctl.StartArgs) *mctl.Error {
 	s.mu.Lock()
 	if x.started {
 		s.mu.Unlock()
@@ -455,12 +478,12 @@ func (s *Server) start(x *call, a startArgs) *mctl.Error {
 
 // openBot connects the call to the bot engine before signalling answers
 // (D-28): start returns only when the bot's start is sent (VBG-010: 3 s).
-func (s *Server) openBot(x *call, a *botArgs) *mctl.Error {
+func (s *Server) openBot(x *call, a *mctl.BotArgs) *mctl.Error {
 	if s.cfg.Bot.URL == "" {
 		return &mctl.Error{Code: mctl.ErrBotUnavailable, Msg: "no bot engine configured"}
 	}
 	if a == nil {
-		a = &botArgs{}
+		a = &mctl.BotArgs{}
 	}
 	if a.Direction == "" {
 		a.Direction = "inbound"
@@ -475,8 +498,17 @@ func (s *Server) openBot(x *call, a *botArgs) *mctl.Error {
 		}
 		return &mctl.Error{Code: code, Msg: "bot engine: " + errText(err)}
 	}
-	go s.digitSender(x)
 	x.bot.Store(b)
+	s.mu.Lock()
+	gone := x.released
+	s.mu.Unlock()
+	if gone { // released while the bot connected: release did not see it
+		if b := x.bot.Swap(nil); b != nil {
+			b.End("caller_hangup", 0)
+		}
+		return &mctl.Error{Code: mctl.ErrBotUnavailable, Msg: "released while connecting"}
+	}
+	go s.digitSender(x)
 	return nil
 }
 
@@ -493,11 +525,11 @@ func errText(err error) string {
 func (s *Server) botEvent(x *call, e vbg.Event) {
 	switch e.Op {
 	case "bot_transfer":
-		_ = x.conn.Load().Event("bot_transfer", x.id, map[string]any{"target": e.Target, "mode": e.Mode, "headers": e.Headers})
+		_ = x.conn.Load().Event(mctl.EvBotTransfer, x.id, map[string]any{"target": e.Target, "mode": e.Mode, "headers": e.Headers})
 	case "bot_hangup":
-		_ = x.conn.Load().Event("bot_hangup", x.id, map[string]any{"reason": e.Reason})
+		_ = x.conn.Load().Event(mctl.EvBotHangup, x.id, map[string]any{"reason": e.Reason})
 	case "bot_lost":
-		_ = x.conn.Load().Event("bot_lost", x.id, map[string]any{"cause": e.Reason})
+		_ = x.conn.Load().Event(mctl.EvBotLost, x.id, map[string]any{"cause": e.Reason})
 	case "send_dtmf":
 		select {
 		case x.digits <- e.Digits:
@@ -614,6 +646,16 @@ func (s *Server) startRec(x *call) *mctl.Error {
 	if x.rec != nil {
 		return nil
 	}
+	if min := s.cfg.RecordMinFree; min >= 0 {
+		if min == 0 {
+			min = 1 << 30
+		}
+		if free, ok := freeBytes(s.cfg.RecordDir); ok && free < min {
+			s.Stats.RecordFailed.Add(1)
+			s.Stats.RecordNoSpace.Add(1)
+			return &mctl.Error{Code: mctl.ErrBadArgs, Msg: "record: disk almost full"}
+		}
+	}
 	rec, err := media.NewWAVRecorder(filepath.Join(s.cfg.RecordDir, x.id+".wav"), s.cfg.RecordMax)
 	if err != nil {
 		s.Stats.RecordFailed.Add(1)
@@ -673,17 +715,19 @@ func (s *Server) release(x *call, reason string, code int) {
 		return
 	}
 	delete(s.calls, x.id)
+	x.released = true
+	sess, lease := x.s, x.lease
 	s.mu.Unlock()
 	if b := x.bot.Swap(nil); b != nil {
 		b.End(reason, code) // the bot hears why (VBG-007)
 	}
 	close(x.quit)
-	if x.lease != nil {
-		x.lease.Stop()
+	if lease != nil {
+		lease.Stop()
 	}
 	s.unbridge(x)
-	if x.s != nil {
-		st := &x.s.Stats
+	if sess != nil {
+		st := &sess.Stats
 		s.Stats.RxPackets.Add(st.RxPackets.Load())
 		s.Stats.RxBadPT.Add(st.RxBadPT.Load())
 		s.Stats.RxCN.Add(st.RxCN.Load())
@@ -692,7 +736,7 @@ func (s *Server) release(x *call, reason string, code int) {
 		if p := x.fare.Load(); p != nil {
 			s.Stats.FarewellFrames.Add(uint64(p.played() / media.FrameSamples))
 		}
-		_ = x.s.Close()
+		_ = sess.Close()
 	}
 	s.Stats.Releases.Add(1)
 }

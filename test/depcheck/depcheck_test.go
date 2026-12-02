@@ -87,22 +87,35 @@ func TestPackageDependencies(t *testing.T) {
 }
 
 // The signalling and media executables stay apart even transitively: vbgw
-// links no RTP code, vbgw-media no SIP code (D-24).
+// links no RTP or bot code, vbgw-media no SIP code (D-24). vbgw-media is
+// checked against an allow list, so a new dependency cannot slip in
+// (design review D7).
 // req: MCT-001
 func TestProcessSplit(t *testing.T) {
-	for bin, banned := range map[string][]string{
-		"sipstack/cmd/vbgw":       {"sipstack/media", "sipstack/mediasrv", "sipstack/vbg"},
-		"sipstack/cmd/vbgw-media": {"sipstack/ua", "sipstack/transaction", "sipstack/b2b"},
-	} {
+	deps := func(bin string) []string {
 		out, err := exec.Command("go", "list", "-deps", bin).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, dep := range strings.Fields(string(out)) {
-			for _, b := range banned {
-				if dep == b {
-					t.Errorf("%s links %s", bin, b)
-				}
+		var mod []string
+		for _, d := range strings.Fields(string(out)) {
+			if strings.HasPrefix(d, "sipstack/") && d != bin {
+				mod = append(mod, d)
+			}
+		}
+		return mod
+	}
+	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true,
+		"sipstack/vbg": true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
+	for _, d := range deps("sipstack/cmd/vbgw-media") {
+		if !mediaOK[d] {
+			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg)", d)
+		}
+	}
+	for _, d := range deps("sipstack/cmd/vbgw") {
+		for _, b := range []string{"sipstack/media", "sipstack/mediasrv", "sipstack/vbg", "sipstack/bot"} {
+			if d == b || strings.HasPrefix(d, b+"/") {
+				t.Errorf("sipstack/cmd/vbgw links %s", d)
 			}
 		}
 	}

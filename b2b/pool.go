@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -24,11 +25,15 @@ type MediaPool struct {
 	Poll    time.Duration // ask each process for its stats this often (0: never); BotUp uses them
 	OnEvent func(callID, mid, op string, args json.RawMessage)
 	Nodes   []*MediaNode // each with its Dial; the pool dials again after a loss
+	// Log gets a Warn line when a process is lost, comes back, or its calls
+	// end for it (service review V11); nil: none.
+	Log *slog.Logger
 
 	mu       sync.Mutex
 	where    map[string]*MediaNode // mid -> process
 	callOf   map[string]string     // mid -> SIP Call-ID
 	byCall   map[string]*MediaNode // SIP Call-ID -> process of its first leg
+	onCall   map[string]int        // SIP Call-ID -> its legs on that process (O(1) forget: design review D11)
 	inflight map[string]int        // mid -> allocs in flight (function review F2)
 	gone     map[string]bool       // mids released while an alloc was in flight
 	Stats    struct {
@@ -56,7 +61,7 @@ var (
 
 // Run connects every node and keeps it connected until ctx ends.
 func (p *MediaPool) Run(ctx context.Context) {
-	p.where, p.callOf, p.byCall = map[string]*MediaNode{}, map[string]string{}, map[string]*MediaNode{}
+	p.where, p.callOf, p.byCall, p.onCall = map[string]*MediaNode{}, map[string]string{}, map[string]*MediaNode{}, map[string]int{}
 	p.inflight, p.gone = map[string]int{}, map[string]bool{}
 	if p.Grace <= 0 {
 		p.Grace = 2 * time.Second
@@ -88,7 +93,7 @@ func (p *MediaPool) poll(ctx context.Context) {
 				Draining bool   `json:"draining"`
 			}
 			qctx, cancel := context.WithTimeout(ctx, time.Second)
-			if err := c.Do(qctx, "stats", "", nil, &res); err == nil {
+			if err := c.Do(qctx, mctl.OpStats, "", nil, &res); err == nil {
 				n.bot.Store(res.Bot)
 				// a leg pair needs two: one free slot is not room for a call
 				n.full.Store(res.Draining || (res.MaxCalls > 0 && res.Calls+2 > res.MaxCalls))
@@ -168,6 +173,7 @@ func (p *MediaPool) keep(ctx context.Context, n *MediaNode) {
 		n.mm.SetConn(c)
 		if !first {
 			p.Stats.Reconnects.Add(1)
+			p.warn("b2b: media process back", "node", n.Name)
 		}
 		first = false
 		p.resync(n, c)
@@ -202,7 +208,7 @@ func (p *MediaPool) resync(n *MediaNode, c *mctl.Conn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := c.Do(ctx, "sync", "", map[string]any{"calls": mids}, &res)
+	err := c.Do(ctx, mctl.OpSync, "", mctl.SyncArgs{Calls: mids}, &res)
 	kept := map[string]bool{}
 	if err == nil {
 		for _, id := range res.Calls {
@@ -221,6 +227,7 @@ func (p *MediaPool) resync(n *MediaNode, c *mctl.Conn) {
 // lost marks n down; its calls end unless it is back within Grace.
 func (p *MediaPool) lost(n *MediaNode) {
 	p.Stats.Lost.Add(1)
+	p.warn("b2b: media process lost", "node", n.Name, "grace", p.Grace.String())
 	p.mu.Lock()
 	n.up = false
 	n.Down.Store(true)
@@ -238,10 +245,19 @@ func (p *MediaPool) lost(n *MediaNode) {
 			}
 		}
 		p.mu.Unlock()
+		if len(mids) > 0 {
+			p.warn("b2b: media process stayed away, its calls end", "node", n.Name, "legs", len(mids))
+		}
 		for _, mid := range mids {
 			p.endMid(n, mid)
 		}
 	})
+}
+
+func (p *MediaPool) warn(msg string, args ...any) {
+	if p.Log != nil {
+		p.Log.Warn(msg, append([]any{"module", "b2b"}, args...)...)
+	}
 }
 
 // endMid forgets a leg on a lost process and tells its call.
@@ -271,15 +287,9 @@ func (p *MediaPool) forget(mid string) {
 	delete(p.where, mid)
 	delete(p.callOf, mid)
 	if p.byCall[callID] == n {
-		still := false
-		for m, x := range p.where {
-			if x == n && p.callOf[m] == callID {
-				still = true
-				break
-			}
-		}
-		if !still {
+		if p.onCall[callID]--; p.onCall[callID] <= 0 {
 			delete(p.byCall, callID)
+			delete(p.onCall, callID)
 		}
 	}
 }
@@ -382,6 +392,9 @@ func (p *MediaPool) alloc(mid, callID string, tried map[*MediaNode]bool, fn func
 			if p.byCall[callID] == nil {
 				p.byCall[callID] = n
 			}
+			if p.byCall[callID] == n {
+				p.onCall[callID]++
+			}
 		}
 		p.mu.Unlock()
 		fn(a, port, nil)
@@ -398,7 +411,7 @@ func (p *MediaPool) node(mid string) *MediaNode {
 }
 
 // Start applies the negotiated media on the leg's process.
-func (p *MediaPool) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error)) {
+func (p *MediaPool) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
 	if n := p.node(mid); n != nil {
 		n.mm.Start(mid, remote, pt, dtmfPT, mode, bot, fn)
 		return

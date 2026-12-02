@@ -8,7 +8,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -26,7 +29,7 @@ func main() {
 	mediaIP := flag.String("media-ip", "", "IP address for RTP, given to the signalling process for the SDP (required)")
 	rtpMin := flag.Int("rtp-min", 20000, "first RTP port")
 	rtpMax := flag.Int("rtp-max", 29999, "last RTP port")
-	token := flag.String("token", "", "shared token the signalling process must present (needed when -listen is not loopback)")
+	token := flag.String("token", "", "shared token the signalling process must present (needed when -listen is not loopback); prefer env VBGW_MEDIA_TOKEN, which ps does not show")
 	node := flag.String("node", "", "name of this media process (default host name)")
 	maxCalls := flag.Int("max-calls", 1000, "calls held at most")
 	tone := flag.Int("tone", 50, "echo mode only: frames of 440 Hz tone before the echo")
@@ -35,11 +38,16 @@ func main() {
 	stats := flag.Duration("stats", 0, "print counters as a JSON line on stdout this often (0: off)")
 	recordDir := flag.String("record-dir", "", "directory for recordings of bridged calls (<call ID>.wav, two channels; empty: off, ANC-013)")
 	recordMax := flag.Duration("record-max", 4*time.Hour, "longest recording")
+	recordMinFree := flag.Int64("record-min-free", 1<<30, "bytes that must stay free in -record-dir; below it no recording starts (-1: no check)")
 	farewellPath := flag.String("farewell", "", "farewell prompt played when a drained call ends: WAV, PCM 16-bit mono 8000 Hz, at most 15 s (empty or missing file: a built-in chime)")
 	botProbe := flag.Duration("bot-probe", 5*time.Second, "check that each bot engine accepts TCP this often; vbgw is not ready when none does (HAA-002, 0: off)")
+	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off (service review V11; bind to loopback or the management network)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
 	flag.Parse()
 
+	if *token == "" {
+		*token = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11
+	}
 	ip, err := netip.ParseAddr(*mediaIP)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "-media-ip is required:", err)
@@ -53,18 +61,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bad RTP port range")
 		os.Exit(2)
 	}
-	network, addr := "tcp", *listen
-	if strings.HasPrefix(addr, "unix:") {
-		network, addr = "unix", strings.TrimPrefix(addr, "unix:")
-		_ = os.Remove(addr)
-	}
-	if network == "tcp" && *token == "" {
-		h, _, err := net.SplitHostPort(addr)
-		hip, perr := netip.ParseAddr(strings.Trim(h, "[]"))
-		if err != nil || perr != nil || !hip.IsLoopback() {
-			fmt.Fprintln(os.Stderr, "-token is required when -listen is not a loopback address (MCT-013)")
-			os.Exit(2)
-		}
+	network, addr, err := listenAddr(*listen, *token)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if *node == "" {
 		*node, _ = os.Hostname()
@@ -77,25 +77,14 @@ func main() {
 	if *botToken == "" {
 		*botToken = os.Getenv("VBGW_BOT_TOKEN")
 	}
-	if *recordDir != "" {
-		if err := os.MkdirAll(*recordDir, 0o700); err != nil {
-			fmt.Fprintln(os.Stderr, "record-dir:", err)
-			os.Exit(2)
-		}
+	if err := prepareRecordDir(*recordDir); err != nil {
+		fmt.Fprintln(os.Stderr, "record-dir:", err)
+		os.Exit(2)
 	}
-	var farewell []int16
-	if *farewellPath != "" {
-		f, err := mediasrv.LoadWAV(*farewellPath)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			fmt.Fprintln(os.Stderr, "farewell: no file", *farewellPath, "- using the built-in chime")
-		case err != nil:
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		default:
-			farewell = f
-			fmt.Fprintf(os.Stderr, "farewell: %s, %.1f s\n", *farewellPath, float64(len(f))/8000)
-		}
+	farewell, err := loadFarewell(*farewellPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	targets := vbg.NewTargets(*botURL)
 	if len(targets.URLs) > 0 && *botProbe > 0 {
@@ -103,42 +92,113 @@ func main() {
 	}
 	srv := mediasrv.New(mediasrv.Config{Pool: &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: ip}, Node: *node,
 		Epoch: uint64(time.Now().UnixNano()), Token: *token, MaxCalls: *maxCalls, Tone: *tone,
-		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax})
-	fmt.Fprintln(os.Stderr, "vbgw-media listening on", network, addr)
+		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree})
+	say("vbgw-media listening on %s %s", network, addr)
 	go func() { _ = srv.Serve(l) }()
+	if *adminAddr != "" {
+		go serveAdmin(*adminAddr, srv)
+	}
 	if *stats > 0 {
-		go func() {
-			for range time.Tick(*stats) {
-				st, v := &srv.Stats, &vbg.Counters
-				fmt.Printf("{\"t\":%q,\"bot_sessions\":%d,\"bot_connect_failed\":%d,\"bot_auth_failed\":%d,\"bot_lost\":%d,\"to_bot\":%d,\"to_bot_dropped\":%d,\"from_bot\":%d,\"played\":%d,\"bot_ctl_in\":%d,\"bot_unknown\":%d,\"bot_rejected\":%d,\"bot_protocol_errors\":%d}\n",
-					time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
-					v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
-				fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
-					"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d}\n",
-					time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
-					st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
-					st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load())
-			}
-		}()
+		go printStats(*stats, srv)
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
-		// new calls go to the other media processes; the calls here finish
-		// (or end after -drain: vbgw sees the loss and sends BYE, MCT-015)
-		srv.SetDraining(true)
-		fmt.Fprintln(os.Stderr, "vbgw-media draining: calls", srv.Calls(), "wait up to", *drain)
-		end := time.Now().Add(*drain)
-		for srv.Calls() > 0 && time.Now().Before(end) {
-			select {
-			case <-sig:
-				end = time.Now()
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
+		waitDrain(srv, *drain, sig)
 	}
 	_ = l.Close()
-	fmt.Fprintln(os.Stderr, "vbgw-media stopping,", srv)
+	say("vbgw-media stopping, %s", srv)
+}
+
+// listenAddr splits -listen into network and address. A TCP address that is
+// not loopback needs a token (MCT-013).
+func listenAddr(listen, token string) (network, addr string, err error) {
+	if strings.HasPrefix(listen, "unix:") {
+		addr = strings.TrimPrefix(listen, "unix:")
+		_ = os.Remove(addr)
+		return "unix", addr, nil
+	}
+	if token == "" {
+		h, _, err := net.SplitHostPort(listen)
+		hip, perr := netip.ParseAddr(strings.Trim(h, "[]"))
+		if err != nil || perr != nil || !hip.IsLoopback() {
+			return "", "", errors.New("-token is required when -listen is not a loopback address (MCT-013)")
+		}
+	}
+	return "tcp", listen, nil
+}
+
+// prepareRecordDir makes the recording directory; recordings hold callers'
+// voices, so a directory other local users can list is reported (security
+// review S10). Empty: recording is off.
+func prepareRecordDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		say("record-dir: %s is %v; 0700 is advised", dir, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// loadFarewell reads the farewell prompt; a missing file means the built-in
+// chime (nil), a bad one is an error.
+func loadFarewell(path string) ([]int16, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := mediasrv.LoadWAV(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		say("farewell: no file %s - using the built-in chime", path)
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	say("farewell: %s, %.1f s", path, float64(len(f))/8000)
+	return f, nil
+}
+
+func serveAdmin(addr string, srv *mediasrv.Server) {
+	hs := &http.Server{Addr: addr, Handler: adminHandler(srv), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
+	if err := hs.ListenAndServe(); err != nil {
+		say("admin: %v", err)
+	}
+}
+
+// printStats prints the counters as JSON lines every period.
+func printStats(every time.Duration, srv *mediasrv.Server) {
+	for range time.Tick(every) {
+		st, v := &srv.Stats, &vbg.Counters
+		fmt.Printf("{\"t\":%q,\"bot_sessions\":%d,\"bot_connect_failed\":%d,\"bot_auth_failed\":%d,\"bot_lost\":%d,\"to_bot\":%d,\"to_bot_dropped\":%d,\"from_bot\":%d,\"played\":%d,\"bot_ctl_in\":%d,\"bot_unknown\":%d,\"bot_rejected\":%d,\"bot_protocol_errors\":%d}\n",
+			time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
+			v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
+		fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
+			"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d,\"record_no_space\":%d}\n",
+			time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
+			st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
+			st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load(), st.RecordNoSpace.Load())
+	}
+}
+
+// waitDrain refuses new calls (vbgw uses another media process) and waits up
+// to d for the calls here to end; a second signal stops the wait. Calls left
+// end when the process does: vbgw sees the loss and sends BYE (MCT-015).
+func waitDrain(srv *mediasrv.Server, d time.Duration, sig <-chan os.Signal) {
+	srv.SetDraining(true)
+	say("vbgw-media draining: calls %d wait up to %s", srv.Calls(), d)
+	end := time.Now().Add(d)
+	for srv.Calls() > 0 && time.Now().Before(end) {
+		select {
+		case <-sig:
+			end = time.Now()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // checkMediaIP: the address goes into every SDP answer and RTP binds to it,
@@ -161,3 +221,66 @@ func checkMediaIP(ip netip.Addr) error {
 	}
 	return fmt.Errorf("%s is not an address of this host", ip)
 }
+
+// adminHandler serves /healthz, /readyz and /metrics (Prometheus text) for
+// the media process (service review V11). It is built from the standard
+// library only: obs would link SIP code into this process (D-24).
+func adminHandler(srv *mediasrv.Server) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if srv.Draining() {
+			http.Error(w, "draining", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "ready\n")
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = io.WriteString(w, mediaMetrics(srv))
+	})
+	return mux
+}
+
+// mediaMetrics renders the media process's counters.
+func mediaMetrics(srv *mediasrv.Server) string {
+	st, v := &srv.Stats, &vbg.Counters
+	var b strings.Builder
+	put := func(name, kind, help string, val float64) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", name, help, name, kind, name, val)
+	}
+	put("vbgw_media_calls", "gauge", "legs held", float64(srv.Calls()))
+	for _, c := range []struct {
+		name, help string
+		v          uint64
+	}{
+		{"vbgw_media_allocs_total", "port leases", st.Allocs.Load()},
+		{"vbgw_media_starts_total", "sessions started", st.Starts.Load()},
+		{"vbgw_media_releases_total", "legs released", st.Releases.Load()},
+		{"vbgw_media_lease_expired_total", "leases that ran out before start", st.LeaseExpired.Load()},
+		{"vbgw_media_orphans_total", "legs freed after the signalling process was lost", st.Orphans.Load()},
+		{"vbgw_media_refused_total", "allocations refused (limit, draining, no ports)", st.Refused.Load()},
+		{"vbgw_media_rx_packets_total", "RTP packets received by released legs", st.RxPackets.Load()},
+		{"vbgw_media_tx_packets_total", "RTP packets sent by released legs", st.TxPackets.Load()},
+		{"vbgw_media_recordings_total", "recordings started", st.Recordings.Load()},
+		{"vbgw_media_record_failed_total", "recordings that failed to start or finish", st.RecordFailed.Load()},
+		{"vbgw_media_record_no_space_total", "recordings refused for want of disk space", st.RecordNoSpace.Load()},
+		{"vbgw_media_farewell_frames_total", "farewell frames played", st.FarewellFrames.Load()},
+		{"vbgw_bot_sessions_total", "bot engine sessions opened", v.Sessions.Load()},
+		{"vbgw_bot_connect_failed_total", "bot engine connections that failed", v.ConnectFailed.Load()},
+		{"vbgw_bot_auth_failed_total", "bot engine sessions refused for the token", v.AuthFailed.Load()},
+		{"vbgw_bot_lost_total", "bot engine sessions lost mid-call", v.Lost.Load()},
+		{"vbgw_bot_frames_dropped_total", "audio frames to the bot dropped (queue full)", v.DroppedToBot.Load()},
+		{"vbgw_bot_protocol_errors_total", "bot engine protocol errors", v.ProtocolErrors.Load()},
+	} {
+		put(c.name, "counter", c.help, float64(c.v))
+	}
+	return b.String()
+}
+
+// say writes an operational line as JSON on stderr, always (service review V12).
+var say = func(format string, a ...any) {
+	lifeLog.Info(fmt.Sprintf(format, a...))
+}
+
+var lifeLog = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})).With("module", "media")

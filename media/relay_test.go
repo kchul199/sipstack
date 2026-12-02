@@ -200,3 +200,35 @@ func TestRelayRxTimeoutPerLeg(t *testing.T) {
 		t.Fatalf("silence: a %d b %d", firedA.Load(), firedB.Load())
 	}
 }
+
+// The relayed sequence number follows the source's at a fixed offset, so a
+// reordered pair stays reordered (seq and timestamp agree) and a duplicate
+// keeps its number (RFC 3550 §7; rfc review R9).
+// req: ANC-004
+func TestRelayKeepsSourceOrder(t *testing.T) {
+	g := newRelayRig(t, 0, 0, 101, 101)
+	send := func(seq uint16, ts uint32, b byte) {
+		p := Packet{Header: Header{PT: 0, Seq: seq, Timestamp: ts, SSRC: g.ssrc}, Payload: frame(b)}
+		if _, err := g.pa.WriteToUDPAddrPort(p.Marshal(nil), g.a.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	send(0, 1000, 10)
+	send(2, 1320, 30) // arrives before seq 1
+	send(1, 1160, 20)
+	send(1, 1160, 20) // duplicate
+	got := readAll(g.pb, 200*time.Millisecond)
+	if len(got) != 4 {
+		t.Fatalf("got %d packets", len(got))
+	}
+	base, ts0 := got[0].Seq, got[0].Timestamp
+	for i, want := range []struct {
+		dseq uint16
+		dts  uint32
+	}{{0, 0}, {2, 320}, {1, 160}, {1, 160}} {
+		if got[i].Seq-base != want.dseq || got[i].Timestamp-ts0 != want.dts {
+			t.Fatalf("packet %d: seq +%d ts +%d", i, got[i].Seq-base, got[i].Timestamp-ts0)
+		}
+	}
+}

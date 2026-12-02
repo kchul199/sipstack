@@ -370,3 +370,29 @@ func TestAdminServerTimeouts(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// POST /drain starts the graceful stop when the service provides one
+// (HAA-003 "or a management request"; function review F13); other methods
+// get 405, and without Drain there is no such path.
+// req: HAA-003
+func TestAdminDrain(t *testing.T) {
+	n := 0
+	a := NewAdmin()
+	a.Drain = func() { n++ }
+	h := a.Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/drain", nil))
+	if rec.Code != http.StatusMethodNotAllowed || n != 0 {
+		t.Fatalf("GET: %d, drains %d", rec.Code, n)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/drain", nil))
+	if rec.Code != http.StatusAccepted || n != 1 {
+		t.Fatalf("POST: %d, drains %d", rec.Code, n)
+	}
+	rec = httptest.NewRecorder()
+	NewAdmin().Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/drain", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("without Drain: %d", rec.Code)
+	}
+}
