@@ -1,0 +1,13 @@
+# 랩용 SBC: Kamailio(시그널링, Record-Route) + rtpengine(미디어 앵커링, SDP 주소 교체).
+# Debian 패키지만 쓴다. bookworm 의 apt 저장소는 http 라서 사내 프록시의 인증서 교체와 무관하다.
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kamailio rtpengine-daemon procps \
+ && rm -rf /var/lib/apt/lists/*
+COPY sbc/kamailio.cfg /etc/kamailio/kamailio.cfg
+COPY sbc/entrypoint.sh /entrypoint.sh
+# 설정 문법과 모듈 존재를 빌드 때 확인한다 (여기서 실패하면 이미지가 만들어지지 않는다)
+RUN chmod +x /entrypoint.sh \
+ && command -v rtpengine \
+ && kamailio -c -f /etc/kamailio/kamailio.cfg
+ENTRYPOINT ["/entrypoint.sh"]

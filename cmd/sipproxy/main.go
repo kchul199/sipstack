@@ -1,0 +1,227 @@
+// Command sipproxy is the stateful SIP proxy (RFC 3261 §16) with forking
+// (package proxy). Requests for -domain go to the static target table
+// (-route); others go to their Request-URI. It Record-Routes by default.
+//
+//	sipproxy -listen 10.0.0.1:5060 -domain example.com \
+//	  -route 'alice=sip:alice@10.0.0.2:5070|1,sip:alice@10.0.0.3:5070|0.5' \
+//	  -route '*=sip:10.0.0.4:5080'
+//
+// Each -route is user=uri[|q][,uri[|q]...]; "*" is any user. Equal q go in
+// parallel, higher q first (-parallel: all at once).
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"sipstack/internal/clock"
+	"sipstack/internal/shard"
+	"sipstack/obs"
+	"sipstack/proxy"
+	"sipstack/resolve"
+	"sipstack/syntax"
+	"sipstack/transaction"
+	"sipstack/transport"
+)
+
+type routes []string
+
+func (r *routes) String() string     { return strings.Join(*r, " ") }
+func (r *routes) Set(v string) error { *r = append(*r, v); return nil }
+
+// table parses the -route values into user -> targets.
+func table(rs []string) (map[string][]proxy.Target, error) {
+	out := map[string][]proxy.Target{}
+	for _, r := range rs {
+		user, list, ok := strings.Cut(r, "=")
+		if !ok || user == "" || list == "" {
+			return nil, fmt.Errorf("bad -route %q: want user=uri[|q][,...]", r)
+		}
+		for _, item := range strings.Split(list, ",") {
+			u, qs, hasQ := strings.Cut(strings.TrimSpace(item), "|")
+			uri, err := syntax.ParseURI(u)
+			if err != nil {
+				return nil, fmt.Errorf("bad -route URI %q: %v", u, err)
+			}
+			t := proxy.Target{URI: uri}
+			if hasQ {
+				if t.Q, err = strconv.ParseFloat(qs, 64); err != nil || t.Q < 0 || t.Q > 1 {
+					return nil, fmt.Errorf("bad q %q", qs)
+				}
+			}
+			out[user] = append(out[user], t)
+		}
+	}
+	return out, nil
+}
+
+type tu struct{ *proxy.Proxy }
+
+func main() {
+	mode := flag.String("mode", "stateful", "stateful (transactions, forking) or stateless (§16.11: one target, nothing kept, PRX-023)")
+	listen := flag.String("listen", "127.0.0.1:5060", "SIP address (UDP, and TCP with -tcp)")
+	advertise := flag.String("advertise", "", "host:port for Via and Record-Route (default -listen)")
+	useTCP := flag.Bool("tcp", false, "also listen on TCP at the same address")
+	domains := flag.String("domain", "", "comma-separated domains this proxy routes by -route (its own address always counts)")
+	var rs routes
+	flag.Var(&rs, "route", "user=uri[|q][,uri[|q]...] (repeatable; user * is any)")
+	parallel := flag.Bool("parallel", false, "fork to all targets at once (default: by q, equal q in parallel)")
+	recurse := flag.Bool("recurse", false, "follow the Contacts of 3xx responses")
+	rr := flag.Bool("record-route", true, "stay on the path of dialogs")
+	timerC := flag.Duration("timer-c", 185*time.Second, "INVITE branch timer (more than 3 minutes)")
+	serial := flag.Duration("serial-timeout", 0, "how long one serial group may take (0: Timer C only)")
+	maxCtx := flag.Int("max-contexts", 5000, "requests in progress per shard; over it 503")
+	dns := flag.String("dns", "", "DNS servers, comma-separated ip[:port]")
+	shards := flag.Int("shards", 2, "shards")
+	logLevel := flag.String("log", "info", "off, info, debug")
+	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off")
+	drain := flag.Duration("drain", 32*time.Second, "on SIGTERM: refuse new requests with 503 and wait this long for transactions to end")
+	flag.Parse()
+
+	tbl, err := table(rs)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	lg := obs.Discard()
+	if *logLevel != "off" {
+		lvl := slog.LevelInfo
+		if *logLevel == "debug" {
+			lvl = slog.LevelDebug
+		}
+		lg = obs.NewLogger(os.Stderr, lvl)
+	}
+	adv := *advertise
+	if adv == "" {
+		adv = *listen
+	}
+	var servers []netip.AddrPort
+	for _, f := range strings.Split(*dns, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			if !strings.Contains(f, ":") {
+				f += ":53"
+			}
+			servers = append(servers, netip.MustParseAddrPort(f))
+		}
+	}
+	protos := []string{resolve.UDP}
+	ifaces := []proxy.Iface{{Proto: transport.ProtoUDP, SentBy: adv}}
+	mux := transport.NewMux()
+	udp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(*listen), Clock: clock.Real{}, Log: lg})
+	_ = mux.Add(udp, transport.ProtoUDP)
+	var tcp *transport.TCP
+	if *useTCP {
+		tcp = transport.NewTCP(transport.TCPConfig{Listen: netip.MustParseAddrPort(*listen)})
+		_ = mux.Add(tcp, transport.ProtoTCP)
+		protos = append(protos, resolve.TCP)
+		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTCP, SentBy: adv})
+	}
+	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos, Deterministic: *mode == "stateless"})
+	var doms []string
+	for _, d := range strings.Split(*domains, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			doms = append(doms, d)
+		}
+	}
+	route := func(req *syntax.Message) ([]proxy.Target, int) {
+		if ts := tbl[req.RequestURI.User]; len(ts) > 0 {
+			return ts, 0
+		}
+		if ts := tbl["*"]; len(ts) > 0 {
+			return ts, 0
+		}
+		return nil, 404
+	}
+	stats := &proxy.Stats{}
+	switch *mode {
+	case "stateful":
+	case "stateless":
+		runStateless(mux, udp, tcp, proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Locator: res, Log: lg, Stats: stats}, *adminAddr)
+		return
+	default:
+		fmt.Fprintln(os.Stderr, "-mode: stateful or stateless")
+		os.Exit(2)
+	}
+	var st *transaction.Stack
+	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
+	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
+		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
+			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel,
+				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx,
+				Locator: res, Post: post, Log: lg, Stats: stats}, sendTo{&st}, sched)}
+		}}, mux, clock.Real{}, nil)
+	if err := st.Start(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Fprintln(os.Stderr, "sipproxy listening on", udp.LocalAddr(), "tcp:", *useTCP, "routes:", len(tbl))
+	if *adminAddr != "" {
+		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect}
+		if tcp != nil {
+			cols = append(cols, tcp.Collect)
+		}
+		adm := obs.NewAdmin(cols...)
+		adm.Draining = st.Draining
+		adm.SetReady(true)
+		go func() {
+			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
+				fmt.Fprintln(os.Stderr, "admin:", err)
+			}
+		}()
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), *drain)
+		n, _ := st.Drain(ctx)
+		cancel()
+		fmt.Fprintln(os.Stderr, "drained, transactions left:", n)
+	}
+	_ = st.Stop(context.Background())
+}
+
+// runStateless serves the stateless proxy until SIGINT or SIGTERM: nothing
+// to drain, nothing kept.
+func runStateless(mux *transport.Mux, udp *transport.UDP, tcp *transport.TCP, cfg proxy.Config, adminAddr string) {
+	s := proxy.NewStateless(cfg, func(m *syntax.Message, dst transport.Addr) error { return mux.Send(context.Background(), dst, m) })
+	ctx, cancel := context.WithCancel(context.Background())
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() { <-sig; cancel() }()
+	if adminAddr != "" {
+		cols := []obs.Collector{udp.Collect, cfg.Stats.Collect}
+		if tcp != nil {
+			cols = append(cols, tcp.Collect)
+		}
+		adm := obs.NewAdmin(cols...)
+		adm.SetReady(true)
+		go func() { _ = adm.Server(adminAddr).ListenAndServe() }()
+	}
+	fmt.Fprintln(os.Stderr, "sipproxy (stateless) starting")
+	if err := proxy.RunStateless(ctx, mux, s); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// sendTo is the stack, which exists only after NewStack has made the TUs.
+type sendTo struct{ st **transaction.Stack }
+
+func (s sendTo) SendHop(in *syntax.Message, h transaction.Hop, t transaction.TU) (transaction.Ref, error) {
+	return (*s.st).SendHop(in, h, t)
+}
+func (s sendTo) Cancel(ref transaction.Ref, t transaction.TU, errFn func(error)) error {
+	return (*s.st).Cancel(ref, t, errFn)
+}
+func (s sendTo) SendStateless(m *syntax.Message, dst transport.Addr) error {
+	return (*s.st).SendStateless(m, dst)
+}

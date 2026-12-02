@@ -1,0 +1,496 @@
+// Command vbgw is the VBGW signalling process (D-24): SIP, SDP negotiation,
+// call policy and the B2BUA, with media in a separate process (cmd/vbgw-media)
+// reached over mctl. M4 S3: incoming calls are bridged to -agent (B2BUA), or,
+// without -agent, answered by the media process in echo mode (a stand-in
+// for the bot engine, which arrives in S4).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"sipstack/b2b"
+	"sipstack/internal/clock"
+	"sipstack/internal/shard"
+	"sipstack/mctl"
+	"sipstack/obs"
+	"sipstack/resolve"
+	"sipstack/syntax"
+	"sipstack/transaction"
+	"sipstack/transport"
+	"sipstack/ua"
+)
+
+type tu struct {
+	*ua.Server
+	b *b2b.B2B
+}
+
+// lateStack lets the UAS use the stack before it exists.
+type lateStack struct{ st **transaction.Stack }
+
+func (l lateStack) Send(r *syntax.Message, d netip.AddrPort, t transaction.TU) error {
+	return (*l.st).Send(r, d, t)
+}
+func (l lateStack) SendACK(r *syntax.Message, d netip.AddrPort) error { return (*l.st).SendACK(r, d) }
+
+func prefixes(s string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			p, err := netip.ParsePrefix(f)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "bad prefix:", f)
+				os.Exit(2)
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// userSafe keeps the caller number to characters allowed unescaped in a
+// SIP user part, so it can be pasted into a URI.
+func userSafe(n string) bool {
+	for _, r := range n {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || strings.ContainsRune("+-_.*#", r)) {
+			return false
+		}
+	}
+	return len(n) <= 32
+}
+
+func main() {
+	listen := flag.String("listen", "127.0.0.1:5060", "SIP UDP address")
+	advertise := flag.String("advertise", "", "host:port for Via and Contact (default -listen)")
+	mediaAddr := flag.String("media", "127.0.0.1:7070", "media process mctl addresses, comma separated (host:port or unix:/path); calls go to the least loaded one (MCT-011)")
+	mediaToken := flag.String("media-token", "", "token for the media process")
+	agent := flag.String("agent", "", "B2BUA target URI for every incoming call; {user} is replaced by the called user (empty: echo mode)")
+	dns := flag.String("dns", "", "DNS servers for -agent names, comma-separated ip[:port]")
+	trusted := flag.String("trusted-peers", "", "comma-separated CIDRs: who may send INVITEs, and the PAI trust domain")
+	shards := flag.Int("shards", 2, "shards")
+	logLevel := flag.String("log", "info", "off, info, debug")
+	bot := flag.Bool("bot", false, "answer calls without -agent with the media process's bot engine (VBG); otherwise echo")
+	botPrefix := flag.String("bot-prefix", "", "with -agent: called users starting with this go to the bot (or echo), not to an agent (lab)")
+	fromCaller := flag.Bool("from-caller", true, "B leg From user is the caller's number (vbgw when unknown, anonymous when withheld)")
+	stats := flag.Duration("stats", 0, "print counters as a JSON line on stdout this often (0: off)")
+	record := flag.Bool("record", false, "record every agent bridge: the media process writes a two-channel WAV (vbgw-media -record-dir, ANC-013)")
+	adminAddr := flag.String("admin", "", "address of the /healthz /readyz /metrics server, empty = off (HAA-001; bind to loopback or the LB network)")
+	maxCalls := flag.Int("max-calls", 2000, "calls at most; over it new INVITEs get 503, /readyz says overloaded from 90 % (HAA-002)")
+	drain := flag.Duration("drain", 120*time.Second, "on SIGTERM (hard time): calls still up then, except those bridged to an agent, hear the farewell and get BYE (HAA-004; 0: stop at once)")
+	drainSoft := flag.Duration("drain-soft", 60*time.Second, "on SIGTERM: the bot is told to finish within this; bot calls still up then hear the farewell and get BYE")
+	drainAgent := flag.Duration("drain-agent", 5*time.Minute, "on SIGTERM: agent calls that could not be handed to the caller's side get the farewell and BYE after this")
+	flag.Parse()
+
+	if *agent != "" { // a bad target would turn every call into 503 (lab 20261202-100943)
+		if _, err := syntax.ParseURI(strings.ReplaceAll(*agent, "{user}", "x")); err != nil {
+			fmt.Fprintln(os.Stderr, "bad -agent URI:", *agent, err)
+			os.Exit(2)
+		}
+	}
+	lg := obs.Discard()
+	if *logLevel != "off" {
+		lvl := slog.LevelInfo
+		if *logLevel == "debug" {
+			lvl = slog.LevelDebug
+		}
+		lg = obs.NewLogger(os.Stderr, lvl)
+	}
+	adv := *advertise
+	if adv == "" {
+		adv = *listen
+	}
+	host, _, _ := strings.Cut(adv, ":")
+	epoch := uint64(time.Now().UnixNano())
+	mids := &b2b.MidSource{Epoch: epoch}
+
+	// the media processes first: without one no call can be answered (HAA-002).
+	// Each keeps its own connection, which comes back after a loss; the calls of
+	// a process that stays away end (MCT-009, MCT-015).
+	mm := &b2b.MediaPool{Poll: 2 * time.Second}
+	for _, a := range strings.Split(*mediaAddr, ",") {
+		if a = strings.TrimSpace(a); a == "" {
+			continue
+		}
+		network, addr := "tcp", a
+		if strings.HasPrefix(addr, "unix:") {
+			network, addr = "unix", strings.TrimPrefix(addr, "unix:")
+		}
+		mm.Nodes = append(mm.Nodes, &b2b.MediaNode{Name: a, Dial: func(ctx context.Context, onEvt func(*mctl.Conn, *mctl.Msg)) (*mctl.Conn, error) {
+			dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			c, err := mctl.Dial(dctx, network, addr, mctl.Config{Role: mctl.RoleSignal, Node: host, Epoch: epoch, Token: *mediaToken, OnEvt: onEvt})
+			if err == nil {
+				fmt.Fprintln(os.Stderr, "media process", c.Peer.Node, "at", c.Peer.Addr, "connected")
+			}
+			return c, err
+		}})
+	}
+	ctx, stopMedia := context.WithCancel(context.Background())
+	defer stopMedia()
+
+	var servers []netip.AddrPort
+	for _, f := range strings.Split(*dns, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			if !strings.Contains(f, ":") {
+				f += ":53"
+			}
+			servers = append(servers, netip.MustParseAddrPort(f))
+		}
+	}
+	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: []string{resolve.UDP}})
+
+	tp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(*listen), Clock: clock.Real{}, Log: lg})
+	tus := make([]*tu, *shards)
+	var uacs []*ua.UAC
+	var st *transaction.Stack
+	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
+	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
+		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
+			t := &tu{}
+			cfg := b2b.Config{Media: mm, Mids: mids, Post: post, Shard: i, Shards: *shards, Host: host, Log: lg,
+				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record}
+			from := "sip:vbgw@" + adv
+			// the agent sees the customer's number (the B leg's PAI carries it too, B2B-004)
+			fromFor := func(c *ua.Call) string {
+				if !*fromCaller {
+					return from
+				}
+				id := c.CallerID()
+				switch {
+				case id.Restricted:
+					return ua.AnonymousFrom
+				case id.Number != "" && userSafe(id.Number):
+					return "sip:" + id.Number + "@" + host
+				}
+				return from
+			}
+			cfg.From, cfg.Bot = fromFor, *bot
+			if *agent != "" {
+				target := *agent
+				cfg.Target = func(c *ua.Call) (string, string, bool) {
+					if *botPrefix != "" && strings.HasPrefix(c.Req.RequestURI.User, *botPrefix) {
+						return "", "", false
+					}
+					target := target
+					if u := c.Req.RequestURI.User; strings.Contains(target, "{user}") && userSafe(u) && u != "" {
+						target = strings.ReplaceAll(target, "{user}", u) // the dialled number picks the agent (lab)
+					}
+					return target, fromFor(c), true
+				}
+			}
+			t.b = b2b.New(cfg)
+			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.b.OnACK}, tp, lateStack{&st}, sched)
+			t.Server = ua.NewServer(ua.ServerConfig{Contact: "sip:vbgw@" + adv, TrustedPeers: prefixes(*trusted)}, uas, t.b)
+			u := ua.NewUAC(ua.UACConfig{Contact: "sip:vbgw@" + adv, Shard: i, Locator: res, TrustedPeers: prefixes(*trusted), Log: lg}, sched)
+			t.SetUAC(u)
+			uacs = append(uacs, u)
+			tus[i] = t
+			return t
+		}}, tp, clock.Real{}, nil)
+	dialer := ua.NewDialer(st, uacs)
+	xs := ua.NewShards(*shards, post) // dialogs of other shards: Replaces (XSH)
+	peers := make([]*b2b.B2B, len(tus))
+	for i, t := range tus {
+		xs.Set(i, t.Server)
+		peers[i] = t.b
+	}
+	for _, t := range tus {
+		t.b.SetPeers(peers)
+	}
+	for i, t := range tus {
+		cfg := t.b // the B2BUA of shard i gets the dialer and the server
+		_ = i
+		cfg.SetDialer(dialer)
+		cfg.SetServer(t.Server)
+	}
+	mm.OnEvent = func(callID, mid, op string, a json.RawMessage) {
+		t := tus[shard.Index(callID, len(tus))]
+		_ = st.Post(callID, func() { t.b.OnMediaEvent(callID, mid, op, a) })
+	}
+	mm.Run(ctx)
+	for _, t := range tus {
+		t.b.StartSweeper(ctx) // one-legged pairs (B2B-018)
+	}
+	for i := 0; i < 50 && mm.Up() == 0; i++ {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if mm.Up() == 0 {
+		fmt.Fprintln(os.Stderr, "media process: none reachable at", *mediaAddr)
+		os.Exit(1)
+	}
+	if err := st.Start(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Fprintln(os.Stderr, "vbgw listening on", tp.LocalAddr())
+	callsNow := func() int {
+		n := 0
+		for _, t := range tus {
+			n += t.b.Table.Calls()
+		}
+		return n
+	}
+	if *adminAddr != "" {
+		adm := obs.NewAdmin(st.Collect, tp.Collect, gwCollector(tus, mm))
+		adm.Draining = st.Draining
+		botOnly := *bot && *agent == "" // every call goes to the bot engine
+		adm.NotReady = func() string {
+			botUp := -1 // not asked
+			if botOnly {
+				botUp = mm.BotUp()
+			}
+			return notReady(mm.Up(), botUp, callsNow(), *maxCalls)
+		}
+		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
+		go func() {
+			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
+				fmt.Fprintln(os.Stderr, "admin:", err)
+			}
+		}()
+	}
+	if *stats > 0 {
+		go func() {
+			for range time.Tick(*stats) {
+				var legs int
+				var pairs, bLegs, removed, refused uint64
+				for _, t := range tus {
+					legs += t.b.Table.Len()
+					s := &t.b.Table.Stats
+					pairs, bLegs, removed, refused = pairs+s.Pairs.Load(), bLegs+s.BLegs.Load(), removed+s.Removed.Load(), refused+s.Refused.Load()
+				}
+				busy, _ := json.Marshal(mm.Busy())
+				var ls [10]uint64 // B2B-019
+				for _, t := range tus {
+					x := &t.b.Stats
+					for i, v := range []uint64{x.BAttempts.Load(), x.BAnswered.Load(), x.BFailed4xx.Load(), x.BFailed5xx.Load(), x.BFailed6xx.Load(),
+						x.BNoAnswer.Load(), x.RingTimeouts.Load(), x.Orphans.Load(), x.Replaced.Load(), x.MediaLost.Load()} {
+						ls[i] += v
+					}
+				}
+				var rtt [6]uint64 // MCT-014
+				for i := range rtt {
+					rtt[i] = mctl.Totals.RTT[i].Load()
+				}
+				rttJSON, _ := json.Marshal(rtt)
+				fmt.Printf("{\"t\":%q,\"b_attempts\":%d,\"b_answered\":%d,\"b_4xx\":%d,\"b_5xx\":%d,\"b_6xx\":%d,\"b_noanswer\":%d,\"ring_timeouts\":%d,\"orphans\":%d,\"replaced\":%d,\"media_lost_calls\":%d,\"mctl_rtt_1_5_20_100_500ms\":%s,\"mctl_timeouts\":%d}\n",
+					time.Now().Format(time.RFC3339), ls[0], ls[1], ls[2], ls[3], ls[4], ls[5], ls[6], ls[7], ls[8], ls[9], rttJSON, mctl.Totals.Timeouts.Load())
+				fmt.Printf("{\"t\":%q,\"legs\":%d,\"pairs\":%d,\"b_legs\":%d,\"removed\":%d,\"refused\":%d,\"media_up\":%d,\"media_busy\":%s,\"media_lost\":%d,\"media_reconnects\":%d,\"media_synced\":%d,\"media_ended\":%d,\"media_failovers\":%d,\"no_media\":%d}\n",
+					time.Now().Format(time.RFC3339), legs, pairs, bLegs, removed, refused, mm.Up(), busy, mm.Stats.Lost.Load(), mm.Stats.Reconnects.Load(),
+					mm.Stats.Synced.Load(), mm.Stats.Ended.Load(), mm.Stats.Failovers.Load(), mm.Stats.NoMedia.Load())
+			}
+		}()
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
+		gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent))
+	}
+	_ = st.Stop(context.Background())
+}
+
+// drainStages are the times after SIGTERM (operations-vbgw.md 2장).
+type drainStages struct{ soft, hard, agent time.Duration }
+
+// stages orders the times: soft <= hard <= agent.
+func stages(soft, hard, agent time.Duration) drainStages {
+	if soft > hard {
+		soft = hard
+	}
+	if agent < hard {
+		agent = hard
+	}
+	return drainStages{soft, hard, agent}
+}
+
+// gracefulStop is the drain (HAA-003, HAA-004): /readyz, OPTIONS and new
+// INVITEs answer 503 so the front end sends elsewhere; calls not answered
+// yet get 503 + Retry-After (tried on another node); bots hear shutdown;
+// agent calls are handed to the caller's side (REFER with Replaces). Calls
+// still up at soft (bot), hard (all but agent calls) and agent (all) hear
+// the farewell and get BYE with Reason. It returns as soon as no call is
+// left. A second signal goes to the last stage at once.
+func gracefulStop(st *transaction.Stack, tus []*tu, calls func() int, sig chan os.Signal, d drainStages) {
+	t0 := time.Now()
+	sctx, scancel := context.WithTimeout(context.Background(), d.agent+30*time.Second)
+	defer scancel()
+	go func() { _, _ = st.Drain(sctx) }()
+	fmt.Fprintln(os.Stderr, "draining: calls", calls(), "wait up to", d.agent)
+	var n b2b.DrainCount
+	ch := make(chan b2b.DrainCount, len(tus))
+	for _, t := range tus {
+		t.b.Drain(d.soft, func(c b2b.DrainCount) { ch <- c })
+	}
+	for range tus {
+		select {
+		case c := <-ch:
+			n.Rejected, n.Notified, n.HandingOff, n.Waiting = n.Rejected+c.Rejected, n.Notified+c.Notified, n.HandingOff+c.HandingOff, n.Waiting+c.Waiting
+		case <-time.After(2 * time.Second):
+		}
+	}
+	fmt.Fprintf(os.Stderr, "drain: rejected (not answered) %d, bot told %d, agent calls handing off %d, others %d\n", n.Rejected, n.Notified, n.HandingOff, n.Waiting)
+	hurry := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			close(hurry)
+		case <-sctx.Done():
+		}
+	}()
+	wind := func(stage int) int {
+		k := 0
+		ch := make(chan int, len(tus))
+		for _, t := range tus {
+			t.b.Wind(stage, func(c int) { ch <- c })
+		}
+		for range tus {
+			select {
+			case c := <-ch:
+				k += c
+			case <-time.After(2 * time.Second):
+			}
+		}
+		return k
+	}
+	names := []string{"soft", "hard", "agent"}
+	for i, at := range []time.Duration{d.soft, d.hard, d.agent} {
+		ctx, cancel := context.WithDeadline(context.Background(), t0.Add(at))
+		go func() {
+			select {
+			case <-hurry:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		waitCalls(ctx, calls)
+		cancel()
+		if calls() == 0 {
+			break
+		}
+		stage := []int{b2b.WindBot, b2b.WindHard, b2b.WindAgent}[i]
+		select {
+		case <-hurry:
+			stage = b2b.WindAgent
+		default:
+		}
+		fmt.Fprintf(os.Stderr, "drain %s time: farewell to %d calls\n", names[i], wind(stage))
+		if stage == b2b.WindAgent {
+			break
+		}
+	}
+	// the farewells play (at most 15 s), then the BYEs; whatever is left is cut
+	ctx, cancel := context.WithTimeout(context.Background(), 17*time.Second)
+	waitCalls(ctx, calls)
+	cancel()
+	fmt.Fprintln(os.Stderr, "drain over: calls ended with BYE:", shutdownAll(tus, 2*time.Second), "after", time.Since(t0).Round(time.Second))
+}
+
+// perShardLegs is the leg limit of one shard for max calls in all (two legs
+// a call; Call-IDs spread unevenly over the shards, so some room each).
+func perShardLegs(maxCalls, shards int) int {
+	if maxCalls <= 0 {
+		return 0
+	}
+	n := (2*maxCalls + shards - 1) / shards
+	return n + n/10 + 2
+}
+
+// notReady is the /readyz reason after draining (HAA-002): no media process,
+// no media process that reaches its bot engine (botUp 0; -1 when calls do not
+// need one), or 90 % of max calls in use.
+func notReady(mediaUp, botUp, calls, maxCalls int) string {
+	switch {
+	case mediaUp == 0:
+		return "no media process"
+	case botUp == 0:
+		return "no bot engine"
+	case maxCalls > 0 && calls*10 >= maxCalls*9:
+		return "overloaded"
+	}
+	return ""
+}
+
+// waitCalls returns when no call is left or ctx ends.
+func waitCalls(ctx context.Context, calls func() int) {
+	t := time.NewTicker(200 * time.Millisecond)
+	defer t.Stop()
+	for calls() > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// shutdownAll ends the calls of every shard with BYE and waits up to wait
+// for the shards to answer (HAA-004).
+func shutdownAll(tus []*tu, wait time.Duration) int {
+	ch := make(chan int, len(tus))
+	for _, t := range tus {
+		t.b.Shutdown(func(n int) { ch <- n })
+	}
+	n := 0
+	deadline := time.After(wait)
+	for range tus {
+		select {
+		case k := <-ch:
+			n += k
+		case <-deadline:
+			return n
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // the BYEs leave before Stop
+	return n
+}
+
+// gwCollector reports the B2BUA, media pool and mctl counters for /metrics.
+func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
+	return func(emit func(name, kind, help string, value float64, labels ...string)) {
+		var legs, calls int
+		var pairs, refused uint64
+		var ls [9]uint64
+		for _, t := range tus {
+			legs += t.b.Table.Len()
+			calls += t.b.Table.Calls()
+			pairs += t.b.Table.Stats.Pairs.Load()
+			refused += t.b.Table.Stats.Refused.Load()
+			x := &t.b.Stats
+			for i, v := range []uint64{x.BAttempts.Load(), x.BAnswered.Load(), x.BFailed4xx.Load(), x.BFailed5xx.Load(), x.BFailed6xx.Load(),
+				x.BNoAnswer.Load(), x.RingTimeouts.Load(), x.Orphans.Load(), x.MediaLost.Load()} {
+				ls[i] += v
+			}
+		}
+		emit("vbgw_calls", "gauge", "calls in progress", float64(calls))
+		emit("vbgw_legs", "gauge", "B2BUA legs in progress", float64(legs))
+		emit("vbgw_calls_total", "counter", "incoming calls accepted by the B2BUA", float64(pairs))
+		emit("vbgw_calls_refused_total", "counter", "legs refused for the call limit", float64(refused))
+		emit("vbgw_b_attempts_total", "counter", "B legs placed", float64(ls[0]))
+		emit("vbgw_b_answered_total", "counter", "B legs answered", float64(ls[1]))
+		for i, c := range []string{"4xx", "5xx", "6xx"} {
+			emit("vbgw_b_failed_total", "counter", "B legs failed by class", float64(ls[2+i]), "class", c)
+		}
+		emit("vbgw_b_noanswer_total", "counter", "B legs without a final response", float64(ls[5]))
+		emit("vbgw_ring_timeouts_total", "counter", "B legs cancelled after the ring limit", float64(ls[6]))
+		emit("vbgw_orphans_total", "counter", "one-legged pairs ended by the sweeper", float64(ls[7]))
+		emit("vbgw_media_lost_calls_total", "counter", "calls ended because their media process was lost", float64(ls[8]))
+		emit("vbgw_media_up", "gauge", "connected media processes", float64(mm.Up()))
+		for i, b := range mm.Busy() {
+			emit("vbgw_media_busy", "gauge", "legs per media process", float64(b), "node", mm.Nodes[i].Name)
+		}
+		emit("vbgw_media_failovers_total", "counter", "allocations moved to another media process", float64(mm.Stats.Failovers.Load()))
+		emit("vbgw_mctl_timeouts_total", "counter", "mctl commands without a reply", float64(mctl.Totals.Timeouts.Load()))
+		for i, le := range []string{"0.001", "0.005", "0.02", "0.1", "0.5", "+Inf"} {
+			emit("vbgw_mctl_rtt", "counter", "mctl replies by round trip bucket (not cumulative)", float64(mctl.Totals.RTT[i].Load()), "le", le)
+		}
+	}
+}

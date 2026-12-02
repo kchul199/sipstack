@@ -1,0 +1,482 @@
+package proxy
+
+import (
+	"strconv"
+
+	"sipstack/internal/shard"
+	"sipstack/resolve"
+	"sipstack/syntax"
+	"sipstack/transaction"
+	"sipstack/transport"
+)
+
+// rctx is a response context (§16.7): one request and its branches.
+type rctx struct {
+	p       *Proxy
+	stx     transaction.ServerTx
+	req     *syntax.Message // after §16.4
+	callID  string
+	tag     string // loop hash for our branches
+	breadth int
+	invite  bool
+
+	groups [][]Target
+	next   int
+	brs    []*branch
+	finals []*final // non-2xx final responses, in arrival order
+	serial shard.Timer
+
+	got2xx, got6xx, cancelled, answered, stxDone bool
+}
+
+// final is a candidate final response; made is one we made up for a branch
+// (timeout 408, transport error 503) that the peer did not send.
+type final struct {
+	resp *syntax.Message
+	made bool
+}
+
+type branch struct {
+	c         *rctx
+	target    syntax.URI
+	ref       transaction.Ref
+	sent      bool // the client transaction exists (or is posted)
+	live      bool // not terminated yet
+	prov      bool // a 1xx other than 100 came
+	done      bool // final response (or made-up one) taken
+	cancelled bool
+	timerC    shard.Timer
+	breadth   int
+}
+
+// nextGroup starts the next serial group, or answers when there is none.
+func (c *rctx) nextGroup() {
+	if c.next >= len(c.groups) || c.got6xx || c.cancelled || c.got2xx {
+		c.answer()
+		return
+	}
+	g := c.groups[c.next]
+	c.next++
+	if room := c.p.cfg.MaxBranches - len(c.brs); len(g) > room { // FRK-011
+		g = g[:max(room, 0)]
+	}
+	if len(g) > c.breadth { // PRX-015: each parallel branch needs at least 1
+		g = g[:c.breadth]
+	}
+	if len(g) == 0 {
+		c.answer()
+		return
+	}
+	share, extra := c.breadth/len(g), c.breadth%len(g)
+	if d := c.p.cfg.SerialTimeout; d > 0 && c.next < len(c.groups) { // FRK-002
+		group := len(c.brs)
+		c.serial = c.p.sched.AfterFunc(d, func() {
+			c.serial = nil
+			for _, b := range c.brs[group:] {
+				c.p.cancelBranch(b)
+			}
+		})
+	}
+	for i, t := range g {
+		b := &branch{c: c, target: t.URI, breadth: share}
+		if i < extra {
+			b.breadth++
+		}
+		c.brs = append(c.brs, b)
+		c.p.cfg.Stats.Branches.Add(1)
+		c.p.start(b)
+	}
+}
+
+// start builds the branch's request (§16.6), resolves its next hop and sends.
+func (p *Proxy) start(b *branch) {
+	c := b.c
+	req := c.req.Clone()
+	req.RequestURI = b.target // PRX-005
+	if mf, err := req.MaxForwards(); err == nil {
+		req.Headers.Set("Max-Forwards", strconv.Itoa(mf-1))
+	} else {
+		req.Headers.Set("Max-Forwards", "70")
+	}
+	req.Headers.Set("Max-Breadth", strconv.Itoa(b.breadth))
+	hop := nextHop(req) // PRX-006
+	if p.cfg.Locator == nil {
+		p.branchFailed(b, 503)
+		return
+	}
+	p.cfg.Locator.Lookup(hop, func(ts []resolve.Target, err error) {
+		if perr := p.cfg.Post(c.callID, func() { p.located(b, req, ts) }); perr != nil {
+			p.cfg.Log.Warn("proxy: locator answer lost (shard queue full)")
+		}
+	})
+}
+
+func (p *Proxy) located(b *branch, req *syntax.Message, ts []resolve.Target) {
+	c := b.c
+	if b.done {
+		return
+	}
+	if b.cancelled { // cancelled while resolving
+		p.branchFinal(b, &final{resp: p.local(c.stx.Request(), 487), made: true})
+		return
+	}
+	var dst transport.Addr
+	ok := false
+	for _, t := range ts {
+		if proto, yes := p.supports(t.Transport); yes {
+			dst, ok = transport.Addr{Proto: proto, Remote: t.Addr}, true
+			break
+		}
+	}
+	if !ok {
+		p.branchFailed(b, 503) // PRX-011: no way there counts as 503
+		return
+	}
+	out := p.iface(dst.Proto)
+	if p.cfg.RecordRoute && recordRoutes(req) {
+		in := p.iface(c.inProto())
+		if in != out { // PRX-016: one for each side, the outbound one on top
+			req.Headers.Prepend("Record-Route", rrValue(in))
+		}
+		req.Headers.Prepend("Record-Route", rrValue(out))
+	}
+	ref, err := p.snd.SendHop(req, transaction.Hop{Dst: dst, SentBy: out.SentBy, Tag: c.tag}, p) // PRX-007
+	if err != nil {
+		p.branchFailed(b, 503)
+		return
+	}
+	b.ref, b.sent, b.live = ref, true, true
+	p.brs[ref.Branch] = b
+	p.cfg.Stats.Forwarded.Add(1)
+	if c.invite {
+		b.timerC = p.sched.AfterFunc(p.cfg.TimerC, func() { p.timerC(b) })
+	}
+}
+
+// recordRoutes: initial requests that can make a dialog (or carry one).
+func recordRoutes(req *syntax.Message) bool {
+	if req.Method == "REGISTER" || req.Method == "CANCEL" {
+		return false
+	}
+	to, _ := req.To()
+	return to.Tag() == ""
+}
+
+func rrValue(f Iface) string {
+	u := "<sip:" + f.SentBy + ";lr"
+	if f.Proto != transport.ProtoUDP {
+		u += ";transport=" + lower(f.Proto.String())
+	}
+	return u + ">"
+}
+
+func lower(s string) string {
+	b := []byte(s)
+	for i, x := range b {
+		if x >= 'A' && x <= 'Z' {
+			b[i] = x + 32
+		}
+	}
+	return string(b)
+}
+
+func (c *rctx) inProto() transport.Proto {
+	if vias, err := c.stx.Request().Via(); err == nil && len(vias) > 0 {
+		return protoOf(vias[0].Transport)
+	}
+	return transport.ProtoUDP
+}
+
+// timerC is §16.8 (FRK-007): a branch that rang too long is cancelled; one
+// that never answered counts as 408.
+func (p *Proxy) timerC(b *branch) {
+	b.timerC = nil
+	if b.done {
+		return
+	}
+	if b.prov {
+		p.cancelBranch(b)
+		return
+	}
+	p.branchFinal(b, &final{resp: p.local(b.c.stx.Request(), 408), made: true})
+}
+
+// OnResponse handles a branch's response (§16.7).
+func (p *Proxy) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
+	b := p.brs[tx.Key().Branch]
+	if b == nil || tx.Key().Method == "CANCEL" {
+		return // the response to our CANCEL
+	}
+	c := b.c
+	if _, ok := resp.Headers.RemoveFirst("Via"); !ok || resp.Headers.Count("Via") == 0 { // PRX-008
+		p.cfg.Stats.StrayDropped.Add(1)
+		return
+	}
+	code := resp.StatusCode
+	switch {
+	case code == 100: // PRX-009
+		p.cfg.Stats.Absorbed100.Add(1)
+	case code < 200:
+		b.prov = true
+		if b.timerC != nil { // FRK-007: every 1xx but 100 restarts Timer C
+			b.timerC.Stop()
+			b.timerC = p.sched.AfterFunc(p.cfg.TimerC, func() { p.timerC(b) })
+		}
+		if !c.answered {
+			p.up(c, resp)
+		}
+	case code < 300: // PRX-009, FRK-003: every 2xx goes up, retransmissions too (PRX-013)
+		if !b.done {
+			b.done = true
+			stop(&b.timerC)
+		}
+		first := !c.got2xx
+		c.got2xx, c.answered = true, true
+		p.up(c, resp)
+		if first {
+			for _, o := range c.brs {
+				if o != b {
+					p.cancelBranch(o)
+				}
+			}
+			stop(&c.serial)
+		}
+	default:
+		if b.done {
+			return
+		}
+		if code >= 300 && code < 400 && p.cfg.Recurse3xx && p.recurse(c, resp) {
+			b.done = true
+			stop(&b.timerC)
+			c.check()
+			return
+		}
+		p.branchFinal(b, &final{resp: resp})
+	}
+}
+
+// recurse adds the Contacts of a 3xx as a new serial group (FRK-006).
+func (p *Proxy) recurse(c *rctx, resp *syntax.Message) bool {
+	cs, err := resp.Contact()
+	if err != nil || len(cs) == 0 {
+		return false
+	}
+	var ts []Target
+	for _, ct := range cs {
+		if ct.Star || ct.URI.IsZero() {
+			continue
+		}
+		q, _ := ct.Q()
+		ts = append(ts, Target{URI: ct.URI, Q: q})
+	}
+	if len(ts) == 0 {
+		return false
+	}
+	c.groups = append(c.groups, p.group(ts)...)
+	return true
+}
+
+// up sends a response through the server transaction; a 2xx after the
+// transaction has ended goes on statelessly by its Via (PRX-013).
+func (p *Proxy) up(c *rctx, resp *syntax.Message) {
+	if err := c.stx.Respond(resp); err != nil {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			p.sendUp(resp)
+		}
+		return
+	}
+	p.cfg.Stats.Responses.Add(1)
+}
+
+// branchFailed: a branch that could not go (no target, transport error).
+func (p *Proxy) branchFailed(b *branch, code int) {
+	p.branchFinal(b, &final{resp: p.local(b.c.stx.Request(), code), made: true})
+}
+
+// branchFinal records a non-2xx final response of a branch.
+func (p *Proxy) branchFinal(b *branch, f *final) {
+	if b.done {
+		return
+	}
+	b.done = true
+	stop(&b.timerC)
+	c := b.c
+	c.finals = append(c.finals, f)
+	if f.resp.StatusCode >= 600 && !f.made { // FRK-004
+		c.got6xx = true
+		for _, o := range c.brs {
+			p.cancelBranch(o)
+		}
+	}
+	c.check()
+}
+
+// check moves on when every branch of the context has its final response.
+func (c *rctx) check() {
+	if c.answered {
+		c.p.gc(c)
+		return
+	}
+	for _, b := range c.brs {
+		if !b.done {
+			return
+		}
+	}
+	stop(&c.serial)
+	c.nextGroup()
+}
+
+// answer sends the best final response (§16.7 6, FRK-005).
+func (c *rctx) answer() {
+	if c.answered {
+		c.p.gc(c)
+		return
+	}
+	c.answered = true
+	best := c.best()
+	switch {
+	case best == nil, best.made && best.resp.StatusCode == 408 && !c.invite:
+		// PRX-012: no 408 of ours to a non-INVITE (the client has given up)
+	default:
+		r := best.resp
+		if r.StatusCode == 503 { // PRX-010
+			r = c.p.local(c.stx.Request(), 500)
+		}
+		if r.StatusCode == 401 || r.StatusCode == 407 {
+			c.mergeAuth(r)
+		}
+		c.p.up(c, r)
+	}
+	c.p.gc(c)
+}
+
+func (c *rctx) best() *final {
+	if c.cancelled && c.invite { // the caller cancelled: it waits for 487
+		for _, f := range c.finals {
+			if f.resp.StatusCode == 487 {
+				return f
+			}
+		}
+		return &final{resp: c.p.local(c.stx.Request(), 487), made: true}
+	}
+	var best *final
+	for _, f := range c.finals {
+		cl := f.resp.StatusCode / 100
+		switch {
+		case cl == 6:
+			return f
+		case best == nil:
+			best = f
+		case cl < best.resp.StatusCode/100: // lowest class; first in the class, a real one before ours
+			best = f
+		case cl == best.resp.StatusCode/100 && best.made && !f.made:
+			best = f
+		}
+	}
+	return best
+}
+
+// mergeAuth puts every challenge of every 401 and 407 into r (§16.7 7).
+func (c *rctx) mergeAuth(r *syntax.Message) {
+	for _, f := range c.finals {
+		if f.resp == r || (f.resp.StatusCode != 401 && f.resp.StatusCode != 407) {
+			continue
+		}
+		for _, h := range []string{"WWW-Authenticate", "Proxy-Authenticate"} {
+			for _, v := range f.resp.Headers.Lines(h) {
+				r.Headers.Add(h, v)
+			}
+		}
+	}
+}
+
+// cancelAll is a CANCEL from upstream: no new branches, cancel the running ones.
+func (p *Proxy) cancelAll(c *rctx) {
+	c.cancelled = true
+	stop(&c.serial)
+	for _, b := range c.brs {
+		p.cancelBranch(b)
+	}
+	c.check()
+}
+
+// cancelBranch sends CANCEL on a pending INVITE branch (§16.10, FRK-003).
+func (p *Proxy) cancelBranch(b *branch) {
+	if b.done || b.cancelled {
+		return
+	}
+	b.cancelled = true
+	if !b.c.invite || !b.sent {
+		return // resolving: located sees it; a non-INVITE finishes by itself
+	}
+	p.cfg.Stats.Cancels.Add(1)
+	_ = p.snd.Cancel(b.ref, p, func(error) {}) // too late or gone: its final response decides
+}
+
+// OnTimeout: Timer B or F of a branch, or no answer to our CANCEL (FRK-008).
+func (p *Proxy) OnTimeout(tx transaction.Tx) {
+	b := p.brs[tx.Key().Branch]
+	if b == nil || tx.Key().Method == "CANCEL" {
+		return
+	}
+	p.branchFinal(b, &final{resp: p.local(b.c.stx.Request(), 408), made: true})
+}
+
+// OnTransportError counts as 503 for that branch (PRX-011).
+func (p *Proxy) OnTransportError(tx transaction.Tx, err error) {
+	b := p.brs[tx.Key().Branch]
+	if b == nil || tx.Key().Method == "CANCEL" {
+		return
+	}
+	p.branchFailed(b, 503)
+}
+
+// OnTerminated forgets ended transactions; a context goes when its server
+// transaction and all its branches have ended.
+func (p *Proxy) OnTerminated(tx transaction.Tx) {
+	k := tx.Key()
+	if b := p.brs[k.Branch]; b != nil && k.Method != "CANCEL" && k.Method == b.c.req.Method {
+		delete(p.brs, k.Branch)
+		b.live = false
+		if !b.done { // ended without a final (should not happen): count it as 408
+			p.branchFinal(b, &final{resp: p.local(b.c.stx.Request(), 408), made: true})
+		}
+		p.gc(b.c)
+		return
+	}
+	if c := p.ctxs[k]; c != nil {
+		c.stxDone = true
+		if !c.answered {
+			c.cancelled = true
+			for _, b := range c.brs {
+				p.cancelBranch(b)
+			}
+		}
+		p.gc(c)
+	}
+}
+
+func (p *Proxy) gc(c *rctx) {
+	if !c.answered && !c.stxDone {
+		return
+	}
+	for _, b := range c.brs {
+		if b.live {
+			return
+		}
+	}
+	if !c.stxDone && c.got2xx && c.invite {
+		return // the server transaction still passes 2xx retransmissions (Timer L)
+	}
+	if p.ctxs[c.stx.Key()] == c {
+		delete(p.ctxs, c.stx.Key())
+		p.cfg.Stats.Contexts.Add(-1)
+	}
+}
+
+func stop(t *shard.Timer) {
+	if *t != nil {
+		(*t).Stop()
+		*t = nil
+	}
+}

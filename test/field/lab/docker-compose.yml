@@ -1,0 +1,73 @@
+# 로컬 시험용 PBX(Asterisk) + echobot + 패킷 캡처. up.sh 로 실행한다 (환경 변수는 lab.env 에서 온다).
+#
+#   소프트폰(Mac) --UDP 5060--> [asterisk 172.29.77.10] --UDP 5090--> [echobot 172.29.77.20]
+#                                       ^ sniffer 가 asterisk 의 네트워크에서 echobot 구간을 캡처한다
+name: fieldlab
+
+networks:
+  lab:
+    ipam:
+      config:
+        - subnet: 172.29.77.0/24
+
+services:
+  asterisk:
+    image: andrius/asterisk:latest
+    container_name: fieldlab-asterisk
+    networks:
+      lab:
+        ipv4_address: 172.29.77.10
+    ports:
+      - "5060:5060/udp"
+      - "10000-10040:10000-10040/udp"
+    volumes:
+      - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./asterisk/logger.conf:/etc/asterisk/logger.conf:ro
+
+  echobot:
+    build:
+      context: ../../..
+      dockerfile: test/field/lab/Dockerfile
+    container_name: fieldlab-echobot
+    networks:
+      lab:
+        ipv4_address: 172.29.77.20
+    stop_grace_period: 15s
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -media-ip=${OUR_IP}
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -trusted-peers=${PBX_IP}/32
+      - -src-exempt=${PBX_IP}/32
+      - -session-expires=${SESSION_EXPIRES}
+      - -tone=${TONE_FRAMES}
+      - -jitter=${JITTER}
+      - -log=debug
+      - -stats=10s
+      - -shards=2
+      - -grace=5s
+      - -transfer=sip:1002@${PBX_IP}
+
+  sniffer:
+    # tcpdump 가 들어 있는 이미지를 그대로 받아 쓴다 (빌드 중 apk 로 설치하지 않는다: 사내 프록시의 인증서 때문에 실패했다)
+    image: nicolaka/netshoot:latest
+    container_name: fieldlab-sniffer
+    network_mode: "service:asterisk"
+    cap_add: [NET_ADMIN, NET_RAW]
+    depends_on: [asterisk, echobot]
+    volumes:
+      - "${EVIDENCE_DIR:?up.sh 로 실행한다}:/evidence"
+    command:
+      - tcpdump
+      - -i
+      - eth0
+      - -s
+      - "0"
+      - -n
+      - -U
+      - -w
+      - /evidence/capture.pcap
+      - "host ${OUR_IP} and (udp port ${SIP_PORT} or udp portrange ${RTP_MIN}-${RTP_MAX} or icmp)"

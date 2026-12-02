@@ -1,0 +1,3 @@
+# 사용하지 않는다. sniffer 는 docker-compose.yml 에서 nicolaka/netshoot 이미지를 그대로 쓴다.
+# (빌드 중 apk add 가 사내 프록시 인증서 때문에 실패해서 없앴다. 지워도 된다.)
+FROM scratch

@@ -1,0 +1,87 @@
+# LAB_VBGW=1 ./up.sh: echobot 자리에 VBGW 두 프로세스(D-24)를 올린다 (M4 S3).
+#
+#   1001 --> [asterisk .10] --7000--> [vbgw .20:5090 시그널링] --mctl(토큰)--> [vbgw-media .21 RTP 40000-40099]
+#                 ^                         | B2BUA: B 레그 INVITE sip:1002@.10
+#                 +-------------------------+
+#   RTP 는 asterisk <-> vbgw-media(.21) 로 흐르고, vbgw-media 가 A·B 레그를 브리지한다.
+#   LAB_VBGW_AGENT= (빈 값) 이면 B2BUA 없이 미디어 프로세스가 에코로 받는다.
+#   71XX 로 건 호는 봇이 받는다(M4 S4): vbgw-media -> [botengine .22, WS 8080 / gRPC 9090]
+services:
+  botengine:
+    build:
+      context: ../../..
+      dockerfile: test/field/lab/Dockerfile
+    container_name: fieldlab-botengine
+    networks:
+      lab:
+        ipv4_address: 172.29.77.22
+    entrypoint: ["/usr/local/bin/botengine"]
+    command:
+      - -ws=172.29.77.22:8080
+      - -grpc=172.29.77.22:9090
+      - -token=${BOT_TOKEN}
+      - -transfer=${BOT_TRANSFER}
+      - -mode=bridge
+      - -on-shutdown=${LAB_BOT_ON_SHUTDOWN:-hangup}
+
+  media:
+    build:
+      context: ../../..
+      dockerfile: test/field/lab/Dockerfile
+    container_name: fieldlab-media
+    depends_on: [botengine]
+    networks:
+      lab:
+        ipv4_address: 172.29.77.21
+    stop_grace_period: 5s
+    entrypoint: ["/usr/local/bin/vbgw-media"]
+    command:
+      - -listen=172.29.77.21:7070
+      - -media-ip=172.29.77.21
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -token=${MCTL_TOKEN}
+      - -node=media1
+      - -bot=${LAB_BOT_URL}
+      - -bot-token=${BOT_TOKEN}
+      - -tone=${TONE_FRAMES}
+      - -stats=2s
+      - -drain=2s
+      - -farewell=/assets/farewell-ko.wav
+      - -record-dir=/evidence/recordings
+    volumes:
+      - ./assets:/assets:ro
+      - "${EVIDENCE_DIR:?up.sh 로 실행한다}:/evidence"
+
+  echobot:
+    container_name: fieldlab-vbgw
+    depends_on: [media]
+    entrypoint: ["/usr/local/bin/vbgw"]
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -media=172.29.77.21:7070
+      - -media-token=${MCTL_TOKEN}
+      - -agent=${LAB_VBGW_AGENT}
+      - -bot
+      - -bot-prefix=71
+      - -record
+      - -trusted-peers=${PBX_IP}/32
+      - -shards=2
+      - -log=debug
+      - -stats=2s
+      - -drain=3s
+      - -admin=${OUR_IP}:9100
+
+  sniffer:
+    depends_on: [asterisk, echobot, media, botengine]
+    command:
+      - tcpdump
+      - -i
+      - eth0
+      - -s
+      - "0"
+      - -n
+      - -U
+      - -w
+      - /evidence/capture.pcap
+      - "(host ${OUR_IP} and udp port ${SIP_PORT}) or (host 172.29.77.21 and udp portrange ${RTP_MIN}-${RTP_MAX}) or icmp"

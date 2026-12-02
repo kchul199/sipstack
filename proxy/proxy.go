@@ -1,0 +1,282 @@
+// Package proxy is a stateful SIP proxy (RFC 3261 §16) with forking: one
+// Proxy per shard is the transaction user of transaction.Stack. A request
+// gets a response context (its server transaction and the branches, each a
+// client transaction); responses go back through the server transaction.
+// Requests are routed by Route and Request-URI; for our own domain a policy
+// hook gives the target set. ACKs for 2xx and stray responses go on without a
+// transaction (§16.11 rules).
+//
+// Everything of a context runs on the shard goroutine of its Call-ID: the
+// stack starts the branches' client transactions there (same Call-ID) and
+// routes their responses there (branch carries the shard).
+package proxy
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"sipstack/internal/shard"
+	"sipstack/obs"
+	"sipstack/resolve"
+	"sipstack/syntax"
+	"sipstack/transaction"
+	"sipstack/transport"
+)
+
+// Sender is the part of transaction.Stack a proxy uses.
+type Sender interface {
+	SendHop(in *syntax.Message, h transaction.Hop, tu transaction.TU) (transaction.Ref, error)
+	Cancel(ref transaction.Ref, tu transaction.TU, errFn func(error)) error
+	SendStateless(m *syntax.Message, dst transport.Addr) error
+}
+
+// Locator resolves a URI to transport targets (RFC 3263, package resolve).
+type Locator interface {
+	Lookup(u syntax.URI, done func([]resolve.Target, error))
+}
+
+// Target is one member of a target set (§16.5) with its q value (FRK-001).
+type Target struct {
+	URI syntax.URI
+	Q   float64 // 0..1; 0 counts as 1
+}
+
+// Iface is one of our listening addresses: its protocol and the host:port
+// that goes into our Via and Record-Route (PRX-007, PRX-016).
+type Iface struct {
+	Proto  transport.Proto
+	SentBy string
+}
+
+// Config of a proxy shard.
+type Config struct {
+	Ifaces      []Iface  // at least one; the first is the default way out
+	Domains     []string // hosts we are responsible for: requests for them go to Route (PRX-004)
+	RecordRoute bool     // stay on the path of dialogs (PRX-005, PRX-017)
+	// Route gives the target set for a request to one of our domains (location
+	// service, fixed table). No targets: code (0 means 480, PRX-004).
+	Route func(req *syntax.Message) (targets []Target, code int)
+	// Parallel sends to every target at once; otherwise targets go in q
+	// order, equal q in parallel (FRK-001).
+	Parallel      bool
+	Recurse3xx    bool          // add the Contacts of a 3xx to the target set (FRK-006)
+	TimerC        time.Duration // INVITE branch timer, more than 3 min (default 185 s, FRK-007)
+	SerialTimeout time.Duration // how long one serial group may take (0: Timer C only, FRK-002)
+	MaxBreadth    int           // when the request has none (default 60, PRX-015)
+	MaxBranches   int           // branches of one request at most (default 10, FRK-011)
+	MaxContexts   int           // response contexts per shard (default 5000, PRX-018)
+	Locator       Locator
+	// Post runs fn on the shard of callID (the locator answers on its own
+	// goroutine). Nil runs fn at once (tests).
+	Post  func(callID string, fn func()) error
+	Log   *slog.Logger
+	Stats *Stats // shared by the shards; nil: own
+}
+
+func (c *Config) defaults() {
+	if c.TimerC <= 0 {
+		c.TimerC = 185 * time.Second
+	}
+	if c.MaxBreadth <= 0 {
+		c.MaxBreadth = 60
+	}
+	if c.MaxBranches <= 0 {
+		c.MaxBranches = 10
+	}
+	if c.MaxContexts <= 0 {
+		c.MaxContexts = 5000
+	}
+	if c.Log == nil {
+		c.Log = obs.Discard()
+	}
+	if c.Stats == nil {
+		c.Stats = &Stats{}
+	}
+	if c.Post == nil {
+		c.Post = func(_ string, fn func()) error { fn(); return nil }
+	}
+}
+
+// Stats are the proxy counters (PRX-024).
+type Stats struct {
+	Requests, Forwarded, Branches, Responses, Absorbed100 atomic.Uint64
+	Loops482, TooManyHops483, Breadth440, Overload503     atomic.Uint64
+	Local, Stateless, StrayDropped, Cancels               atomic.Uint64
+	Contexts                                              atomic.Int64
+}
+
+// Collect reports the counters (obs.Collector).
+func (s *Stats) Collect(emit func(name, kind, help string, value float64, labels ...string)) {
+	emit("sip_proxy_requests_total", "counter", "requests received by the proxy", float64(s.Requests.Load()))
+	emit("sip_proxy_forwarded_total", "counter", "requests forwarded (one per branch)", float64(s.Forwarded.Load()))
+	emit("sip_proxy_branches_total", "counter", "branches started", float64(s.Branches.Load()))
+	emit("sip_proxy_responses_total", "counter", "responses forwarded upstream", float64(s.Responses.Load()))
+	emit("sip_proxy_absorbed_100_total", "counter", "100 Trying from downstream not forwarded", float64(s.Absorbed100.Load()))
+	for _, x := range []struct {
+		code string
+		v    uint64
+	}{{"482", s.Loops482.Load()}, {"483", s.TooManyHops483.Load()}, {"440", s.Breadth440.Load()}, {"503", s.Overload503.Load()}} {
+		emit("sip_proxy_refused_total", "counter", "requests refused by the proxy", float64(x.v), "code", x.code)
+	}
+	emit("sip_proxy_local_total", "counter", "requests answered by the proxy itself", float64(s.Local.Load()))
+	emit("sip_proxy_stateless_total", "counter", "messages forwarded without a transaction (ACK for 2xx, stray responses)", float64(s.Stateless.Load()))
+	emit("sip_proxy_stray_dropped_total", "counter", "responses dropped (not our Via, or no Via left)", float64(s.StrayDropped.Load()))
+	emit("sip_proxy_cancels_total", "counter", "CANCELs sent on branches", float64(s.Cancels.Load()))
+	emit("sip_proxy_contexts", "gauge", "response contexts in progress", float64(s.Contexts.Load()))
+}
+
+// Proxy is the proxy of one shard.
+type Proxy struct {
+	cfg   Config
+	snd   Sender
+	sched shard.Scheduler
+	ctxs  map[transaction.Key]*rctx // by server transaction
+	brs   map[string]*branch        // by client transaction branch
+}
+
+// New makes the proxy of one shard; snd is the stack (or a test double).
+func New(cfg Config, snd Sender, sched shard.Scheduler) *Proxy {
+	cfg.defaults()
+	return &Proxy{cfg: cfg, snd: snd, sched: sched, ctxs: map[transaction.Key]*rctx{}, brs: map[string]*branch{}}
+}
+
+// Stats are the proxy's counters.
+func (p *Proxy) Stats() *Stats { return p.cfg.Stats }
+
+// Contexts is the number of response contexts on this shard.
+func (p *Proxy) Contexts() int { return len(p.ctxs) }
+
+// OnRequest handles a new request (or an ACK through an accepted INVITE).
+func (p *Proxy) OnRequest(tx transaction.ServerTx, req *syntax.Message) {
+	if req.Method == "ACK" { // ACK for a 2xx that reused the INVITE's branch
+		p.forwardStateless(req)
+		return
+	}
+	p.cfg.Stats.Requests.Add(1)
+	p.request(tx, req)
+}
+
+// OnCancel answers a CANCEL and cancels the branches of its INVITE (PRX-014).
+// A CANCEL with no INVITE here is routed like any request.
+func (p *Proxy) OnCancel(cancel, target transaction.ServerTx) {
+	p.cfg.Stats.Requests.Add(1)
+	if target == nil {
+		p.request(cancel, cancel.Request())
+		return
+	}
+	_ = cancel.Respond(p.local(cancel.Request(), 200))
+	if c := p.ctxs[target.Key()]; c != nil {
+		p.cancelAll(c)
+	}
+}
+
+// OnStray gets ACKs for 2xx and responses with no transaction (PRX-013).
+func (p *Proxy) OnStray(in transport.Inbound) {
+	if in.Msg.IsRequest {
+		if in.Msg.Method == "ACK" {
+			p.forwardStateless(in.Msg)
+		}
+		return
+	}
+	p.strayResponse(in.Msg)
+}
+
+// local builds a response of our own to req, with a To tag.
+func (p *Proxy) local(req *syntax.Message, code int) *syntax.Message {
+	r := syntax.NewResponse(req, code, "")
+	if code > 100 {
+		r.EnsureToTag(newTag())
+	}
+	return r
+}
+
+func newTag() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// self reports whether u names one of our interfaces (host and port).
+func (p *Proxy) self(u syntax.URI) bool {
+	if u.Scheme != "sip" && u.Scheme != "sips" {
+		return false
+	}
+	for _, f := range p.cfg.Ifaces {
+		h, port := splitHostPort(f.SentBy)
+		if !strings.EqualFold(strings.Trim(u.Host, "[]"), h) {
+			continue
+		}
+		up := u.Port
+		if up == 0 {
+			up = transport.DefaultPort(f.Proto.String())
+		}
+		if port == 0 {
+			port = transport.DefaultPort(f.Proto.String())
+		}
+		if up == port {
+			return true
+		}
+	}
+	return false
+}
+
+// ours reports whether the Request-URI is in a domain we are responsible for.
+func (p *Proxy) ours(u syntax.URI) bool {
+	if u.Scheme == "tel" {
+		return true
+	}
+	if p.self(u) {
+		return true
+	}
+	h := strings.Trim(u.Host, "[]")
+	for _, d := range p.cfg.Domains {
+		if strings.EqualFold(d, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitHostPort(s string) (string, int) {
+	h, ps, err := net.SplitHostPort(s)
+	if err != nil {
+		return strings.Trim(s, "[]"), 0
+	}
+	n, _ := strconv.Atoi(ps)
+	return h, n
+}
+
+// iface picks our interface for a protocol (the first as fallback).
+func (p *Proxy) iface(proto transport.Proto) Iface {
+	for _, f := range p.cfg.Ifaces {
+		if f.Proto == proto {
+			return f
+		}
+	}
+	return p.cfg.Ifaces[0]
+}
+
+func (p *Proxy) supports(t string) (transport.Proto, bool) {
+	for _, f := range p.cfg.Ifaces {
+		if strings.EqualFold(f.Proto.String(), t) {
+			return f.Proto, true
+		}
+	}
+	return 0, false
+}
+
+func protoOf(viaTransport string) transport.Proto {
+	switch strings.ToUpper(viaTransport) {
+	case "TCP":
+		return transport.ProtoTCP
+	case "TLS":
+		return transport.ProtoTLS
+	}
+	return transport.ProtoUDP
+}

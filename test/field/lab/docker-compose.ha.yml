@@ -1,0 +1,153 @@
+# LAB_HA=1 ./up.sh: echobot 자리(.20:5090)에 Kamailio dispatcher, 그 뒤에 VBGW 두 쌍 (M4 S5-06, HAA-007).
+#
+#   1001 --> [asterisk .10] --> [dispatcher .20:5090] --+--> [vbgw1 .40] --mctl--> [media1 .41] --+--> [botengine .22]
+#                 ^                                     +--> [vbgw2 .42] --mctl--> [media2 .43] --+
+#                 +---- 상담사 레그(709X)는 vbgw 가 Asterisk 로 바로 건다 (Asterisk 는 .40, .42 도 트렁크로 안다)
+#   dispatcher 는 OPTIONS 로 2초마다 두 vbgw 를 본다. vbgw 는 SIGTERM 을 받으면 OPTIONS·INVITE 에 503 으로 답하고
+#   남은 호를 상태별로 정리한다: 봇 호는 봇에 shutdown 예고, 상담사 호는 REFER+Replaces 로 Asterisk 에 넘김,
+#   VBGW_DRAIN_SOFT/VBGW_DRAIN/VBGW_DRAIN_AGENT 가 지나면 종료 안내 후 BYE (docs/operations-vbgw.md 2장).
+#   sniffer 는 dispatcher 의 네트워크에서 장비 쪽과 두 vbgw 쪽 시그널링을 캡처한다.
+x-vbgw-image: &img
+  build:
+    context: ../../..
+    dockerfile: test/field/lab/Dockerfile
+
+services:
+  echobot:
+    container_name: fieldlab-echobot
+    build:
+      context: .
+      dockerfile: Dockerfile.ha
+    depends_on: [vbgw1, vbgw2]
+    stop_grace_period: 3s
+    command: ["-l", "udp:${OUR_IP}:${SIP_PORT}"]
+
+  botengine:
+    <<: *img
+    container_name: fieldlab-botengine
+    networks:
+      lab:
+        ipv4_address: 172.29.77.22
+    entrypoint: ["/usr/local/bin/botengine"]
+    command:
+      - -ws=172.29.77.22:8080
+      - -grpc=172.29.77.22:9090
+      - -token=${BOT_TOKEN}
+      - -transfer=${BOT_TRANSFER}
+      - -mode=bridge
+      - -on-shutdown=${LAB_BOT_ON_SHUTDOWN:-hangup}
+
+  media1:
+    <<: *img
+    container_name: fieldlab-media1
+    depends_on: [botengine]
+    networks:
+      lab:
+        ipv4_address: 172.29.77.41
+    stop_grace_period: 60s
+    entrypoint: ["/usr/local/bin/vbgw-media"]
+    command:
+      - -listen=${MEDIA1_IP}:7070
+      - -media-ip=${MEDIA1_IP}
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -token=${MCTL_TOKEN}
+      - -node=media1
+      - -bot=${LAB_BOT_URL}
+      - -bot-token=${BOT_TOKEN}
+      - -tone=${TONE_FRAMES}
+      - -stats=2s
+      - -drain=${VBGW_DRAIN_AGENT}
+      - -farewell=/assets/farewell-ko.wav
+    volumes:
+      - ./assets:/assets:ro
+
+  vbgw1:
+    <<: *img
+    container_name: fieldlab-vbgw1
+    depends_on: [media1]
+    networks:
+      lab:
+        ipv4_address: 172.29.77.40
+    stop_grace_period: 60s
+    entrypoint: ["/usr/local/bin/vbgw"]
+    command:
+      - -listen=${VBGW1_IP}:${SIP_PORT}
+      - -media=${MEDIA1_IP}:7070
+      - -media-token=${MCTL_TOKEN}
+      - -agent=${LAB_VBGW_AGENT}
+      - -bot
+      - -bot-prefix=71
+      - -trusted-peers=${PBX_IP}/32,${OUR_IP}/32
+      - -shards=2
+      - -log=info
+      - -stats=2s
+      - -drain-soft=${VBGW_DRAIN_SOFT}
+      - -drain=${VBGW_DRAIN}
+      - -drain-agent=${VBGW_DRAIN_AGENT}
+      - -admin=${VBGW1_IP}:9100
+
+  media2:
+    <<: *img
+    container_name: fieldlab-media2
+    depends_on: [botengine]
+    networks:
+      lab:
+        ipv4_address: 172.29.77.43
+    stop_grace_period: 60s
+    entrypoint: ["/usr/local/bin/vbgw-media"]
+    command:
+      - -listen=${MEDIA2_IP}:7070
+      - -media-ip=${MEDIA2_IP}
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -token=${MCTL_TOKEN}
+      - -node=media2
+      - -bot=${LAB_BOT_URL}
+      - -bot-token=${BOT_TOKEN}
+      - -tone=${TONE_FRAMES}
+      - -stats=2s
+      - -drain=${VBGW_DRAIN_AGENT}
+      - -farewell=/assets/farewell-ko.wav
+    volumes:
+      - ./assets:/assets:ro
+
+  vbgw2:
+    <<: *img
+    container_name: fieldlab-vbgw2
+    depends_on: [media2]
+    networks:
+      lab:
+        ipv4_address: 172.29.77.42
+    stop_grace_period: 60s
+    entrypoint: ["/usr/local/bin/vbgw"]
+    command:
+      - -listen=${VBGW2_IP}:${SIP_PORT}
+      - -media=${MEDIA2_IP}:7070
+      - -media-token=${MCTL_TOKEN}
+      - -agent=${LAB_VBGW_AGENT}
+      - -bot
+      - -bot-prefix=71
+      - -trusted-peers=${PBX_IP}/32,${OUR_IP}/32
+      - -shards=2
+      - -log=info
+      - -stats=2s
+      - -drain-soft=${VBGW_DRAIN_SOFT}
+      - -drain=${VBGW_DRAIN}
+      - -drain-agent=${VBGW_DRAIN_AGENT}
+      - -admin=${VBGW2_IP}:9100
+
+  sniffer:
+    network_mode: "service:echobot"
+    depends_on: [asterisk, echobot]
+    command:
+      - tcpdump
+      - -i
+      - eth0
+      - -s
+      - "0"
+      - -n
+      - -U
+      - -w
+      - /evidence/capture.pcap
+      - "udp port ${SIP_PORT} or udp port 5060 or icmp"

@@ -1,0 +1,167 @@
+package b2b
+
+import (
+	"encoding/json"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"sipstack/mctl"
+)
+
+// Media is what the B2BUA needs from a media process. Every callback may run
+// on any goroutine; the B2BUA posts its work back to the call's shard. mid is
+// the mctl call ID, callID the SIP Call-ID of the leg's pair (for posting).
+type Media interface {
+	Alloc(mid, callID string, fn func(addr netip.Addr, port int, err error))
+	// Start starts the leg's media: mode "echo", "bridge_only" or "bot" (bot
+	// holds the start fields for the bot engine, VBG-001). With "bot", fn runs
+	// once the bot engine has the start (D-28) or could not be reached.
+	Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error))
+	Send(mid string, on bool)
+	Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool)
+	Bridge(a, b string, fn func(error))
+	// TransferResult answers the bot's transfer request (VBG-006).
+	TransferResult(mid string, ok bool, code int, reason string)
+	// Release frees the leg; reason is the bot's end reason (vbgw-protocol.md 7장).
+	Release(mid, reason string)
+	// Shutdown tells the leg's bot the gateway is stopping (drain, 0.3).
+	Shutdown(mid string, deadline time.Duration)
+	// Farewell ends the leg's bot and bridge and plays the farewell; fn gets
+	// how long it plays.
+	Farewell(mid string, fn func(time.Duration, error))
+	// Record turns the recording of the leg's bridge on or off (ANC-012).
+	Record(mid string, on bool)
+}
+
+// MidSource makes mctl call IDs "c-<epoch>-<n>" (media-process.md 2장).
+type MidSource struct {
+	Epoch uint64
+	n     atomic.Uint64
+}
+
+// Next is a new call ID.
+func (m *MidSource) Next() string {
+	return "c-" + strconv.FormatUint(m.Epoch, 10) + "-" + strconv.FormatUint(m.n.Add(1), 10)
+}
+
+// MctlMedia is Media over one mctl connection (the signalling side adapter,
+// S3-04). Events from the media process go to OnEvent with the SIP Call-ID
+// given at Alloc.
+type MctlMedia struct {
+	conn    atomic.Pointer[mctl.Conn] // replaced on a reconnect (SetConn)
+	Timeout time.Duration             // per command (default 500 ms; start waits longer)
+	OnEvent func(callID, mid, op string, args json.RawMessage)
+	ids     sync.Map // mid -> SIP Call-ID
+}
+
+// SetConn gives the adapter its (new) connection.
+func (m *MctlMedia) SetConn(c *mctl.Conn) { m.conn.Store(c) }
+
+// Conn is the current connection.
+func (m *MctlMedia) Conn() *mctl.Conn { return m.conn.Load() }
+
+// HandleEvent is the mctl OnEvt for the connection.
+func (m *MctlMedia) HandleEvent(_ *mctl.Conn, e *mctl.Msg) {
+	if v, ok := m.ids.Load(e.Call); ok && m.OnEvent != nil {
+		m.OnEvent(v.(string), e.Call, e.Op, e.A)
+	}
+}
+
+func (m *MctlMedia) timeout() time.Duration {
+	if m.Timeout > 0 {
+		return m.Timeout
+	}
+	return 500 * time.Millisecond
+}
+
+// Alloc leases a port pair.
+func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
+	m.ids.Store(mid, callID)
+	m.Conn().DoAsync("alloc", mid, nil, m.timeout(), func(raw json.RawMessage, err error) {
+		if err != nil {
+			fn(netip.Addr{}, 0, err)
+			return
+		}
+		var r struct {
+			Addr string `json:"addr"`
+			RTP  int    `json:"rtp"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			fn(netip.Addr{}, 0, err)
+			return
+		}
+		a, err := netip.ParseAddr(r.Addr)
+		fn(a, r.RTP, err)
+	})
+}
+
+// Start applies the negotiated media and starts the session.
+func (m *MctlMedia) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error)) {
+	args := map[string]any{"remote": remote.String(), "pt": pt, "dtmf_pt": dtmfPT, "mode": mode, "rx_timeout_s": 30}
+	if bot != nil {
+		args["bot"] = bot
+	}
+	m.Conn().DoAsync("start", mid, args, 3500*time.Millisecond, func(_ json.RawMessage, err error) { fn(err) })
+}
+
+// Send turns our sending on or off.
+func (m *MctlMedia) Send(mid string, on bool) {
+	m.Conn().DoAsync("send", mid, map[string]any{"on": on}, m.timeout(), func(json.RawMessage, error) {})
+}
+
+// Update applies a re-negotiation (hold, new address).
+func (m *MctlMedia) Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool) {
+	dir := "sendrecv"
+	if hold {
+		dir = "recvonly"
+	}
+	args := map[string]any{"remote": remote.String(), "pt": pt, "dtmf_pt": dtmfPT, "direction": dir}
+	m.Conn().DoAsync("update", mid, args, m.timeout(), func(json.RawMessage, error) {})
+	m.Send(mid, !hold)
+}
+
+// Bridge anchors the two legs.
+func (m *MctlMedia) Bridge(a, b string, fn func(error)) {
+	m.Conn().DoAsync("bridge", a, map[string]any{"peer": b}, m.timeout(), func(_ json.RawMessage, err error) { fn(err) })
+}
+
+// TransferResult passes the transfer result to the bot.
+func (m *MctlMedia) TransferResult(mid string, ok bool, code int, reason string) {
+	m.Conn().DoAsync("transfer_result", mid, map[string]any{"ok": ok, "sip_code": code, "reason": reason}, m.timeout(), func(json.RawMessage, error) {})
+}
+
+// Shutdown passes the drain notice to the leg's bot.
+func (m *MctlMedia) Shutdown(mid string, deadline time.Duration) {
+	m.Conn().DoAsync("shutdown", mid, map[string]any{"deadline_ms": deadline.Milliseconds()}, m.timeout(), func(json.RawMessage, error) {})
+}
+
+// Farewell plays the farewell on the leg.
+func (m *MctlMedia) Farewell(mid string, fn func(time.Duration, error)) {
+	m.Conn().DoAsync("farewell", mid, nil, m.timeout(), func(raw json.RawMessage, err error) {
+		var r struct {
+			DurationMs int `json:"duration_ms"`
+		}
+		if err == nil {
+			_ = json.Unmarshal(raw, &r)
+		}
+		fn(time.Duration(r.DurationMs)*time.Millisecond, err)
+	})
+}
+
+// Record turns the recording of the leg's bridge on or off.
+func (m *MctlMedia) Record(mid string, on bool) {
+	m.Conn().DoAsync("record", mid, map[string]any{"on": on}, m.timeout(), func(json.RawMessage, error) {})
+}
+
+// Release frees the leg's port and session.
+func (m *MctlMedia) Release(mid, reason string) {
+	m.ids.Delete(mid)
+	var args map[string]any
+	if reason != "" {
+		args = map[string]any{"reason": reason}
+	}
+	m.Conn().DoAsync("release", mid, args, m.timeout(), func(json.RawMessage, error) {})
+}

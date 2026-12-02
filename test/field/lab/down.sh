@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# 캡처를 닫고 로그를 모은 뒤 랩을 내리고, 요약과 증빙 양식을 만든다.
+set -eu
+cd "$(dirname "$0")"
+FIELD=$(cd .. && pwd)
+[ -e "$FIELD/evidence/latest" ] || { echo "증빙 폴더가 없다. up.sh 를 먼저 실행"; exit 1; }
+EV=$(cd "$FIELD/evidence/latest" && pwd -P)
+MODE=$(cat "$EV/lab-mode" 2>/dev/null || echo direct)
+if [ "$MODE" = vbgw ]; then
+  ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml)
+elif [ "$MODE" = proxy ]; then
+  ENVF=lab-proxy.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.proxy.yml)
+elif [ "$MODE" = ha ]; then
+  ENVF=lab-ha.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.ha.yml)
+elif [ "$MODE" = dns ]; then
+  ENVF=lab.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.dns.yml)
+elif [ "$MODE" = sbc ]; then
+  ENVF=lab-sbc.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.sbc.yml)
+else
+  ENVF=lab.env; COMPOSE=(docker compose)
+fi
+set -a; . "./$ENVF"; set +a
+export EVIDENCE_DIR="$EV"
+
+"${COMPOSE[@]}" stop sniffer >/dev/null 2>&1 || true
+# docker logs 는 컨테이너의 stdout 은 stdout 으로, stderr 는 stderr 로 내보낸다 (echobot 은 로그를 stderr, 통계를 stdout 에 쓴다)
+if [ "$MODE" = vbgw ]; then
+  sleep 3 # one more stats line (every 2 s) after the last call, so "calls left" is not read from before its end
+  docker logs fieldlab-vbgw >"$EV/vbgw.stats.jsonl" 2>"$EV/vbgw.log.jsonl" || true
+  docker logs fieldlab-media >"$EV/media.stats.jsonl" 2>"$EV/media.log" || true
+  docker logs fieldlab-botengine >"$EV/bot.sessions.jsonl" 2>"$EV/bot.log" || true
+  docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}}' fieldlab-vbgw fieldlab-media >"$EV/containers.txt" 2>&1 || true
+elif [ "$MODE" = proxy ]; then
+  docker logs fieldlab-echobot >"$EV/proxy.stdout" 2>"$EV/proxy.log.jsonl" || true
+  docker exec fieldlab-echobot wget -qO- "http://$OUR_IP:9100/metrics" >"$EV/proxy.metrics" 2>/dev/null || true
+  docker logs fieldlab-echobot1 >"$EV/echobot1.stats.jsonl" 2>"$EV/echobot1.log.jsonl" || true
+  docker logs fieldlab-echobot2 >"$EV/echobot2.stats.jsonl" 2>"$EV/echobot2.log.jsonl" || true
+elif [ "$MODE" = ha ]; then
+  sleep 3
+  docker logs fieldlab-echobot >"$EV/dispatcher.log" 2>&1 || true
+  for n in 1 2; do
+    docker logs fieldlab-vbgw$n >"$EV/vbgw$n.stats.jsonl" 2>"$EV/vbgw$n.log.jsonl" || true
+    docker logs fieldlab-media$n >"$EV/media$n.stats.jsonl" 2>"$EV/media$n.log" || true
+  done
+  docker logs fieldlab-botengine >"$EV/bot.sessions.jsonl" 2>"$EV/bot.log" || true
+  docker inspect -f '{{.Name}} {{.State.Status}} exit={{.State.ExitCode}}' fieldlab-vbgw1 fieldlab-vbgw2 fieldlab-media1 fieldlab-media2 >"$EV/containers.txt" 2>&1 || true
+else
+  docker logs fieldlab-echobot >"$EV/echobot.stats.jsonl" 2>"$EV/echobot.log.jsonl" || true
+fi
+docker logs fieldlab-asterisk >"$EV/asterisk.log" 2>&1 || true
+if [ "$MODE" = sbc ]; then docker logs fieldlab-sbc >"$EV/sbc.log" 2>&1 || true; fi
+if [ "$MODE" = dns ]; then docker logs fieldlab-dns >"$EV/dns.log" 2>&1 || true; fi
+echo "종료 시각: $(date '+%Y-%m-%d %H:%M:%S %z')" >> "$EV/run-info.txt"
+"${COMPOSE[@]}" down >/dev/null 2>&1 || true
+
+if [ ! -s "$EV/capture.pcap" ]; then
+  echo "capture.pcap 이 비었다. 통화를 하지 않았거나 sniffer 가 실패했다. (docker compose logs sniffer 는 이미 내려갔다)"; exit 1
+fi
+if [ "$MODE" = vbgw ]; then
+  exec ./finish-vbgw.sh "$EV"
+fi
+if [ "$MODE" = proxy ]; then
+  exec ./finish-proxy.sh "$EV"
+fi
+if [ "$MODE" = ha ]; then
+  exec ./finish-ha.sh "$EV"
+fi
+FIELD_ENV="$PWD/$ENVF" "$FIELD/collect.sh" finish

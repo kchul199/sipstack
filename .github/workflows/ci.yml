@@ -1,0 +1,114 @@
+name: ci
+permissions:
+  contents: read
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 18 * * *" # nightly: longer fuzzing
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: build
+        run: go build ./...
+      - name: vet
+        run: go vet ./...
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: test (race)
+        run: go test -race -count=1 ./...
+      - name: requirement coverage
+        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK
+      - name: statement coverage floor (80 %)
+        run: |
+          # libraries only: the executables (cmd/) and test tools are covered by the smoke tests below
+          pkgs=$(go list ./... | grep -v -e /cmd/ -e /test/ -e /tools/ | paste -sd, -)
+          go test -count=1 -coverpkg="$pkgs" -coverprofile=cover.out ./... > /dev/null
+          total=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "total coverage $total %"
+          awk -v t="$total" 'BEGIN { exit (t < 80) }'
+      - name: echobot smoke (call, silent peer, SIGTERM)
+        run: |
+          go build -o echobot ./cmd/echobot
+          python3 test/smoke/echobot_smoke.py
+          python3 test/smoke/echobot_silent.py
+          python3 test/smoke/echobot_term.py
+          python3 test/smoke/echobot_dns.py
+      - name: vbgw two-process smoke (echo, B2BUA bridge, hold)
+        run: |
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          python3 test/smoke/vbgw_two_process.py
+      - name: vbgw bot smoke (WebSocket and gRPC bot engine, bridge transfer, bot hangup)
+        run: |
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          go build -o botengine ./test/botengine/cmd/botengine
+          python3 test/smoke/vbgw_bot.py
+      - name: vbgw media HA smoke (two media processes, one killed)
+        run: |
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          python3 test/smoke/vbgw_media_ha.py
+      - name: vbgw admin and drain smoke (readyz causes, SIGTERM drain, farewell and BYE with Reason, bot shutdown notice)
+        run: |
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          go build -o botengine ./test/botengine/cmd/botengine
+          python3 test/smoke/vbgw_drain.py
+      - name: sipproxy smoke (parallel and serial forking, CANCEL, Record-Route, loop, stateless mode)
+        run: |
+          go build -o sipproxy ./cmd/sipproxy
+          python3 test/smoke/sipproxy_fork.py
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.5.0 # rules in .golangci.yml
+  fuzz:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./syntax -run xxx -fuzz FuzzParseURI -fuzztime 5m
+      - run: go test ./syntax -run xxx -fuzz FuzzParseMessage -fuzztime 5m
+      - run: go test ./transaction -run xxx -fuzz FuzzTransactionEvents -fuzztime 5m
+      - run: go test ./syntax -run xxx -fuzz FuzzHeaderValues -fuzztime 3m
+      - run: go test ./syntax -run xxx -fuzz FuzzExtractRouting -fuzztime 3m
+      - run: go test ./sdp -run xxx -fuzz FuzzParse -fuzztime 3m
+      - run: go test ./ua -run xxx -fuzz FuzzSessionHeaders -fuzztime 3m
+      - run: go test ./media -run xxx -fuzz FuzzJitter -fuzztime 3m
+      - run: go test ./media -run xxx -fuzz FuzzParseRTP -fuzztime 3m
+      - run: go test ./media -run xxx -fuzz FuzzParseRTCP -fuzztime 3m
+      - run: go test ./resolve -run xxx -fuzz FuzzDNSMessage -fuzztime 3m
+      - run: go test ./mctl -run xxx -fuzz FuzzMctlFrame -fuzztime 3m
+      - run: go test ./vbg -run xxx -fuzz FuzzPB -fuzztime 3m
+      - run: go test ./vbg/ws -run xxx -fuzz FuzzWSFrame -fuzztime 3m
+      - run: go test ./vbg/grpc -run xxx -fuzz FuzzGRPCFrame -fuzztime 3m
+      - name: keep failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: |
+            syntax/testdata/fuzz
+            transaction/testdata/fuzz
+            sdp/testdata/fuzz
+            ua/testdata/fuzz
+            media/testdata/fuzz
+            resolve/testdata/fuzz
+            mctl/testdata/fuzz

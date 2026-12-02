@@ -1,0 +1,89 @@
+# LAB_PROXY=1 ./up.sh: echobot 자리(.20:5090)에 우리 sipproxy 를, 그 뒤에 echobot 두 대를 둔다 (M4 S5-06, PRX-025, FRK-012).
+#
+#   1001 --> [asterisk .10] --72XX/7000--> [sipproxy .20:5090] --+--> [echobot1 .23:5090]
+#                 ^                                             +--> [echobot2 .24:5090]
+#                 +---- 자동 상담사 7092(통화 중)·7093(계속 울림) <--+
+#   proxy 는 Record-Route 를 넣으므로 ACK·BYE·re-INVITE 도 proxy 를 지난다. RTP 는 Asterisk 와 echobot 사이로 바로 간다.
+#   sniffer 는 proxy 의 네트워크에서 양쪽 시그널링을 캡처한다.
+#
+#   경로 표 (R-URI 사용자 -> 대상):
+#     echo (7000) : echobot1, echobot2 병렬 (둘 다 받는다: 2xx 둘, Asterisk 가 두 번째를 ACK 뒤 BYE)
+#     7201        : echobot1 + Asterisk 7093(계속 울림) 병렬 -> echobot1 이 받으면 7093 쪽 CANCEL
+#     7202        : Asterisk 7092(3초 뒤 486) q=1, 다음 echobot2 q=0.5 (직렬)
+#     7203        : Asterisk 7093 만 -> Timer C(10초) 뒤 CANCEL, 발신자에 487
+services:
+  echobot:
+    container_name: fieldlab-echobot
+    depends_on: [echobot1, echobot2]
+    entrypoint: ["/usr/local/bin/sipproxy"]
+    stop_grace_period: 5s
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -route=echo=sip:echo@${ECHO1_IP}:${SIP_PORT},sip:echo@${ECHO2_IP}:${SIP_PORT}
+      - -route=7201=sip:echo@${ECHO1_IP}:${SIP_PORT},sip:7093@${PBX_IP}:5060
+      - -route=7202=sip:7092@${PBX_IP}:5060|1,sip:echo@${ECHO2_IP}:${SIP_PORT}|0.5
+      - -route=7203=sip:7093@${PBX_IP}:5060
+      - -timer-c=${TIMER_C}
+      - -log=debug
+      - -admin=${OUR_IP}:9100
+      - -drain=2s
+
+  echobot1: &echo
+    build:
+      context: ../../..
+      dockerfile: test/field/lab/Dockerfile
+    container_name: fieldlab-echobot1
+    networks:
+      lab:
+        ipv4_address: 172.29.77.23
+    stop_grace_period: 10s
+    command:
+      - -listen=${ECHO1_IP}:${SIP_PORT}
+      - -media-ip=${ECHO1_IP}
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -trusted-peers=${OUR_IP}/32
+      - -src-exempt=${OUR_IP}/32
+      - -session-expires=${SESSION_EXPIRES}
+      - -tone=${TONE_FRAMES}
+      - -jitter=${JITTER}
+      - -log=debug
+      - -stats=10s
+      - -shards=2
+      - -grace=5s
+
+  echobot2:
+    <<: *echo
+    container_name: fieldlab-echobot2
+    networks:
+      lab:
+        ipv4_address: 172.29.77.24
+    command:
+      - -listen=${ECHO2_IP}:${SIP_PORT}
+      - -media-ip=${ECHO2_IP}
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -trusted-peers=${OUR_IP}/32
+      - -src-exempt=${OUR_IP}/32
+      - -session-expires=${SESSION_EXPIRES}
+      - -tone=${TONE_FRAMES}
+      - -jitter=${JITTER}
+      - -log=debug
+      - -stats=10s
+      - -shards=2
+      - -grace=5s
+
+  sniffer:
+    network_mode: "service:echobot"
+    depends_on: [asterisk, echobot]
+    command:
+      - tcpdump
+      - -i
+      - eth0
+      - -s
+      - "0"
+      - -n
+      - -U
+      - -w
+      - /evidence/capture.pcap
+      - "udp port ${SIP_PORT} or udp port 5060 or icmp"

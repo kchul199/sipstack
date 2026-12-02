@@ -1,0 +1,8 @@
+# 랩용 DNS: dnsmasq 에 NAPTR, SRV, A 레코드를 둔다 (M4 S2-07, RSV-022). Debian 패키지만 쓴다(Dockerfile.sbc 와 같은 이유).
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dnsmasq \
+ && rm -rf /var/lib/apt/lists/*
+COPY dns/dnsmasq.conf /etc/dnsmasq.conf
+RUN dnsmasq --test --conf-file=/etc/dnsmasq.conf
+ENTRYPOINT ["dnsmasq", "--keep-in-foreground", "--log-facility=-", "--conf-file=/etc/dnsmasq.conf"]

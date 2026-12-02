@@ -1,0 +1,417 @@
+package b2b
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"sipstack/mctl"
+)
+
+// MediaPool is Media over several media processes (MCT-011, MCT-012,
+// MCT-015, HA 1단계). Each process has its own mctl connection that comes
+// back by itself. A call goes to the live process with the fewest calls; a
+// call's second leg goes where its first is. A process that refuses (draining,
+// no ports, limit) is passed over for the next. When a connection is lost and
+// not back within Grace, the calls on it end: each gets a "released" event
+// with reason media_lost (MCT-009), which ends the call on both sides.
+type MediaPool struct {
+	Grace   time.Duration // how long a lost connection may take to come back (default 2 s)
+	Poll    time.Duration // ask each process for its stats this often (0: never); BotUp uses them
+	OnEvent func(callID, mid, op string, args json.RawMessage)
+	Nodes   []*MediaNode // each with its Dial; the pool dials again after a loss
+
+	mu     sync.Mutex
+	where  map[string]*MediaNode // mid -> process
+	callOf map[string]string     // mid -> SIP Call-ID
+	byCall map[string]*MediaNode // SIP Call-ID -> process of its first leg
+	Stats  struct {
+		Lost, Reconnects, Synced, Ended, Failovers, NoMedia atomic.Uint64
+	}
+}
+
+// MediaNode is one media process.
+type MediaNode struct {
+	Name string
+	Dial func(ctx context.Context, onEvt func(*mctl.Conn, *mctl.Msg)) (*mctl.Conn, error)
+	mm   MctlMedia
+	up   bool // under the pool's lock
+	gen  int  // connection generation
+	busy int  // calls (mids) on it
+	Down atomic.Bool
+	bot  atomic.Value // string: the process's bot engine health ("ok", "down", "none")
+}
+
+var errNoMedia = errors.New("b2b: no media process available")
+
+// Run connects every node and keeps it connected until ctx ends.
+func (p *MediaPool) Run(ctx context.Context) {
+	p.where, p.callOf, p.byCall = map[string]*MediaNode{}, map[string]string{}, map[string]*MediaNode{}
+	if p.Grace <= 0 {
+		p.Grace = 2 * time.Second
+	}
+	for _, n := range p.Nodes {
+		n.mm.OnEvent = p.OnEvent
+		n.Down.Store(true)
+		go p.keep(ctx, n)
+	}
+	if p.Poll > 0 {
+		go p.poll(ctx)
+	}
+}
+
+// poll asks each connected process for its stats (bot engine health).
+func (p *MediaPool) poll(ctx context.Context) {
+	t := time.NewTicker(p.Poll)
+	defer t.Stop()
+	for {
+		for _, n := range p.Nodes {
+			c := n.mm.Conn()
+			if c == nil || n.Down.Load() {
+				continue
+			}
+			var res struct {
+				Bot string `json:"bot"`
+			}
+			qctx, cancel := context.WithTimeout(ctx, time.Second)
+			if err := c.Do(qctx, "stats", "", nil, &res); err == nil {
+				n.bot.Store(res.Bot)
+			}
+			cancel()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// BotUp is the number of connected processes whose bot engine answers, from
+// the last poll (readiness in bot mode, HAA-002, HAA-005). A process that
+// has not answered a poll yet does not count.
+func (p *MediaPool) BotUp() int {
+	k := 0
+	for _, n := range p.Nodes {
+		if n.Down.Load() {
+			continue
+		}
+		if b, _ := n.bot.Load().(string); b == "ok" {
+			k++
+		}
+	}
+	return k
+}
+
+// Up is the number of connected media processes (readiness, HAA).
+func (p *MediaPool) Up() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	k := 0
+	for _, n := range p.Nodes {
+		if n.up {
+			k++
+		}
+	}
+	return k
+}
+
+// keep dials, waits for the loss, and starts over.
+func (p *MediaPool) keep(ctx context.Context, n *MediaNode) {
+	wait := 200 * time.Millisecond
+	first := true
+	for ctx.Err() == nil {
+		c, err := n.Dial(ctx, n.mm.HandleEvent)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if wait < 2*time.Second {
+				wait *= 2
+			}
+			continue
+		}
+		wait = 200 * time.Millisecond
+		n.mm.SetConn(c)
+		if !first {
+			p.Stats.Reconnects.Add(1)
+		}
+		first = false
+		p.resync(n, c)
+		select {
+		case <-c.Done():
+		case <-ctx.Done():
+			_ = c.Close()
+			return
+		}
+		p.lost(n)
+	}
+}
+
+// resync marks n up and, after a reconnect, keeps the calls the process
+// still has (sync, MCT-010); the others end.
+func (p *MediaPool) resync(n *MediaNode, c *mctl.Conn) {
+	p.mu.Lock()
+	n.up, n.gen = true, n.gen+1
+	n.Down.Store(false)
+	var mids []string
+	for mid, x := range p.where {
+		if x == n {
+			mids = append(mids, mid)
+		}
+	}
+	p.mu.Unlock()
+	if len(mids) == 0 {
+		return
+	}
+	var res struct {
+		Calls []string `json:"calls"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := c.Do(ctx, "sync", "", map[string]any{"calls": mids}, &res)
+	kept := map[string]bool{}
+	if err == nil {
+		for _, id := range res.Calls {
+			kept[id] = true
+		}
+	}
+	for _, mid := range mids {
+		if kept[mid] {
+			p.Stats.Synced.Add(1)
+		} else {
+			p.endMid(n, mid)
+		}
+	}
+}
+
+// lost marks n down; its calls end unless it is back within Grace.
+func (p *MediaPool) lost(n *MediaNode) {
+	p.Stats.Lost.Add(1)
+	p.mu.Lock()
+	n.up = false
+	n.Down.Store(true)
+	gen := n.gen
+	p.mu.Unlock()
+	time.AfterFunc(p.Grace, func() {
+		p.mu.Lock()
+		back := n.up && n.gen > gen
+		var mids []string
+		if !back {
+			for mid, x := range p.where {
+				if x == n {
+					mids = append(mids, mid)
+				}
+			}
+		}
+		p.mu.Unlock()
+		for _, mid := range mids {
+			p.endMid(n, mid)
+		}
+	})
+}
+
+// endMid forgets a leg on a lost process and tells its call.
+func (p *MediaPool) endMid(n *MediaNode, mid string) {
+	p.mu.Lock()
+	if p.where[mid] != n {
+		p.mu.Unlock()
+		return
+	}
+	callID := p.callOf[mid]
+	p.forget(mid)
+	p.mu.Unlock()
+	p.Stats.Ended.Add(1)
+	if p.OnEvent != nil && callID != "" {
+		p.OnEvent(callID, mid, "released", json.RawMessage(`{"reason":"media_lost"}`))
+	}
+}
+
+// forget drops a leg from the maps; the caller holds the lock.
+func (p *MediaPool) forget(mid string) {
+	n := p.where[mid]
+	if n == nil {
+		return
+	}
+	n.busy--
+	callID := p.callOf[mid]
+	delete(p.where, mid)
+	delete(p.callOf, mid)
+	if p.byCall[callID] == n {
+		still := false
+		for m, x := range p.where {
+			if x == n && p.callOf[m] == callID {
+				still = true
+				break
+			}
+		}
+		if !still {
+			delete(p.byCall, callID)
+		}
+	}
+}
+
+// pick is the process for a new leg of callID, not one of tried.
+func (p *MediaPool) pick(callID string, tried map[*MediaNode]bool) *MediaNode {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n := p.byCall[callID]; n != nil && n.up && !tried[n] {
+		return n // B with A (MCT-011)
+	}
+	var best *MediaNode
+	for _, n := range p.Nodes {
+		if n.up && !tried[n] && (best == nil || n.busy < best.busy) {
+			best = n
+		}
+	}
+	return best
+}
+
+func movable(err error) bool {
+	var e *mctl.Error
+	if errors.As(err, &e) {
+		return e.Code == mctl.ErrDraining || e.Code == mctl.ErrNoPorts || e.Code == mctl.ErrLimit
+	}
+	return errors.Is(err, mctl.ErrTimeout) || errors.Is(err, mctl.ErrClosed)
+}
+
+// Alloc leases a port pair on a process (MCT-011, MCT-012).
+func (p *MediaPool) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
+	if n := p.node(mid); n != nil { // a renewal (lease) goes where the leg is
+		n.mm.Alloc(mid, callID, fn)
+		return
+	}
+	p.alloc(mid, callID, map[*MediaNode]bool{}, fn)
+}
+
+func (p *MediaPool) alloc(mid, callID string, tried map[*MediaNode]bool, fn func(netip.Addr, int, error)) {
+	n := p.pick(callID, tried)
+	if n == nil {
+		p.Stats.NoMedia.Add(1)
+		fn(netip.Addr{}, 0, errNoMedia)
+		return
+	}
+	tried[n] = true
+	n.mm.Alloc(mid, callID, func(a netip.Addr, port int, err error) {
+		if err != nil {
+			if movable(err) && len(tried) < len(p.Nodes) {
+				p.Stats.Failovers.Add(1)
+				p.alloc(mid, callID, tried, fn) // the next process (MCT-012)
+				return
+			}
+			fn(a, port, err)
+			return
+		}
+		p.mu.Lock()
+		if old := p.where[mid]; old == nil { // a renewal of the same leg keeps its place
+			p.where[mid], p.callOf[mid] = n, callID
+			n.busy++
+			if p.byCall[callID] == nil {
+				p.byCall[callID] = n
+			}
+		}
+		p.mu.Unlock()
+		fn(a, port, nil)
+	})
+}
+
+func (p *MediaPool) node(mid string) *MediaNode {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n := p.where[mid]; n != nil && n.up {
+		return n
+	}
+	return nil
+}
+
+// Start applies the negotiated media on the leg's process.
+func (p *MediaPool) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot map[string]any, fn func(error)) {
+	if n := p.node(mid); n != nil {
+		n.mm.Start(mid, remote, pt, dtmfPT, mode, bot, fn)
+		return
+	}
+	fn(errNoMedia)
+}
+
+// Send turns sending on or off.
+func (p *MediaPool) Send(mid string, on bool) {
+	if n := p.node(mid); n != nil {
+		n.mm.Send(mid, on)
+	}
+}
+
+// Update applies a re-negotiation.
+func (p *MediaPool) Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool) {
+	if n := p.node(mid); n != nil {
+		n.mm.Update(mid, remote, pt, dtmfPT, hold)
+	}
+}
+
+// Bridge anchors two legs; they are on the same process (MCT-011).
+func (p *MediaPool) Bridge(a, b string, fn func(error)) {
+	na, nb := p.node(a), p.node(b)
+	if na == nil || na != nb {
+		fn(errNoMedia)
+		return
+	}
+	na.mm.Bridge(a, b, fn)
+}
+
+// TransferResult passes the transfer result to the bot.
+func (p *MediaPool) TransferResult(mid string, ok bool, code int, reason string) {
+	if n := p.node(mid); n != nil {
+		n.mm.TransferResult(mid, ok, code, reason)
+	}
+}
+
+// Shutdown passes the drain notice to the leg's bot.
+func (p *MediaPool) Shutdown(mid string, deadline time.Duration) {
+	if n := p.node(mid); n != nil {
+		n.mm.Shutdown(mid, deadline)
+	}
+}
+
+// Farewell plays the farewell on the leg's process.
+func (p *MediaPool) Farewell(mid string, fn func(time.Duration, error)) {
+	if n := p.node(mid); n != nil {
+		n.mm.Farewell(mid, fn)
+		return
+	}
+	fn(0, errNoMedia)
+}
+
+// Record turns the recording of the leg's bridge on or off.
+func (p *MediaPool) Record(mid string, on bool) {
+	if n := p.node(mid); n != nil {
+		n.mm.Record(mid, on)
+	}
+}
+
+// Release frees the leg.
+func (p *MediaPool) Release(mid, reason string) {
+	p.mu.Lock()
+	n := p.where[mid]
+	up := n != nil && n.up
+	p.forget(mid)
+	p.mu.Unlock()
+	if up {
+		n.mm.Release(mid, reason)
+	}
+}
+
+// Busy is the number of legs per process, in Nodes order (metrics, MCT-014).
+func (p *MediaPool) Busy() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]int, len(p.Nodes))
+	for i, n := range p.Nodes {
+		out[i] = n.busy
+	}
+	return out
+}

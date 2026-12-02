@@ -1,0 +1,108 @@
+// VBGW bot engine protocol v0 (docs/vbgw-protocol.md). The gateway is the
+// gRPC client; the bot engine implements service Bot. One stream is one call.
+//
+// Field numbers are stable within v0: add fields, never renumber or reuse.
+syntax = "proto3";
+
+package vbgw.v0;
+
+service Bot {
+  rpc Session(stream GatewayMessage) returns (stream BotMessage);
+}
+
+// Gateway to bot.
+message GatewayMessage {
+  oneof msg {
+    Start start = 1;
+    Audio audio = 2;
+    Dtmf dtmf = 3;
+    Mark mark = 4;
+    TransferResult transfer_result = 5;
+    End end = 6;
+    Shutdown shutdown = 7; // 0.3
+  }
+}
+
+// Bot to gateway.
+message BotMessage {
+  oneof msg {
+    Audio audio = 1;
+    Clear clear = 2;
+    Mark mark = 3;
+    Transfer transfer = 4;
+    SendDtmf send_dtmf = 5;
+    Hangup hangup = 6;
+  }
+}
+
+message AudioFormat {
+  string encoding = 1; // "pcm16le"
+  uint32 rate = 2;     // 8000
+  uint32 channels = 3; // 1
+  uint32 frame_ms = 4; // 20
+}
+
+message Start {
+  string session_id = 1;
+  string direction = 2;        // "inbound" | "outbound"
+  string from = 3;             // empty when privacy is true
+  string to = 4;
+  string caller_id_source = 5; // "pai" | "from"
+  bool privacy = 6;
+  AudioFormat audio = 7;
+  map<string, string> headers = 8;
+  string version = 9;          // "0.3" (0.1, 0.2 still understood)
+}
+
+// 320 bytes per 20 ms frame. Gateway to bot: exactly one frame. Bot to
+// gateway: a multiple of 320 bytes, at most 16000.
+message Audio {
+  bytes pcm = 1;
+}
+
+message Dtmf {
+  string digit = 1;
+  uint32 duration_ms = 2;
+}
+
+message Mark {
+  string name = 1;
+  bool cleared = 2; // gateway to bot only: the mark was dropped by clear
+}
+
+message Clear {}
+
+message Transfer {
+  string target = 1;
+  string mode = 2; // "refer" | "bridge" | "attended" (0.2)
+  map<string, string> headers = 3;
+}
+
+message TransferResult {
+  bool ok = 1;
+  uint32 sip_code = 2;
+  string reason = 3;
+}
+
+message SendDtmf {
+  string digits = 1;
+  uint32 duration_ms = 2;
+}
+
+message Hangup {
+  string reason = 1;
+}
+
+message End {
+  string reason = 1;
+  uint32 sip_code = 2;
+}
+
+// 0.3: the gateway is stopping (drain). The bot should finish the call (say
+// goodbye, hangup) or ask for a transfer within deadline_ms. After it the
+// gateway plays its own farewell and ends the call. Bots that do not know the
+// message ignore it (unknown oneof member).
+message Shutdown {
+  uint32 deadline_ms = 1;
+  string reason = 2; // "gateway_shutdown"
+}

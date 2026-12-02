@@ -1,0 +1,684 @@
+package proxy
+
+import (
+	"fmt"
+	"net/netip"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"sipstack/internal/shard"
+	"sipstack/resolve"
+	"sipstack/syntax"
+	"sipstack/transaction"
+	"sipstack/transport"
+)
+
+// ---- doubles: stack, transactions, timers ----
+
+type sent struct {
+	req *syntax.Message
+	hop transaction.Hop
+	ref transaction.Ref
+}
+
+type fakeStack struct {
+	n           int
+	sent        []*sent
+	cancels     []string
+	stateless   []*syntax.Message
+	statelessTo []transport.Addr
+}
+
+func (f *fakeStack) SendHop(in *syntax.Message, h transaction.Hop, _ transaction.TU) (transaction.Ref, error) {
+	f.n++
+	req := in.Clone()
+	br := fmt.Sprintf("z9hG4bK0.%016d", f.n)
+	if h.Tag != "" {
+		br += "." + h.Tag
+	}
+	host, port := splitHostPort(h.SentBy)
+	v := syntax.Via{Protocol: "SIP", Version: "2.0", Transport: h.Dst.Proto.String(), Host: host, Port: port,
+		Params: []syntax.Param{{Name: "branch", Value: br, HasValue: true}}}
+	req.Headers.Prepend("Via", v.String())
+	ref := transaction.Ref{Branch: br}
+	f.sent = append(f.sent, &sent{req: req, hop: h, ref: ref})
+	return ref, nil
+}
+
+func (f *fakeStack) Cancel(ref transaction.Ref, _ transaction.TU, _ func(error)) error {
+	f.cancels = append(f.cancels, ref.Branch)
+	return nil
+}
+
+func (f *fakeStack) SendStateless(m *syntax.Message, dst transport.Addr) error {
+	f.stateless = append(f.stateless, m)
+	f.statelessTo = append(f.statelessTo, dst)
+	return nil
+}
+
+type fakeServer struct {
+	key   transaction.Key
+	req   *syntax.Message
+	resps []*syntax.Message
+	done  bool
+}
+
+func (s *fakeServer) Key() transaction.Key     { return s.key }
+func (s *fakeServer) State() transaction.State { return transaction.Proceeding }
+func (s *fakeServer) Request() *syntax.Message { return s.req }
+func (s *fakeServer) Respond(r *syntax.Message) error {
+	if s.done {
+		return transaction.ErrBadState
+	}
+	s.resps = append(s.resps, r)
+	return nil
+}
+func (s *fakeServer) codes() []int {
+	var out []int
+	for _, r := range s.resps {
+		out = append(out, r.StatusCode)
+	}
+	return out
+}
+
+type fakeClient struct {
+	key transaction.Key
+	req *syntax.Message
+}
+
+func (c fakeClient) Key() transaction.Key     { return c.key }
+func (c fakeClient) State() transaction.State { return transaction.Proceeding }
+func (c fakeClient) Request() *syntax.Message { return c.req }
+
+type fakeTimer struct {
+	w       *fakeSched
+	at      time.Duration
+	fn      func()
+	stopped bool
+}
+
+func (t *fakeTimer) Stop() bool { s := !t.stopped; t.stopped = true; return s }
+
+type fakeSched struct {
+	now    time.Duration
+	timers []*fakeTimer
+}
+
+func (s *fakeSched) AfterFunc(d time.Duration, fn func()) shard.Timer {
+	t := &fakeTimer{w: s, at: s.now + d, fn: fn}
+	s.timers = append(s.timers, t)
+	return t
+}
+
+func (s *fakeSched) adv(d time.Duration) {
+	end := s.now + d
+	for {
+		sort.SliceStable(s.timers, func(i, j int) bool { return s.timers[i].at < s.timers[j].at })
+		var next *fakeTimer
+		for _, t := range s.timers {
+			if !t.stopped && t.at <= end {
+				next = t
+				break
+			}
+		}
+		if next == nil {
+			break
+		}
+		next.stopped = true
+		s.now = next.at
+		next.fn()
+	}
+	s.now = end
+}
+
+// ---- rig ----
+
+const me = "10.0.0.1:5060"
+
+type rig struct {
+	t     *testing.T
+	p     *Proxy
+	st    *fakeStack
+	sched *fakeSched
+	route []Target
+	code  int
+}
+
+func newRig(t *testing.T, mod func(*Config)) *rig {
+	g := &rig{t: t, st: &fakeStack{}, sched: &fakeSched{}}
+	cfg := Config{Ifaces: []Iface{{Proto: transport.ProtoUDP, SentBy: me}}, Domains: []string{"example.com"}, RecordRoute: true,
+		Locator: resolve.New(resolve.Config{DNS: &resolve.Client{}, Transports: []string{resolve.UDP, resolve.TCP}}),
+		Route:   func(*syntax.Message) ([]Target, int) { return g.route, g.code }}
+	if mod != nil {
+		mod(&cfg)
+	}
+	g.p = New(cfg, g.st, g.sched)
+	return g
+}
+
+func uri(s string) syntax.URI {
+	u, err := syntax.ParseURI(s)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
+func parse(t *testing.T, s string) *syntax.Message {
+	t.Helper()
+	m, err := syntax.ParseMessage([]byte(strings.ReplaceAll(s, "\n", "\r\n")), syntax.Limits{})
+	if err != nil {
+		t.Fatalf("parse: %v\n%s", err, s)
+	}
+	return m
+}
+
+var cseqN = 0
+
+func (g *rig) req(method, ruri, extra string) *syntax.Message {
+	cseqN++
+	mf := "Max-Forwards: 70\n"
+	if strings.Contains(extra, "Max-Forwards") {
+		mf = ""
+	}
+	s := fmt.Sprintf("%s %s SIP/2.0\nVia: SIP/2.0/UDP 10.0.0.9:5060;branch=z9hG4bKup%d\n%sFrom: <sip:alice@x>;tag=a1\nTo: <sip:bob@example.com>\nCall-ID: c-%d@x\nCSeq: 1 %s\nContact: <sip:alice@10.0.0.9>\n%sContent-Length: 0\n\n",
+		method, ruri, cseqN, mf, cseqN, method, extra)
+	return parse(g.t, s)
+}
+
+// in hands a request to the proxy as the stack would.
+func (g *rig) in(m *syntax.Message) *fakeServer {
+	v, _ := m.Via()
+	s := &fakeServer{key: transaction.Key{Branch: v[0].Branch(), Method: m.Method}, req: m}
+	g.p.OnRequest(s, m)
+	return s
+}
+
+// resp is the response of the branch's peer to its request.
+func (g *rig) resp(s *sent, code int, extra string) {
+	r := syntax.NewResponse(s.req, code, "")
+	if code > 100 {
+		r.EnsureToTag(fmt.Sprintf("t%d", len(s.ref.Branch)))
+	}
+	for _, h := range strings.Split(extra, "\n") {
+		if k, v, ok := strings.Cut(h, ": "); ok {
+			r.Headers.Add(k, v)
+		}
+	}
+	g.p.OnResponse(fakeClient{key: transaction.Key{Branch: s.ref.Branch, Method: s.req.Method}, req: s.req}, r)
+}
+
+func (g *rig) end(s *sent) {
+	g.p.OnTerminated(fakeClient{key: transaction.Key{Branch: s.ref.Branch, Method: s.req.Method}})
+}
+
+func hdr(m *syntax.Message, h string) string { v, _ := m.Headers.Get(h); return v }
+
+// ---- tests ----
+
+// A request for our domain goes to the policy's target: Request-URI, one
+// less Max-Forwards, Record-Route, our Via with a loop tag; 100 stays here,
+// 180 and 200 go up; the ACK and BYE follow the route (stateless ACK).
+// req: PRX-004, PRX-005, PRX-007, PRX-009, PRX-013, PRX-017
+func TestForward(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:bob@10.0.0.2:5070")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	if len(g.st.sent) != 1 {
+		t.Fatalf("sent %d", len(g.st.sent))
+	}
+	out := g.st.sent[0]
+	if out.req.RequestURI.String() != "sip:bob@10.0.0.2:5070" || hdr(out.req, "Max-Forwards") != "69" ||
+		hdr(out.req, "Record-Route") != "<sip:"+me+";lr>" || hdr(out.req, "Max-Breadth") != "60" {
+		t.Fatalf("forwarded:\n%s", out.req.Bytes())
+	}
+	if out.hop.Dst.Remote.String() != "10.0.0.2:5070" || out.hop.Tag == "" || out.hop.SentBy != me {
+		t.Fatalf("hop %+v", out.hop)
+	}
+	g.resp(out, 100, "")
+	g.resp(out, 180, "")
+	g.resp(out, 200, "")
+	g.resp(out, 200, "") // retransmission through the accepted transaction
+	if c := s.codes(); fmt.Sprint(c) != "[180 200 200]" {
+		t.Fatalf("up %v", c)
+	}
+	if v, _ := s.resps[1].Via(); len(v) != 1 || v[0].Host != "10.0.0.9" {
+		t.Fatalf("our Via left on the response: %v", v)
+	}
+	// the ACK for the 2xx, with our Record-Route as Route
+	ack := parse(t, "ACK sip:bob@10.0.0.2:5070 SIP/2.0\nVia: SIP/2.0/UDP 10.0.0.9:5060;branch=z9hG4bKack1\nMax-Forwards: 70\nRoute: <sip:"+me+";lr>\nFrom: <sip:alice@x>;tag=a1\nTo: <sip:bob@example.com>;tag=b\nCall-ID: c-ack@x\nCSeq: 1 ACK\nContent-Length: 0\n\n")
+	g.p.OnStray(transport.Inbound{Msg: ack})
+	if len(g.st.stateless) != 1 || g.st.statelessTo[0].Remote.String() != "10.0.0.2:5070" || g.st.stateless[0].Headers.Count("Route") != 0 {
+		t.Fatalf("ACK: %v", g.st.statelessTo)
+	}
+	if v, _ := g.st.stateless[0].Via(); len(v) != 2 || !g.p.ourVia(v[0]) {
+		t.Fatal("ACK without our Via")
+	}
+	g.p.OnStray(transport.Inbound{Msg: ack})
+	if hdr(g.st.stateless[0], "Via") != hdr(g.st.stateless[1], "Via") {
+		t.Fatal("ACK retransmission got another branch")
+	}
+	// a BYE from the callee to the caller's Contact, routed through us
+	bye := parse(t, "BYE sip:alice@10.0.0.9 SIP/2.0\nVia: SIP/2.0/UDP 10.0.0.2:5070;branch=z9hG4bKbye1\nMax-Forwards: 70\nRoute: <sip:"+me+";lr>\nFrom: <sip:bob@example.com>;tag=b\nTo: <sip:alice@x>;tag=a1\nCall-ID: c-bye@x\nCSeq: 2 BYE\nContent-Length: 0\n\n")
+	bs := g.in(bye)
+	if len(g.st.sent) != 2 || g.st.sent[1].hop.Dst.Remote.String() != "10.0.0.9:5060" || g.st.sent[1].req.Headers.Count("Record-Route") != 0 {
+		t.Fatalf("BYE: %+v", g.st.sent[1].hop)
+	}
+	g.resp(g.st.sent[1], 200, "")
+	if fmt.Sprint(bs.codes()) != "[200]" {
+		t.Fatal(bs.codes())
+	}
+	// contexts go when their transactions end
+	g.end(out)
+	g.p.OnTerminated(s)
+	g.end(g.st.sent[1])
+	if g.p.Contexts() != 0 || g.p.Stats().Contexts.Load() != 0 {
+		t.Fatalf("contexts %d", g.p.Contexts())
+	}
+	if g.p.Stats().Absorbed100.Load() != 1 || g.p.Stats().Stateless.Load() != 2 {
+		t.Fatal("counters")
+	}
+}
+
+// §16.3 checks and the refusals of the proxy itself.
+// req: PRX-001, PRX-015, PRX-018
+func TestValidate(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.MaxContexts = 1 })
+	g.route = []Target{{URI: uri("sip:bob@10.0.0.2")}}
+	m := g.req("INVITE", "sip:bob@example.com", "")
+	m.RequestURI = syntax.URI{Scheme: "urn", Opaque: "x"}
+	cases := []struct {
+		m    *syntax.Message
+		want int
+	}{
+		{m, 416},
+		{g.req("INVITE", "sip:bob@example.com", "Max-Forwards: 0\n"), 483},
+		{g.req("OPTIONS", "sip:bob@example.com", "Max-Forwards: 0\n"), 200},
+		{g.req("INVITE", "sip:bob@example.com", "Proxy-Require: foo\n"), 420},
+		{g.req("INVITE", "sip:bob@example.com", "Max-Breadth: 0\n"), 440},
+		{g.req("INVITE", "sip:bob@example.com", ""), 0}, // takes the only context
+		{g.req("INVITE", "sip:bob@example.com", ""), 503},
+	}
+	for i, c := range cases {
+		s := g.in(c.m)
+		got := 0
+		if len(s.resps) > 0 {
+			got = s.resps[0].StatusCode
+		}
+		if got != c.want {
+			t.Fatalf("case %d: %d, want %d", i, got, c.want)
+		}
+		if got == 420 && hdr(s.resps[0], "Unsupported") != "foo" {
+			t.Fatal("420 without Unsupported")
+		}
+		if got == 503 && hdr(s.resps[0], "Retry-After") == "" {
+			t.Fatal("503 without Retry-After")
+		}
+		if got > 100 {
+			if to, _ := s.resps[0].To(); to.Tag() == "" {
+				t.Fatalf("case %d: no To tag", i)
+			}
+		}
+	}
+	// no target: 480, or the policy's code
+	g2 := newRig(t, nil)
+	if s := g2.in(g2.req("INVITE", "sip:nobody@example.com", "")); fmt.Sprint(s.codes()) != "[480]" {
+		t.Fatal(s.codes())
+	}
+	g2.code = 404
+	if s := g2.in(g2.req("INVITE", "sip:nobody@example.com", "")); fmt.Sprint(s.codes()) != "[404]" {
+		t.Fatal(s.codes())
+	}
+	// an OPTIONS keepalive to the proxy itself
+	if s := g2.in(g2.req("OPTIONS", "sip:"+me, "")); fmt.Sprint(s.codes()) != "[200]" || len(g2.st.sent) != 0 {
+		t.Fatal(s.codes())
+	}
+}
+
+// Our Via with the same loop hash is a loop (482); with another (the
+// Request-URI changed) a spiral that goes on.
+// req: PRX-002
+func TestLoopAndSpiral(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:bob@10.0.0.2")}}
+	g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	first := g.st.sent[0].req
+	// the same request comes back to us unchanged: a loop
+	back := first.Clone()
+	back.RequestURI = uri("sip:bob2@example.com") // the next hop sent it back for another user
+	back.Headers.Prepend("Via", "SIP/2.0/UDP 10.0.0.7;branch=z9hG4bKother")
+	back.Headers.Set("Max-Forwards", "68")
+	s := g.in(back)
+	// the R-URI differs from the one first received, so it is a spiral
+	if len(s.resps) != 0 || len(g.st.sent) != 2 {
+		t.Fatalf("spiral refused: %v", s.codes())
+	}
+	loop := g.req("INVITE", "sip:bob@example.com", "")
+	loop.Headers.Add("Via", "SIP/2.0/UDP "+me+";branch=z9hG4bK0.0000000000000001."+loopHash(loop))
+	if s := g.in(loop); fmt.Sprint(s.codes()) != "[482]" {
+		t.Fatalf("loop: %v", s.codes())
+	}
+	if g.p.Stats().Loops482.Load() != 1 {
+		t.Fatal("not counted")
+	}
+}
+
+// Route handling: our Record-Route in the Request-URI (strict router before
+// us) is replaced by the last Route; our top Route goes; a strict router next
+// gets the Request-URI and the old one goes to the end of Route.
+// req: PRX-003, PRX-006
+func TestRoutes(t *testing.T) {
+	g := newRig(t, nil)
+	r := g.req("BYE", "sip:"+me, "Route: <sip:alice@10.0.0.9:5080>\n")
+	r.Headers.Set("To", "<sip:bob@example.com>;tag=b")
+	g.in(r)
+	if out := g.st.sent[0]; out.req.RequestURI.String() != "sip:alice@10.0.0.9:5080" || out.req.Headers.Count("Route") != 0 {
+		t.Fatalf("strict: %s", out.req.Bytes())
+	}
+	r = g.req("BYE", "sip:alice@10.0.0.9", "Route: <sip:"+me+";lr>, <sip:10.0.0.5:5090>, <sip:10.0.0.6;lr>\n")
+	r.Headers.Set("To", "<sip:bob@example.com>;tag=b")
+	g.in(r)
+	out := g.st.sent[1]
+	routes := out.req.Headers.Values("Route")
+	if out.req.RequestURI.String() != "sip:10.0.0.5:5090" || len(routes) != 2 || routes[1] != "<sip:alice@10.0.0.9>" ||
+		out.hop.Dst.Remote.String() != "10.0.0.5:5090" {
+		t.Fatalf("next strict router: %s %v %v", out.req.RequestURI, routes, out.hop.Dst)
+	}
+	r = g.req("BYE", "sip:alice@10.0.0.9", "Route: <sip:10.0.0.6:5095;lr>\n")
+	r.Headers.Set("To", "<sip:bob@example.com>;tag=b")
+	g.in(r)
+	if out := g.st.sent[2]; out.hop.Dst.Remote.String() != "10.0.0.6:5095" || out.req.RequestURI.String() != "sip:alice@10.0.0.9" {
+		t.Fatal("loose route")
+	}
+}
+
+// Parallel forking: same q at once, Max-Breadth shared; the first 2xx goes
+// up and cancels the rest; a later 2xx goes up too.
+// req: FRK-001, FRK-003, FRK-009, PRX-015
+func TestParallelFork(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}, {URI: uri("sip:b@10.0.0.3")}, {URI: uri("sip:c@10.0.0.4"), Q: 0.5}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", "Max-Breadth: 3\n"))
+	if len(g.st.sent) != 2 || hdr(g.st.sent[0].req, "Max-Breadth") != "2" || hdr(g.st.sent[1].req, "Max-Breadth") != "1" {
+		t.Fatalf("parallel group: %d", len(g.st.sent))
+	}
+	if g.st.sent[0].ref.Branch == g.st.sent[1].ref.Branch {
+		t.Fatal("same branch")
+	}
+	a, b := g.st.sent[0], g.st.sent[1]
+	g.resp(a, 180, "")
+	g.resp(b, 180, "")
+	g.resp(a, 200, "")
+	if fmt.Sprint(g.st.cancels) != "["+b.ref.Branch+"]" {
+		t.Fatalf("cancels %v", g.st.cancels)
+	}
+	g.resp(b, 200, "") // crossed the CANCEL: goes up as well
+	g.resp(b, 487, "")
+	if fmt.Sprint(s.codes()) != "[180 180 200 200]" || len(g.st.sent) != 2 {
+		t.Fatalf("up %v, sent %d (the q 0.5 target must not be tried)", s.codes(), len(g.st.sent))
+	}
+}
+
+// Serial forking by q: the next target after a failure; the answer is the
+// lowest class, 503 becomes 500; 6xx stops the search.
+// req: FRK-001, FRK-002, FRK-004, FRK-005, PRX-010, PRX-011
+func TestSerialFork(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:c@10.0.0.4"), Q: 0.2}, {URI: uri("sip:a@10.0.0.2"), Q: 0.9},
+		{URI: uri("sip:x@10.0.0.8;transport=sctp"), Q: 0.5}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	if len(g.st.sent) != 1 || g.st.sent[0].req.RequestURI.User != "a" {
+		t.Fatal("q order")
+	}
+	g.resp(g.st.sent[0], 503, "")
+	// the sctp target cannot go (503 of our own), so c is next
+	if len(g.st.sent) != 2 || g.st.sent[1].req.RequestURI.User != "c" {
+		t.Fatalf("next: %d", len(g.st.sent))
+	}
+	g.resp(g.st.sent[1], 486, "")
+	if fmt.Sprint(s.codes()) != "[486]" {
+		t.Fatalf("best %v", s.codes())
+	}
+	// only 503s: 500
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.resp(g.st.sent[2], 503, "")
+	if fmt.Sprint(s.codes()) != "[500]" {
+		t.Fatal(s.codes())
+	}
+	// 603 on the first: no more targets
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2"), Q: 1}, {URI: uri("sip:b@10.0.0.3"), Q: 0.5}}
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	n := len(g.st.sent)
+	g.resp(g.st.sent[n-1], 603, "")
+	if len(g.st.sent) != n || fmt.Sprint(s.codes()) != "[603]" {
+		t.Fatalf("after 603: sent %d, %v", len(g.st.sent)-n, s.codes())
+	}
+	// serial timeout: the group is cancelled and the next one starts
+	g3 := newRig(t, func(c *Config) { c.SerialTimeout = 5 * time.Second })
+	g3.route = []Target{{URI: uri("sip:a@10.0.0.2"), Q: 1}, {URI: uri("sip:b@10.0.0.3"), Q: 0.5}}
+	s = g3.in(g3.req("INVITE", "sip:bob@example.com", ""))
+	g3.resp(g3.st.sent[0], 180, "")
+	g3.sched.adv(5 * time.Second)
+	if len(g3.st.cancels) != 1 {
+		t.Fatal("no CANCEL at the serial timeout")
+	}
+	g3.resp(g3.st.sent[0], 487, "")
+	if len(g3.st.sent) != 2 {
+		t.Fatal("next group not started")
+	}
+	g3.resp(g3.st.sent[1], 200, "")
+	if fmt.Sprint(s.codes()) != "[180 200]" {
+		t.Fatal(s.codes())
+	}
+}
+
+// Parallel 6xx cancels the others; 401 and 407 challenges are merged.
+// req: FRK-004, FRK-005
+func TestChooseAndMerge(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}, {URI: uri("sip:b@10.0.0.3")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.resp(g.st.sent[0], 600, "")
+	if len(g.st.cancels) != 1 {
+		t.Fatal("6xx did not cancel")
+	}
+	g.resp(g.st.sent[1], 487, "")
+	if fmt.Sprint(s.codes()) != "[600]" {
+		t.Fatal(s.codes())
+	}
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.resp(g.st.sent[2], 401, "WWW-Authenticate: Digest realm=\"a\", nonce=\"1\"")
+	g.resp(g.st.sent[3], 407, "Proxy-Authenticate: Digest realm=\"b\", nonce=\"2\"")
+	r := s.resps[0]
+	if r.StatusCode != 401 || r.Headers.Count("WWW-Authenticate") != 1 || r.Headers.Count("Proxy-Authenticate") != 1 {
+		t.Fatalf("merged:\n%s", r.Bytes())
+	}
+	// table of the choice
+	for _, c := range []struct {
+		codes []int
+		want  int
+	}{{[]int{486, 302, 500}, 302}, {[]int{500, 404, 480}, 404}, {[]int{500, 603, 302}, 603}, {[]int{504, 503}, 504}} {
+		x := &rctx{p: g.p}
+		for _, code := range c.codes {
+			x.finals = append(x.finals, &final{resp: &syntax.Message{StatusCode: code}})
+		}
+		if got := x.best().resp.StatusCode; got != c.want {
+			t.Fatalf("%v: %d", c.codes, got)
+		}
+	}
+}
+
+// CANCEL from upstream: 200 to it, CANCEL on every branch, 487 goes up.
+// req: PRX-014
+func TestUpstreamCancel(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}, {URI: uri("sip:b@10.0.0.3")}}
+	inv := g.req("INVITE", "sip:bob@example.com", "")
+	s := g.in(inv)
+	g.resp(g.st.sent[0], 180, "")
+	cancel, _ := syntax.NewCANCEL(inv)
+	cs := &fakeServer{key: transaction.Key{Branch: s.key.Branch, Method: "CANCEL"}, req: cancel}
+	g.p.OnCancel(cs, s)
+	if fmt.Sprint(cs.codes()) != "[200]" || len(g.st.cancels) != 2 {
+		t.Fatalf("cancel: %v %v", cs.codes(), g.st.cancels)
+	}
+	g.resp(g.st.sent[0], 487, "")
+	g.p.OnTimeout(fakeClient{key: transaction.Key{Branch: g.st.sent[1].ref.Branch, Method: "INVITE"}}) // b never rang
+	if fmt.Sprint(s.codes()) != "[180 487]" {
+		t.Fatal(s.codes())
+	}
+	// a CANCEL for no INVITE here goes on by its Request-URI
+	other := g.req("CANCEL", "sip:bob@10.0.0.2", "")
+	g.p.OnCancel(&fakeServer{key: transaction.Key{Branch: "z9hG4bKx", Method: "CANCEL"}, req: other}, nil)
+	if last := g.st.sent[len(g.st.sent)-1]; last.req.Method != "CANCEL" || last.hop.Dst.Remote.String() != "10.0.0.2:5060" {
+		t.Fatal("stray CANCEL not forwarded")
+	}
+}
+
+// Timer C: a branch that rings past it is cancelled; each 1xx restarts it;
+// one that never answers counts as 408.
+// req: FRK-007, FRK-002
+func TestTimerC(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.TimerC = 3 * time.Minute })
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	b := g.st.sent[0]
+	g.resp(b, 180, "")
+	g.sched.adv(2 * time.Minute)
+	g.resp(b, 183, "")
+	g.sched.adv(2 * time.Minute)
+	if len(g.st.cancels) != 0 {
+		t.Fatal("1xx did not restart Timer C")
+	}
+	g.sched.adv(time.Minute + time.Second)
+	if len(g.st.cancels) != 1 {
+		t.Fatal("no CANCEL at Timer C")
+	}
+	g.resp(b, 487, "")
+	if fmt.Sprint(s.codes()) != "[180 183 487]" {
+		t.Fatal(s.codes())
+	}
+	// silence: Timer C counts as 408, the next target goes
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2"), Q: 1}, {URI: uri("sip:b@10.0.0.3"), Q: 0.5}}
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.sched.adv(3*time.Minute + time.Second)
+	if len(g.st.sent) != 3 {
+		t.Fatal("no next target after a silent branch")
+	}
+	g.resp(g.st.sent[2], 404, "")
+	if fmt.Sprint(s.codes()) != "[404]" {
+		t.Fatal(s.codes())
+	}
+}
+
+// A non-INVITE whose branches all time out gets no 408 from us (RFC 4320).
+// req: PRX-012
+func TestNoOwn408ForNonInvite(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s := g.in(g.req("OPTIONS", "sip:bob@example.com", ""))
+	g.p.OnTimeout(fakeClient{key: transaction.Key{Branch: g.st.sent[0].ref.Branch, Method: "OPTIONS"}})
+	if len(s.resps) != 0 {
+		t.Fatalf("sent %v", s.codes())
+	}
+	// an INVITE that times out does get 408
+	s = g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.p.OnTimeout(fakeClient{key: transaction.Key{Branch: g.st.sent[1].ref.Branch, Method: "INVITE"}})
+	if fmt.Sprint(s.codes()) != "[408]" {
+		t.Fatal(s.codes())
+	}
+}
+
+// Responses: our Via goes, a response with no Via left or a stray one not
+// ours is dropped; a stray one with our Via goes on by the next Via.
+// req: PRX-008
+func TestResponseVia(t *testing.T) {
+	g := newRig(t, nil)
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	out := g.st.sent[0]
+	r := syntax.NewResponse(out.req, 180, "")
+	r.Headers.SetValues("Via", r.Headers.Values("Via")[:1]) // only ours
+	g.p.OnResponse(fakeClient{key: transaction.Key{Branch: out.ref.Branch, Method: "INVITE"}}, r)
+	if len(s.resps) != 0 || g.p.Stats().StrayDropped.Load() != 1 {
+		t.Fatal("response with only our Via forwarded")
+	}
+	stray := syntax.NewResponse(out.req, 200, "")
+	g.p.OnStray(transport.Inbound{Msg: stray})
+	if len(g.st.stateless) != 1 || g.st.statelessTo[0].Remote.String() != "10.0.0.9:5060" {
+		t.Fatal("stray 2xx with our Via not sent on")
+	}
+	other := g.req("INVITE", "sip:x@y", "")
+	g.p.OnStray(transport.Inbound{Msg: syntax.NewResponse(other, 200, "")})
+	if len(g.st.stateless) != 1 || g.p.Stats().StrayDropped.Load() != 2 {
+		t.Fatal("stray not ours forwarded")
+	}
+}
+
+// Changing transport: two Record-Route values, the outbound one on top.
+// req: PRX-016
+func TestDoubleRecordRoute(t *testing.T) {
+	g := newRig(t, func(c *Config) {
+		c.Ifaces = []Iface{{Proto: transport.ProtoUDP, SentBy: me}, {Proto: transport.ProtoTCP, SentBy: "10.0.0.1:5060"}}
+	})
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2;transport=tcp")}}
+	g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	out := g.st.sent[0]
+	rr := out.req.Headers.Values("Record-Route")
+	if out.hop.Dst.Proto != transport.ProtoTCP || len(rr) != 2 || rr[0] != "<sip:10.0.0.1:5060;lr;transport=tcp>" || rr[1] != "<sip:"+me+";lr>" {
+		t.Fatalf("%v %v", out.hop.Dst.Proto, rr)
+	}
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	if n := g.st.sent[1].req.Headers.Count("Record-Route"); n != 1 {
+		t.Fatalf("same transport: %d", n)
+	}
+}
+
+// 3xx recursion by policy; the branch cap.
+// req: FRK-006, FRK-011
+func TestRecurseAndCap(t *testing.T) {
+	g := newRig(t, func(c *Config) { c.Recurse3xx = true })
+	g.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+	g.resp(g.st.sent[0], 302, "Contact: <sip:z@10.0.0.7>")
+	if len(g.st.sent) != 2 || g.st.sent[1].req.RequestURI.String() != "sip:z@10.0.0.7" {
+		t.Fatal("no recursion")
+	}
+	g.resp(g.st.sent[1], 200, "")
+	if fmt.Sprint(s.codes()) != "[200]" {
+		t.Fatal(s.codes())
+	}
+	g2 := newRig(t, func(c *Config) { c.Parallel = true })
+	g2.route = []Target{{URI: uri("sip:a@10.0.0.2")}}
+	s = g2.in(g2.req("INVITE", "sip:bob@example.com", ""))
+	g2.resp(g2.st.sent[0], 302, "Contact: <sip:z@10.0.0.7>")
+	if fmt.Sprint(s.codes()) != "[302]" {
+		t.Fatal("3xx without recursion")
+	}
+	for i := 0; i < 12; i++ {
+		g2.route = append(g2.route, Target{URI: uri(fmt.Sprintf("sip:u%d@10.0.1.%d", i, i+1))})
+	}
+	g2.in(g2.req("INVITE", "sip:bob@example.com", ""))
+	if n := len(g2.st.sent) - 1; n != 10 {
+		t.Fatalf("branches %d", n)
+	}
+}
+
+// req: PRX-024
+func TestCollect(t *testing.T) {
+	var names []string
+	(&Stats{}).Collect(func(name, _, _ string, _ float64, labels ...string) { names = append(names, name+fmt.Sprint(labels)) })
+	all := strings.Join(names, " ")
+	for _, n := range []string{"sip_proxy_forwarded_total", "sip_proxy_responses_total", "sip_proxy_branches_total", "sip_proxy_refused_total[code 482]",
+		"sip_proxy_refused_total[code 483]", "sip_proxy_refused_total[code 440]", "sip_proxy_contexts"} {
+		if !strings.Contains(all, n) {
+			t.Fatalf("%s missing in %s", n, all)
+		}
+	}
+}
+
+var _ = netip.Addr{}

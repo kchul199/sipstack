@@ -1,0 +1,21 @@
+# SBC 모드: docker-compose.yml 위에 겹쳐 쓴다 (LAB_SBC=1 ./up.sh 가 둘 다 쓴다).
+#
+#   소프트폰 --> [asterisk .10] --UDP 5060--> [sbc .30: kamailio + rtpengine] --UDP 5090--> [echobot .20]
+#                                                                      ^ sniffer 는 echobot 의 네트워크에서 SBC 구간을 캡처한다
+services:
+  sbc:
+    build:
+      context: .
+      dockerfile: Dockerfile.sbc
+    container_name: fieldlab-sbc
+    networks:
+      lab:
+        ipv4_address: 172.29.77.30
+    command: ["172.29.77.30", "172.29.77.10:5060", "172.29.77.20:5090"]
+
+  echobot:
+    depends_on: [sbc]
+
+  sniffer:
+    network_mode: "service:echobot"
+    depends_on: [echobot, sbc]

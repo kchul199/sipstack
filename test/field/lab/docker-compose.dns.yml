@@ -1,0 +1,34 @@
+# DNS 모드: docker-compose.yml 위에 겹쳐 쓴다 (LAB_DNS=1 ./up.sh). echobot 이 이름으로 1001 에 전화를 건다.
+#
+#   [echobot .20] --DNS--> [dns .53: dnsmasq]
+#        |  INVITE sip:1001@pbx.lab -> SRV 우선순위 10: .11 (없음, 32초 뒤 포기) -> 20: asterisk .10 -> 소프트폰 1001 이 울린다
+services:
+  dns:
+    build:
+      context: .
+      dockerfile: Dockerfile.dns
+    container_name: fieldlab-dns
+    networks:
+      lab:
+        ipv4_address: 172.29.77.53
+
+  echobot:
+    depends_on: [dns]
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -media-ip=${OUR_IP}
+      - -rtp-min=${RTP_MIN}
+      - -rtp-max=${RTP_MAX}
+      - -trusted-peers=${PBX_IP}/32
+      - -src-exempt=${PBX_IP}/32
+      - -session-expires=${SESSION_EXPIRES}
+      - -tone=${TONE_FRAMES}
+      - -jitter=${JITTER}
+      - -log=debug
+      - -stats=10s
+      - -shards=2
+      - -grace=5s
+      - -transfer=sip:1002@${PBX_IP}
+      - -call=sip:1001@pbx.lab
+      - -call-delay=${CALL_DELAY:-20s}
+      - -dns=172.29.77.53

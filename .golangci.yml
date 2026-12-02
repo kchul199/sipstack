@@ -1,0 +1,23 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - gosec
+  settings:
+    staticcheck:
+      checks: ["all", "-QF*", "-ST1000", "-ST1003", "-ST1020", "-ST1021", "-ST1022"]
+    gosec:
+      excludes:
+        - G115 # integer conversions: lengths and ports are range-checked where they come from outside (review P2-13)
+        - G104 # covered by errcheck
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [errcheck, gosec]
+      - path: ^(tools|test)/
+        linters: [errcheck, gosec]

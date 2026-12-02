@@ -1,0 +1,8 @@
+.git
+bin
+docs
+agents
+test/field/evidence
+test/field/env.sh
+**/*.pcap
+**/*.out

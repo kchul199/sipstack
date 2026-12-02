@@ -1,0 +1,68 @@
+# RFC 4475 / RFC 5118 test messages: expected result of syntax.ParseMessage.
+# columns: set<TAB>name<TAB>kind<TAB>error code (for err kinds)
+# kind: ok       parses without error
+#       okfixcl  parses once Content-Length is set to the real body length (the RFC text has a wrong value)
+#       err      is rejected with the given error code
+#       errfixcl is rejected with the given code after the same Content-Length fix
+#       either   the RFC allows both (liberal accept or reject); must not panic
+rfc4475	wsinv	ok
+rfc4475	intmeth	ok
+rfc4475	esc01	ok
+rfc4475	escnull	ok
+rfc4475	esc02	ok
+rfc4475	lwsdisp	ok
+rfc4475	longreq	ok
+rfc4475	dblreq	ok
+rfc4475	semiuri	ok
+rfc4475	transports	ok
+rfc4475	mpart01	ok
+rfc4475	unreason	ok
+rfc4475	noreason	ok
+rfc4475	badinv01	err	bad header value
+rfc4475	clerr	err	truncated body
+rfc4475	ncl	err	bad Content-Length
+rfc4475	scalar02	err	bad header value
+rfc4475	scalarlg	err	bad header value
+rfc4475	quotbal	err	bad header value
+rfc4475	ltgtruri	err	bad Request-URI
+rfc4475	lwsruri	either
+rfc4475	lwsstart	either
+rfc4475	trws	either
+rfc4475	escruri	either
+rfc4475	baddate	either
+rfc4475	regbadct	either
+rfc4475	badaspec	either
+rfc4475	baddn	err	bad header value
+rfc4475	badvers	err	bad version
+rfc4475	mismatch01	err	CSeq method mismatch
+rfc4475	mismatch02	err	CSeq method mismatch
+rfc4475	bigcode	err	bad status code
+rfc4475	badbranch	either
+rfc4475	insuf	err	missing header
+rfc4475	unkscm	err	unsupported URI scheme
+rfc4475	novelsc	err	unsupported URI scheme
+rfc4475	unksm2	ok
+rfc4475	bext01	ok
+rfc4475	invut	ok
+rfc4475	regaut01	ok
+rfc4475	multi01	errfixcl	bad header value
+rfc4475	mcl01	err	bad Content-Length
+rfc4475	bcast	ok
+rfc4475	zeromf	ok
+rfc4475	cparam01	ok
+rfc4475	cparam02	ok
+rfc4475	regescrt	ok
+rfc4475	sdp01	ok
+rfc4475	inv2543	ok
+rfc5118	ipv6-good	ok
+rfc5118	ipv6-bad	err	bad Request-URI
+rfc5118	port-ambiguous	ok
+rfc5118	port-unambiguous	ok
+rfc5118	via-received-param-with-delim	ok
+rfc5118	via-received-param-no-delim	ok
+rfc5118	ipv6-in-sdp	okfixcl
+rfc5118	mult-ip-in-header	ok
+rfc5118	mult-ip-in-sdp	okfixcl
+rfc5118	ipv4-mapped-ipv6	okfixcl
+rfc5118	ipv6-bug-abnf-3-colons	ok
+rfc5118	ipv6-correct-abnf-2-colons	ok
