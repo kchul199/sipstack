@@ -95,6 +95,21 @@ func TestReplacesIncoming(t *testing.T) {
 	if c := codes(tx); c[len(c)-1] != 400 {
 		t.Fatalf("two headers %v", c)
 	}
+	// an early dialog we received (we rang, not answered): 481 (§3; function review F11)
+	var early *Call
+	a.onInvite = func(c *Call) { early = c; _ = c.Ringing() }
+	etx := replInvite(t, "early-in", "bearly", "")
+	s.OnRequest(etx, etx.req)
+	if early == nil || codes(etx)[len(codes(etx))-1] != 180 {
+		t.Fatalf("early call %v", codes(etx))
+	}
+	etag, _ := last(etx).To()
+	tx = replInvite(t, "repl-early", "brepe", "early-in;to-tag="+etag.Tag()+";from-tag=ftag")
+	s.OnRequest(tx, tx.req)
+	if c := codes(tx); c[len(c)-1] != 481 {
+		t.Fatalf("early UAS dialog %v", c)
+	}
+	a.onInvite = func(c *Call) { _, _ = c.Accept("", nil) }
 	// the policy hook says no: 403
 	a.allow = false
 	tx = replInvite(t, "refused", "bref", repl)

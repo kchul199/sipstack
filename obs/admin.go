@@ -20,6 +20,7 @@ type Collector = func(emit func(name, kind, help string, value float64, labels .
 //	/healthz  200 while the process runs and has not reported a fatal fault
 //	/readyz   200 while it accepts new work, 503 while draining or not yet started
 //	/metrics  Prometheus text format
+//	/drain    POST: start the graceful stop (only when Drain is set)
 //
 // It holds no SIP data and never logs message content. Bind it to a loopback or
 // management address only; it has no authentication.
@@ -32,6 +33,9 @@ type Admin struct {
 	// NotReady, when set, is asked on every /readyz after Draining: a non-empty
 	// reason (overload, no media process, no bot engine) answers 503 (HAA-002).
 	NotReady func() string
+	// Drain, when set, serves POST /drain: it starts the graceful stop, as
+	// SIGTERM does (HAA-003 "or a management request"; function review F13).
+	Drain func()
 }
 
 // NewAdmin creates an Admin that is not ready until SetReady(true).
@@ -81,6 +85,18 @@ func (a *Admin) Handler() http.Handler {
 			_, _ = io.WriteString(w, "ready\n")
 		}
 	})
+	if a.Drain != nil {
+		mux.HandleFunc("/drain", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "POST only", http.StatusMethodNotAllowed)
+				return
+			}
+			a.Drain()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, "draining\n")
+		})
+	}
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = io.WriteString(w, a.Render())
@@ -89,9 +105,14 @@ func (a *Admin) Handler() http.Handler {
 }
 
 type sample struct {
+	suffix string // _bucket, _sum, _count of a histogram
 	labels string
 	value  float64
 }
+
+// Suffix is the label name a collector uses to give a histogram sample its
+// name suffix: emit(name, "histogram", help, v, obs.Suffix, "_bucket", "le", "0.1").
+const Suffix = "__suffix"
 
 type family struct {
 	kind, help string
@@ -107,7 +128,11 @@ func (a *Admin) Render() string {
 			f = &family{kind: kind, help: help}
 			fams[name] = f
 		}
-		f.samples = append(f.samples, sample{labelString(labels), value})
+		suffix := ""
+		if len(labels) >= 2 && labels[0] == Suffix {
+			suffix, labels = labels[1], labels[2:]
+		}
+		f.samples = append(f.samples, sample{suffix, labelString(labels), value})
 	}
 	for _, c := range a.collectors {
 		c(emit)
@@ -122,7 +147,7 @@ func (a *Admin) Render() string {
 		f := fams[n]
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", n, escapeHelp(f.help), n, f.kind)
 		for _, s := range f.samples {
-			fmt.Fprintf(&b, "%s%s %g\n", n, s.labels, s.value)
+			fmt.Fprintf(&b, "%s%s%s %g\n", n, s.suffix, s.labels, s.value)
 		}
 	}
 	return b.String()

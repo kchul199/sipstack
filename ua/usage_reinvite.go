@@ -121,7 +121,7 @@ func (r *reinvState) OnResponse(_ transaction.ClientTx, resp *syntax.Message) {
 	case r.done:
 	case code == 491:
 		r.own.ownerCount(evGlare)
-		if r.tries >= r.own.ownerMaxReinvites() {
+		if r.o.NoRetry || r.tries >= r.own.ownerMaxReinvites() {
 			r.finish(code, resp)
 			return
 		}

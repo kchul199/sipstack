@@ -411,6 +411,91 @@ func TestHoldAndSilence(t *testing.T) {
 	recv(t, g.agent, "BYE")
 }
 
+// quiet reads c for d and returns the messages starting with want.
+func quiet(c *net.UDPConn, want string, d time.Duration) int {
+	b := make([]byte, 8000)
+	n := 0
+	_ = c.SetReadDeadline(time.Now().Add(d))
+	for {
+		k, _, err := c.ReadFromUDP(b)
+		if err != nil {
+			return n
+		}
+		if strings.HasPrefix(string(b[:k]), want) {
+			n++
+		}
+	}
+}
+
+// A second 180 from the agent is not passed to the caller again (B2B-005;
+// function review F9).
+// req: B2B-005
+func TestNoSecond180(t *testing.T) {
+	g := newB2B(t, true)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 180, "", ""))
+	recv(t, g.caller, "SIP/2.0 180")
+	g.send(g.agent, from.String(), reply(bInv, 180, "", ""))
+	if n := quiet(g.caller, "SIP/2.0 180", 300*time.Millisecond); n != 0 {
+		t.Fatalf("second 180 passed on (%d)", n)
+	}
+}
+
+// A re-INVITE the other side answers with 491 gets 491 too; a resume after
+// hold reaches the other side as sendrecv (B2B-012; function review F9).
+// req: B2B-012
+func TestReinvite491AndResume(t *testing.T) {
+	g := newB2B(t, true)
+	_, _, ok, from := g.connect(t)
+	agentCT := "Contact: <sip:1002@" + g.agent.LocalAddr().String() + ">\r\nContent-Type: application/sdp\r\n"
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 3, toTag(ok), "", strings.Replace(sdpBody(30000, "sendonly"), "o=- 1 1", "o=- 1 2", 1)))
+	re, _ := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(re, 491, "", ""))
+	recv(t, g.caller, "SIP/2.0 491")
+	recv(t, g.agent, "ACK")
+	// hold, then resume
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 4, toTag(ok), "", strings.Replace(sdpBody(30000, "sendonly"), "o=- 1 1", "o=- 1 3", 1)))
+	re, _ = recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(re, 200, agentCT, strings.Replace(sdpBody(31000, "recvonly"), "o=- 1 1", "o=- 1 3", 1)))
+	h, _ := recv(t, g.caller, "SIP/2.0 200")
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("ACK", 4, toTag(h), "", ""))
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 5, toTag(ok), "", strings.Replace(sdpBody(30000, "sendrecv"), "o=- 1 1", "o=- 1 4", 1)))
+	re, _ = recv(t, g.agent, "INVITE")
+	if !strings.Contains(re, "a=sendrecv") || strings.Contains(re, "a=sendonly") {
+		t.Fatalf("resume not passed as sendrecv:\n%s", re)
+	}
+}
+
+// A 481 to a request passed to the other leg means that dialog is gone:
+// both legs end (B2B-010 "481"; function review F9).
+// req: B2B-010
+func TestOther481EndsBoth(t *testing.T) {
+	g := newB2B(t, true)
+	_, _, ok, from := g.connect(t)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 3, toTag(ok), "", strings.Replace(sdpBody(30000, "sendonly"), "o=- 1 1", "o=- 1 2", 1)))
+	re, _ := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(re, 481, "", ""))
+	recv(t, g.caller, "SIP/2.0 481")
+	recv(t, g.caller, "BYE")
+}
+
+// Over the leg limit no B leg is placed and the caller gets 503 with
+// Retry-After: our own overload, not mapped like a B failure (B2B-016;
+// function review F9).
+// req: B2B-016
+func TestLegLimit503(t *testing.T) {
+	g := newB2BWith(t, true, 0, func(c *Config) { c.MaxLegs = 1 }) // the A leg fills its shard
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	r, _ := recv(t, g.caller, "SIP/2.0 503")
+	if hdr(r, "Retry-After") == "" {
+		t.Fatalf("503 without Retry-After:\n%s", r)
+	}
+	if n := quiet(g.agent, "INVITE", 200*time.Millisecond); n != 0 {
+		t.Fatal("a B leg was placed over the limit")
+	}
+}
+
 // echo mode and a media failure
 func TestEchoAndMediaFailure(t *testing.T) {
 	g := newB2B(t, false)
@@ -607,6 +692,26 @@ func TestBotLostPolicy(t *testing.T) {
 	bye, bfrom := recv(t, g.caller, "BYE")
 	g.send(g.caller, bfrom.String(), reply(bye, 200, "", ""))
 	waitFor(t, "release media_error", func() bool { return g.media.has("release c-5-1 media_error") == 1 })
+}
+
+// VBG-007 policy: with BotHangupTarget set, a call whose bot hangs up is
+// bridged there; the agent answers and the legs bridge (D-38).
+// req: VBG-007
+func TestBotHangupPolicy(t *testing.T) {
+	g := botRig(t)
+	agent := g.agent.LocalAddr().String()
+	for _, x := range g.tus {
+		x.b.cfg.BotHangupTarget = "sip:1002@" + agent
+	}
+	g.connectBot(t)
+	g.event("call-1@x", "c-5-1", "bot_hangup", `{"reason":"done"}`)
+	inv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(inv, 200, "Contact: <sip:1002@"+agent+">\r\nContent-Type: application/sdp\r\n", sdpBody(31000, "sendrecv")))
+	recv(t, g.agent, "ACK")
+	waitFor(t, "bridge", func() bool { return g.media.has("bridge c-5-1 c-5-2") == 1 })
+	if g.media.has("release c-5-1") != 0 {
+		t.Fatal("the caller's leg ended")
+	}
 }
 
 // After an attended transfer fails (the caller's side rejects the REFER),

@@ -81,6 +81,10 @@ type call struct {
 	rec     *media.WAVRecorder     // the recording of this call's bridge (under Server.bmu)
 	digits  chan string            // send_dtmf from the bot, sent one digit at a time
 	quit    chan struct{}
+	// released: release ran (under Server.mu). alloc and openBot check it
+	// when they finish, so what they made is closed even when a release
+	// (orphan, sync) came in between (design review D4).
+	released bool
 }
 
 // Server is the media process.
@@ -111,6 +115,9 @@ func (s *Server) Calls() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.ca
 // SetDraining refuses new calls (alloc answers draining, so the signalling
 // process puts them on another media process, MCT-012) or takes them again.
 func (s *Server) SetDraining(on bool) { s.mu.Lock(); s.draining = on; s.mu.Unlock() }
+
+// Draining reports whether new calls are refused (/readyz).
+func (s *Server) Draining() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.draining }
 
 // Serve accepts signalling connections on l until it is closed.
 func (s *Server) Serve(l net.Listener) error {
@@ -388,7 +395,14 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 		return nil, &mctl.Error{Code: mctl.ErrNoPorts, Msg: err.Error()}
 	}
 	sess.SetHold(true) // nothing goes out before "send" (after the ACK)
+	s.mu.Lock()
+	if x.released { // a release came while the ports opened
+		s.mu.Unlock()
+		_ = sess.Close()
+		return nil, &mctl.Error{Code: mctl.ErrNoPorts, Msg: "released while allocating"}
+	}
 	x.s = sess
+	s.mu.Unlock()
 	lease := time.AfterFunc(s.cfg.Lease, func() {
 		s.mu.Lock()
 		started := x.started
@@ -481,8 +495,17 @@ func (s *Server) openBot(x *call, a *botArgs) *mctl.Error {
 		}
 		return &mctl.Error{Code: code, Msg: "bot engine: " + errText(err)}
 	}
-	go s.digitSender(x)
 	x.bot.Store(b)
+	s.mu.Lock()
+	gone := x.released
+	s.mu.Unlock()
+	if gone { // released while the bot connected: release did not see it
+		if b := x.bot.Swap(nil); b != nil {
+			b.End("caller_hangup", 0)
+		}
+		return &mctl.Error{Code: mctl.ErrBotUnavailable, Msg: "released while connecting"}
+	}
+	go s.digitSender(x)
 	return nil
 }
 
@@ -689,17 +712,19 @@ func (s *Server) release(x *call, reason string, code int) {
 		return
 	}
 	delete(s.calls, x.id)
+	x.released = true
+	sess, lease := x.s, x.lease
 	s.mu.Unlock()
 	if b := x.bot.Swap(nil); b != nil {
 		b.End(reason, code) // the bot hears why (VBG-007)
 	}
 	close(x.quit)
-	if x.lease != nil {
-		x.lease.Stop()
+	if lease != nil {
+		lease.Stop()
 	}
 	s.unbridge(x)
-	if x.s != nil {
-		st := &x.s.Stats
+	if sess != nil {
+		st := &sess.Stats
 		s.Stats.RxPackets.Add(st.RxPackets.Load())
 		s.Stats.RxBadPT.Add(st.RxBadPT.Load())
 		s.Stats.RxCN.Add(st.RxCN.Load())
@@ -708,7 +733,7 @@ func (s *Server) release(x *call, reason string, code int) {
 		if p := x.fare.Load(); p != nil {
 			s.Stats.FarewellFrames.Add(uint64(p.played() / media.FrameSamples))
 		}
-		_ = x.s.Close()
+		_ = sess.Close()
 	}
 	s.Stats.Releases.Add(1)
 }

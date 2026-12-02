@@ -111,6 +111,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	checkCommon(*shards, *logLevel)
 	lg := obs.Discard()
 	if *logLevel != "off" {
 		lvl := slog.LevelInfo
@@ -129,18 +130,18 @@ func main() {
 			if !strings.Contains(f, ":") {
 				f += ":53"
 			}
-			servers = append(servers, netip.MustParseAddrPort(f))
+			servers = append(servers, addrPort("-dns", f))
 		}
 	}
 	protos := []string{resolve.UDP}
-	listenAP := netip.MustParseAddrPort(*listen)
+	listenAP := addrPort("-listen", *listen)
 	ifaces := []proxy.Iface{{Proto: transport.ProtoUDP, SentBy: adv, Local: listenAP}}
 	mux := transport.NewMux()
-	udp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(*listen), Clock: clock.Real{}, Log: lg})
+	udp := transport.NewUDP(transport.UDPConfig{Listen: addrPort("-listen", *listen), Clock: clock.Real{}, Log: lg})
 	_ = mux.Add(udp, transport.ProtoUDP)
 	var tcp *transport.TCP
 	if *useTCP {
-		tcp = transport.NewTCP(transport.TCPConfig{Listen: netip.MustParseAddrPort(*listen)})
+		tcp = transport.NewTCP(transport.TCPConfig{Listen: addrPort("-listen", *listen)})
 		_ = mux.Add(tcp, transport.ProtoTCP)
 		protos = append(protos, resolve.TCP)
 		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTCP, SentBy: adv, Local: listenAP})
@@ -174,6 +175,7 @@ func main() {
 	var st *transaction.Stack
 	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
 	var fatal atomic.Bool // service review V7: /healthz fails after too many panics
+	sigSelf := make(chan os.Signal, 1)
 	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
 		Timers:      transaction.Config{MaxTransactions: *maxTx},
 		Fault:       transaction.FaultConfig{ShutdownAfter: *fatalPanics, ShutdownWindow: time.Minute, OnFatal: func() { fatal.Store(true) }},
@@ -187,14 +189,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stderr, "sipproxy listening on", udp.LocalAddr(), "tcp:", *useTCP, "routes:", len(tbl))
+	say("sipproxy listening on %s tcp: %v routes: %d", udp.LocalAddr(), *useTCP, len(tbl))
 	if *adminAddr != "" {
-		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect}
+		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect, res.Collect}
 		if tcp != nil {
 			cols = append(cols, tcp.Collect)
 		}
 		adm := obs.NewAdmin(cols...)
 		adm.Draining = st.Draining
+		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)
+			select {
+			case sigSelf <- syscall.SIGTERM:
+			default:
+			}
+		}
 		adm.SetReady(true)
 		go func() {
 			for range time.Tick(time.Second) {
@@ -206,17 +214,18 @@ func main() {
 		}()
 		go func() {
 			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
-				fmt.Fprintln(os.Stderr, "admin:", err)
+				say("admin: %v", err)
 			}
 		}()
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() { sig <- <-sigSelf }()
 	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), *drain)
 		n, _ := st.Drain(ctx)
 		cancel()
-		fmt.Fprintln(os.Stderr, "drained, transactions left:", n)
+		say("drained, transactions left: %d", n)
 	}
 	_ = st.Stop(context.Background())
 }
@@ -238,7 +247,7 @@ func runStateless(mux *transport.Mux, udp *transport.UDP, tcp *transport.TCP, cf
 		adm.SetReady(true)
 		go func() { _ = adm.Server(adminAddr).ListenAndServe() }()
 	}
-	fmt.Fprintln(os.Stderr, "sipproxy (stateless) starting")
+	say("sipproxy (stateless) starting")
 	if err := proxy.RunStateless(ctx, mux, s); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -257,3 +266,37 @@ func (s sendTo) Cancel(ref transaction.Ref, t transaction.TU, errFn func(error))
 func (s sendTo) SendStateless(m *syntax.Message, dst transport.Addr) error {
 	return (*s.st).SendStateless(m, dst)
 }
+
+// addrPort parses a host:port flag or ends the program with a clear message
+// (service review V9: these used to panic).
+func addrPort(name, v string) netip.AddrPort {
+	ap, err := netip.ParseAddrPort(v)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bad %s %q: want ip:port\n", name, v)
+		os.Exit(2)
+	}
+	return ap
+}
+
+// checkCommon refuses -shards below 1 and an unknown -log level.
+func checkCommon(shards int, logLevel string) {
+	if shards < 1 {
+		fmt.Fprintln(os.Stderr, "-shards must be 1 or more")
+		os.Exit(2)
+	}
+	switch logLevel {
+	case "off", "info", "debug":
+	default:
+		fmt.Fprintf(os.Stderr, "bad -log %q: off, info or debug\n", logLevel)
+		os.Exit(2)
+	}
+}
+
+// say writes an operational line (start, connections, drain) as JSON on
+// stderr, always, whatever -log says: log collectors parse one format and
+// the lab tools look for these texts (service review V12).
+var say = func(format string, a ...any) {
+	lifeLog.Info(fmt.Sprintf(format, a...))
+}
+
+var lifeLog = obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "main")

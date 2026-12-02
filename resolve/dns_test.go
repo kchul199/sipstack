@@ -100,12 +100,13 @@ func FuzzDNSMessage(f *testing.F) {
 // fakeServer answers on loopback UDP and TCP from fn. drop makes it stay
 // silent; spoof makes it send a reply with a wrong ID first.
 type fakeServer struct {
-	udp   *net.UDPConn
-	tcp   *net.TCPListener
-	fn    func(q *Message) *Message
-	drop  atomic.Bool
-	spoof atomic.Bool
-	tcps  atomic.Int32
+	udp    *net.UDPConn
+	tcp    *net.TCPListener
+	fn     func(q *Message) *Message
+	drop   atomic.Bool
+	spoof  atomic.Bool
+	wrongQ atomic.Bool // first send an answer with the right ID for another question
+	tcps   atomic.Int32
 }
 
 func newFakeServer(t *testing.T, fn func(q *Message) *Message) *fakeServer {
@@ -136,6 +137,11 @@ func newFakeServer(t *testing.T, fn func(q *Message) *Message) *fakeServer {
 			if s.spoof.Load() {
 				bad := *r
 				bad.ID++
+				_, _ = u.WriteToUDP(encode(&bad), from)
+			}
+			if s.wrongQ.Load() {
+				bad := *r
+				bad.Question.Name = "evil.example."
 				_, _ = u.WriteToUDP(encode(&bad), from)
 			}
 			_, _ = u.WriteToUDP(encode(r), from)
@@ -193,6 +199,19 @@ func TestClientChecksAnswerAndRetriesOverTCP(t *testing.T) {
 	m, err = c2.Query(context.Background(), "a.example", TypeA)
 	if err != nil || m.Truncated || s2.tcps.Load() != 1 || c2.Stats.Truncated.Load() != 1 {
 		t.Fatalf("TCP retry: %v %+v tcp=%d", err, m, s2.tcps.Load())
+	}
+}
+
+// A reply with our ID but another question is not taken (RFC 5452 §4.1;
+// function review F10: only the ID was tested).
+// req: RSV-023
+func TestClientChecksQuestion(t *testing.T) {
+	s := newFakeServer(t, aRecord)
+	s.wrongQ.Store(true)
+	c := &Client{Servers: []netip.AddrPort{s.addr()}, Timeout: time.Second}
+	m, err := c.Query(context.Background(), "a.example", TypeA)
+	if err != nil || len(m.Answers) != 1 || m.Question.Name != canonical("a.example") || c.Stats.Spoofed.Load() != 1 {
+		t.Fatalf("%v %+v spoofed=%d", err, m, c.Stats.Spoofed.Load())
 	}
 }
 

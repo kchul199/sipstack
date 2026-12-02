@@ -3,6 +3,7 @@ package b2b
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"sipstack/internal/shard"
@@ -54,6 +55,9 @@ type Config struct {
 	// bridge transfer) when its bot engine is lost mid-call; empty: the call
 	// ends with BYE (VBG-010 policy, function review F4).
 	BotLostTarget string
+	// BotHangupTarget, when set, is where a call goes (bridged) when its bot
+	// ends the session; empty: the call ends with BYE (VBG-007, D-38).
+	BotHangupTarget string
 }
 
 // B2B joins incoming calls to outgoing ones. It is the ua.Handler of one shard.
@@ -625,7 +629,7 @@ func (b *B2B) ringLimit(st *state, oc *ua.OutCall, aCallID string) {
 // with the bot, which hears the result (VBG-006).
 func (b *B2B) bFailed(st *state, code int, reason string) {
 	if !st.botBridge || !st.answered() {
-		b.fail(st, aStatus(code), reason)
+		b.fail(st, code, reason)
 		return
 	}
 	st.p.Set(st.p.B, Ended, reason, code) // design review D2
@@ -691,7 +695,11 @@ func (b *B2B) fail(st *state, code int, reason string) {
 		return
 	}
 	if !st.a.Final() {
-		_ = st.a.Reject(code)
+		if code == 503 { // our own overload (leg limit, no media): the caller may retry elsewhere (B2B-016)
+			_ = st.a.RejectWith(503, [2]string{"Retry-After", "5"})
+		} else {
+			_ = st.a.Reject(code)
+		}
 	}
 	b.lg(st).Info("b2b: call failed", "code", code, "reason", reason)
 	b.finish(st)
@@ -791,17 +799,15 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 	case "rx_silence":
 		st.endReason = "rx_timeout"
 		b.hangupBoth(st, "no media on "+mid)
-	case "bot_hangup": // VBG-007: the bot ends the call
+	case "bot_hangup": // VBG-007: the bot ends the call; to BotHangupTarget if set
+		if b.lastResort(st, b.cfg.BotHangupTarget) {
+			return
+		}
 		st.endReason = "bot_hangup"
 		b.hangupBoth(st, "bot hangup")
 	case "bot_lost": // VBG-010: policy: to BotLostTarget if set, else end the call without notice
-		if t := b.cfg.BotLostTarget; t != "" && st.b == nil && !st.botBridge && st.answered() {
-			st.botLost = true
-			raw, _ := json.Marshal(map[string]string{"target": t, "mode": "bridge"})
-			b.botTransfer(st, raw)
-			if st.botBridge {
-				return
-			}
+		if b.lastResort(st, b.cfg.BotLostTarget) {
+			return
 		}
 		st.endReason = "media_error"
 		b.hangupBoth(st, "bot lost")
@@ -1041,7 +1047,23 @@ func (h *bHandler) OnFailed(_ *ua.OutCall, code int, reason string) {
 		code = 408 // no answer from B, or it rang too long (B2B-015)
 		st.ringOut = false
 	}
-	h.b.bFailed(st, code, "b: "+reason) // the status goes to A (B2B-007), mapped by aStatus
+	if !st.botBridge || !st.answered() {
+		code = aStatus(code) // B's status for A (B2B-007); the bot hears B's own code
+	}
+	h.b.bFailed(st, code, "b: "+reason)
+}
+
+// lastResort bridges a call whose bot is gone (it hung up or was lost) to
+// target, if one is set; it reports whether the bridge is under way. If it
+// then fails the call ends (no bot to go back to).
+func (b *B2B) lastResort(st *state, target string) bool {
+	if target == "" || st.b != nil || st.botBridge || !st.answered() {
+		return false
+	}
+	st.botLost = true
+	raw, _ := json.Marshal(map[string]string{"target": target, "mode": "bridge"})
+	b.botTransfer(st, raw)
+	return st.botBridge
 }
 
 // lg is the logger for one pair: the A leg's Call-ID and the media call ID
@@ -1184,10 +1206,14 @@ func (b *B2B) OnReinvite(r *ua.Reinvite) {
 		}
 		if code < 200 || code >= 300 {
 			otherNeg.Rollback()
+			gone := code == 481 || code == 408 || code == 0 // the other dialog is gone or unreachable (RFC 3261 §12.2.1.2)
 			if code == 0 {
 				code = 500
 			}
 			_ = r.Reject(code) // 491 stays 491 (B2B-012)
+			if gone {
+				b.hangupBoth(st, fmt.Sprintf("other leg: %d to a re-INVITE", code)) // B2B-010
+			}
 			return
 		}
 		ans, err := ua.TakeAnswer(otherNeg, resp)
@@ -1201,7 +1227,7 @@ func (b *B2B) OnReinvite(r *ua.Reinvite) {
 			b.cfg.Media.Update(myMid, so.remote, so.pt, so.dtmf, holding(so.dir))
 		}
 	}
-	opts := ua.ReinviteOpts{ContentType: ua.SDPType, Body: offer.Bytes()}
+	opts := ua.ReinviteOpts{ContentType: ua.SDPType, Body: offer.Bytes(), NoRetry: true} // 491 goes back at once (B2B-012)
 	if fromA {
 		if err := st.b.Reinvite(opts, done); err != nil {
 			otherNeg.Rollback()

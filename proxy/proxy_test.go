@@ -951,3 +951,14 @@ func TestSelfOnWildcard(t *testing.T) {
 		}
 	}
 }
+
+// Defaults: Timer C 185 s (more than 3 minutes, §16.6 11), Max-Breadth 60,
+// 10 branches, 5000 contexts per shard (function review F12).
+// req: FRK-007, PRX-015, FRK-011, PRX-018
+func TestConfigDefaults(t *testing.T) {
+	var c Config
+	c.defaults()
+	if c.TimerC != 185*time.Second || c.MaxBreadth != 60 || c.MaxBranches != 10 || c.MaxContexts != 5000 {
+		t.Fatalf("%+v", c)
+	}
+}

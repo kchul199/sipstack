@@ -257,3 +257,14 @@ func TestHeartbeatDeath(t *testing.T) {
 		t.Fatal("silent peer not detected")
 	}
 }
+
+// The default timing (D-29): heartbeat every second, the peer counts as gone
+// after 3 s of silence, a command waits 500 ms (function review F12).
+// req: MCT-008, MCT-004
+func TestDefaults(t *testing.T) {
+	var c Config
+	c.defaults()
+	if c.Heartbeat != time.Second || c.Dead != 3*time.Second || c.Timeout != 500*time.Millisecond {
+		t.Fatalf("%+v", c)
+	}
+}

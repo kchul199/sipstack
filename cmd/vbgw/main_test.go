@@ -1,6 +1,13 @@
 package main
 
-import "testing"
+import (
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"sipstack/b2b"
+)
 
 // req: HAA-001, HAA-002
 func TestNotReady(t *testing.T) {
@@ -41,5 +48,54 @@ func TestCheckPeers(t *testing.T) {
 		if err := checkPeers(c.listen, c.trusted, c.open); (err == nil) != c.ok {
 			t.Errorf("%+v: %v", c, err)
 		}
+	}
+}
+
+// The drain times are ordered soft <= hard <= agent (HAA-004).
+// req: HAA-004
+func TestStagesOrdered(t *testing.T) {
+	if d := stages(90*time.Second, 60*time.Second, 30*time.Second); d.soft != 60*time.Second || d.hard != 60*time.Second || d.agent != 60*time.Second {
+		t.Fatalf("%+v", d)
+	}
+	if d := stages(time.Minute, 2*time.Minute, 5*time.Minute); d != (drainStages{time.Minute, 2 * time.Minute, 5 * time.Minute}) {
+		t.Fatalf("%+v", d)
+	}
+}
+
+// The drain winds the stages in order while calls stay up, stops as soon as
+// none is left, and a second signal goes to the last stage at once (D-36;
+// function review F12).
+// req: HAA-004
+func TestWindStages(t *testing.T) {
+	d := drainStages{30 * time.Millisecond, 60 * time.Millisecond, 90 * time.Millisecond}
+	never := make(chan struct{})
+	var n atomic.Int64
+	n.Store(3)
+	calls := func() int { return int(n.Load()) }
+	wind := func(int) int { return calls() }
+	t0 := time.Now()
+	if got := windStages(t0, d, calls, wind, never); fmt.Sprint(got) != fmt.Sprint([]int{b2b.WindBot, b2b.WindHard, b2b.WindAgent}) {
+		t.Fatalf("all stages: %v", got)
+	}
+	if time.Since(t0) < d.agent {
+		t.Fatal("agent stage before its time")
+	}
+	// the calls end after the soft stage: nothing more is wound
+	n.Store(3)
+	wind = func(stage int) int {
+		if stage == b2b.WindBot {
+			n.Store(0)
+		}
+		return 1
+	}
+	if got := windStages(time.Now(), d, calls, wind, never); fmt.Sprint(got) != fmt.Sprint([]int{b2b.WindBot}) {
+		t.Fatalf("calls ended: %v", got)
+	}
+	// a second signal: straight to the agent stage
+	n.Store(3)
+	hurry := make(chan struct{})
+	close(hurry)
+	if got := windStages(time.Now(), drainStages{time.Hour, time.Hour, time.Hour}, calls, func(int) int { return 0 }, hurry); fmt.Sprint(got) != fmt.Sprint([]int{b2b.WindAgent}) {
+		t.Fatalf("hurry: %v", got)
 	}
 }

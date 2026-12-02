@@ -379,3 +379,13 @@ func TestCallIDShape(t *testing.T) {
 		t.Fatalf("traversal id: %v", err)
 	}
 }
+
+// Defaults: a port lease lasts 32 s (MCT-006), 1000 legs at most (function
+// review F12).
+// req: MCT-006
+func TestServerDefaults(t *testing.T) {
+	s := New(Config{})
+	if s.cfg.Lease != 32*time.Second || s.cfg.MaxCalls != 1000 {
+		t.Fatalf("lease %v, max %d", s.cfg.Lease, s.cfg.MaxCalls)
+	}
+}

@@ -66,7 +66,12 @@ type Config struct {
 	NegMax, NegDefault time.Duration
 	// MaxTTL caps a positive answer's lifetime (default 1 day), so one forged
 	// or mistaken answer cannot stay until restart (security review S4).
-	MaxTTL        time.Duration
+	MaxTTL time.Duration
+	// StaleFor lets an expired positive answer be used again for this long
+	// when no DNS server answers (RFC 8767 serve-stale; default 1 h, <0 off;
+	// service review V4): a DNS outage does not turn every call into 503
+	// once the TTLs run out.
+	StaleFor      time.Duration
 	FailHold      time.Duration
 	AllowLoopback bool
 	Now           func() time.Time
@@ -76,6 +81,7 @@ type Config struct {
 // Stats are the counters of a Resolver.
 type Stats struct {
 	Resolves, Numeric, CacheHits, Queries, Failed, Busy, RateLimited, Downgrades, Limited atomic.Uint64
+	Stale                                                                                 atomic.Uint64 // expired answers used while DNS failed (RFC 8767)
 }
 
 type entry struct {
@@ -125,6 +131,9 @@ func New(cfg Config) *Resolver {
 	defd(&cfg.NegMax, 300*time.Second)
 	defd(&cfg.NegDefault, 30*time.Second)
 	defd(&cfg.MaxTTL, 24*time.Hour)
+	if cfg.StaleFor == 0 {
+		cfg.StaleFor = time.Hour
+	}
 	defd(&cfg.FailHold, 30*time.Second)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -590,7 +599,13 @@ func (l *lookup) one(name string, t Type) ([]RR, string, error) {
 	r.Stats.Queries.Add(1)
 	m, err := r.cfg.DNS.Query(l.ctx, name, t)
 	if err != nil {
-		return nil, "", err // server trouble is not cached: the next request asks again
+		// server trouble is not cached: the next request asks again. Meanwhile
+		// a recently expired positive answer is better than none (RFC 8767)
+		if ok && e.err == nil && len(e.rrs) > 0 && r.cfg.StaleFor > 0 && now.Sub(e.expires) < r.cfg.StaleFor {
+			r.Stats.Stale.Add(1)
+			return cnameOf(e.rrs, name, t, nil)
+		}
+		return nil, "", err
 	}
 	e = r.entryFor(m, name, t, now)
 	r.store(key, e)
@@ -788,4 +803,27 @@ func (r *Resolver) LookupNetIP(ctx context.Context, network, host string) ([]net
 		return nil, &net.DNSError{Err: "no address", Name: host, IsNotFound: true}
 	}
 	return out, nil
+}
+
+// Collect reports the resolver's counters in the obs.Collector shape (/metrics,
+// service review V4).
+func (r *Resolver) Collect(emit func(name, kind, help string, value float64, labels ...string)) {
+	st := &r.Stats
+	for _, c := range []struct {
+		name, help string
+		v          uint64
+	}{
+		{"sip_resolve_total", "Resolve calls (RFC 3263).", st.Resolves.Load()},
+		{"sip_resolve_numeric_total", "Resolves of numeric URIs (no DNS).", st.Numeric.Load()},
+		{"sip_resolve_cache_hits_total", "DNS answers taken from the cache.", st.CacheHits.Load()},
+		{"sip_resolve_queries_total", "DNS queries sent.", st.Queries.Load()},
+		{"sip_resolve_failed_total", "Resolves that ended without a target.", st.Failed.Load()},
+		{"sip_resolve_stale_total", "Expired answers used while DNS failed (RFC 8767).", st.Stale.Load()},
+		{"sip_resolve_busy_total", "Lookups refused: all workers busy.", st.Busy.Load()},
+		{"sip_resolve_rate_limited_total", "Lookups refused by the rate limit.", st.RateLimited.Load()},
+		{"sip_resolve_limited_total", "Lookups stopped at the query limit.", st.Limited.Load()},
+		{"sip_resolve_downgrades_total", "Domains whose NAPTR records lost SIPS.", st.Downgrades.Load()},
+	} {
+		emit(c.name, "counter", c.help, float64(c.v))
+	}
 }
