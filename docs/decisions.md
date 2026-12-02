@@ -169,3 +169,16 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - SIGTERM 뒤 남은 호를 상태별로 정리한다: 응답 전 호는 즉시 503 + Retry-After(앞단이 다른 노드로), 봇 호는 봇에 `shutdown` 예고(봇 규격 v0.3 승인), 상담사와 브리지된 호는 REFER+Replaces로 장비에서 고객·상담사를 직접 잇고 vbgw는 빠진다(그 뒤 녹취·통계는 장비 쪽에만 남는 것을 받아들인다. 실제 장비·SBC의 Replaces 지원은 확인 필요).
 - 시간: soft 60초(봇 호에 안내 후 BYE), hard 120초(상담사 호 외 전부), 상담사 호 상한 5분. BYE에는 `Reason: SIP;cause=503;text="gateway shutdown"`.
 - 종료 안내: 기본 음성 하나(내장 차임, Mac에서 만든 한국어 음성 파일을 랩에 둠), `vbgw-media -farewell`로 바꾼다.
+
+## D-37 (게이트) M4 검수 반영에 따른 동작 변경 — 제안 2026-12-02, **승인 대기**
+- 근거: `review-m4.md`(에이전트 검수 다섯 관점, P1 25건 수정). 아래는 운영에서 보이는 동작이 바뀌는 것만 모았다. 리뷰어가 승인하면 "제안"을 "결정"으로 바꾼다.
+- 신뢰 경계:
+  - `vbgw`가 loopback이 아닌 주소에서 들으면 `-trusted-peers`가 필요하다(`-open`은 랩용, S3).
+  - `sipproxy -trusted-peers` 밖의 출처는 PAI가 지워지고, 다른 도메인으로 새 요청을 보내면 403을 받는다(`-relay`로 연다, S1·R5·F5, PAI-006).
+- 봇 전환 대상 허용 목록: 고객 쪽, `-agent`, `-bot-lost`, `-transfer-to`의 호스트만 허용한다. URI 헤더는 금지한다(S2).
+- B2BUA 상태 매핑(B2B-007의 "코드 표"): B 레그의 401/407은 A에 403으로, 503은 500으로 간다. 봇 전환 결과에는 원래 코드를 준다(R6).
+- 봇 엔진 유실 정책(VBG-010의 "설정 시 전환"): `vbgw -bot-lost <URI>`(F4). VBG-007(봇이 끊을 때 동작 설정)은 이번에 넣지 않았다. 넣을지 정해야 한다.
+- 종료: `vbgw-media -drain` 기본값을 120초에서 6분으로 바꾼다. 노드를 내릴 때 vbgw를 먼저 내린다(V1).
+- 장애 격리: `-fatal-panics`(기본 20/분)를 넘으면 `/healthz` 503, vbgw는 드레인 뒤 종료 코드 3(V7).
+- 시작 검증: `-agent` 이름에는 `-dns`가 필요하다(V4). `-media-ip`는 이 호스트의 유니캐스트 주소여야 한다(V2).
+- 반영: `operations-vbgw.md` 1장·1-1장·2장, `m4-gate.md` 3장, `architecture.md`.

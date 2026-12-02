@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -72,6 +73,14 @@ type Config struct {
 	MaxBranches   int           // branches of one request at most (default 10, FRK-011)
 	MaxContexts   int           // response contexts per shard (default 5000, PRX-018)
 	Locator       Locator
+	// TrustedPeers is the trust domain (RFC 3325): P-Asserted-Identity from a
+	// source outside it is removed, and none is sent to a next hop outside it
+	// (PAI-006, security review S1). Empty: nobody is trusted.
+	TrustedPeers []netip.Prefix
+	// Relay lets sources outside TrustedPeers send new requests to domains
+	// that are not ours. Off, such requests get 403: the proxy is not an open
+	// relay (security review S1). In-dialog requests are not affected.
+	Relay bool
 	// Post runs fn on the shard of callID (the locator answers on its own
 	// goroutine). Nil runs fn at once (tests).
 	Post  func(callID string, fn func()) error
@@ -103,11 +112,51 @@ func (c *Config) defaults() {
 	}
 }
 
+// trustedAddr reports whether a is inside TrustedPeers.
+func (p *Proxy) trustedAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, pre := range p.cfg.TrustedPeers {
+		if pre.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// admit applies the trust boundary to a new request from src (ok false:
+// source unknown) after preprocessing: an untrusted source loses its PAI and
+// may not use us as a relay. It returns the status to answer with, or 0.
+func (p *Proxy) admit(src netip.Addr, ok bool, req *syntax.Message) int {
+	if ok && p.trustedAddr(src) {
+		return 0
+	}
+	if req.Headers.Count("P-Asserted-Identity") > 0 {
+		req.Headers.Del("P-Asserted-Identity")
+		p.cfg.Stats.PAIStripped.Add(1)
+	}
+	to, _ := req.To()
+	if !p.cfg.Relay && to.Tag() == "" && req.Headers.Count("Route") == 0 && req.Method != "CANCEL" && req.Method != "ACK" && !p.ours(req.RequestURI) {
+		p.cfg.Stats.Relay403.Add(1)
+		return 403
+	}
+	return 0
+}
+
+// stripOut removes PAI from a request leaving for a hop outside TrustedPeers.
+func (p *Proxy) stripOut(req *syntax.Message, dst netip.AddrPort) {
+	if req.Headers.Count("P-Asserted-Identity") > 0 && !p.trustedAddr(dst.Addr()) {
+		req.Headers.Del("P-Asserted-Identity")
+		p.cfg.Stats.PAIStripped.Add(1)
+	}
+}
+
 // Stats are the proxy counters (PRX-024).
 type Stats struct {
 	Requests, Forwarded, Branches, Responses, Absorbed100 atomic.Uint64
 	Loops482, TooManyHops483, Breadth440, Overload503     atomic.Uint64
 	Local, Stateless, StrayDropped, Cancels               atomic.Uint64
+	Relay403, PAIStripped                                 atomic.Uint64 // trust boundary (security review S1)
+	NextServer                                            atomic.Uint64 // branches moved to the next DNS target (RFC 3263 §4.3)
 	Contexts                                              atomic.Int64
 }
 

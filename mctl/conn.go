@@ -51,7 +51,13 @@ var (
 	ErrDead    = errors.New("mctl: peer silent past the dead interval")
 	ErrClosed  = errors.New("mctl: connection closed")
 	ErrTimeout = errors.New("mctl: no response in time")
+	// ErrBusy: the send queue is full (the peer stopped reading); the
+	// connection is closed so its calls are cleaned up like a lost peer.
+	ErrBusy = errors.New("mctl: send queue full")
 )
+
+// sendQueue bounds the frames waiting for the writer goroutine.
+const sendQueue = 4096
 
 // Stats count connection events (MCT-014).
 type Stats struct {
@@ -87,6 +93,8 @@ type Conn struct {
 	Stats Stats
 
 	wmu     sync.Mutex
+	wq      chan *Msg   // frames for the writer goroutine once started
+	running atomic.Bool // start ran: sends go through wq
 	mu      sync.Mutex
 	pending map[uint64]chan *Msg
 	nextID  uint64
@@ -169,7 +177,7 @@ func Accept(nc net.Conn, cfg Config) (*Conn, error) {
 }
 
 func newConn(nc net.Conn, cfg Config) *Conn {
-	c := &Conn{cfg: cfg, nc: nc, pending: map[uint64]chan *Msg{}, closed: make(chan struct{})}
+	c := &Conn{cfg: cfg, nc: nc, pending: map[uint64]chan *Msg{}, closed: make(chan struct{}), wq: make(chan *Msg, sendQueue)}
 	c.last.Store(time.Now().UnixNano())
 	return c
 }
@@ -188,8 +196,27 @@ func (c *Conn) hello() *Msg {
 func (c *Conn) start() {
 	_ = c.nc.SetReadDeadline(time.Time{})
 	c.last.Store(time.Now().UnixNano())
+	c.running.Store(true)
+	go c.writeLoop()
 	go c.readLoop()
 	go c.heartbeat()
+}
+
+// writeLoop writes queued frames in order. A failed or timed-out write may
+// have left half a frame on the wire, so it ends the connection (design
+// review D3).
+func (c *Conn) writeLoop() {
+	for {
+		select {
+		case <-c.closed:
+			return
+		case m := <-c.wq:
+			if err := c.write(m); err != nil {
+				c.shut(err)
+				return
+			}
+		}
+	}
 }
 
 // Done is closed when the connection has ended.
@@ -225,7 +252,28 @@ func (c *Conn) shut(err error) {
 	})
 }
 
+// send queues m for the writer goroutine without waiting on the socket, so a
+// signalling shard never blocks on a media process that stopped reading
+// (design review D3). Before start (hello) it writes directly.
 func (c *Conn) send(m *Msg) error {
+	if !c.running.Load() {
+		return c.write(m)
+	}
+	select {
+	case <-c.closed:
+		return c.Err()
+	default:
+	}
+	select {
+	case c.wq <- m:
+		return nil
+	default:
+		c.shut(ErrBusy)
+		return ErrBusy
+	}
+}
+
+func (c *Conn) write(m *Msg) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	_ = c.nc.SetWriteDeadline(time.Now().Add(c.cfg.Dead))

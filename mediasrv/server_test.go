@@ -330,17 +330,52 @@ func TestBotMode(t *testing.T) {
 	}
 	waitUntil(t, "bot_transfer event", func() bool { return g.events("bot_transfer") == 1 })
 	g.do(t, "transfer_result", "c-3-1", map[string]any{"ok": false, "sip_code": 486})
-	waitUntil(t, "result at the bot", func() bool { r := e.Sessions()[0]; return len(r.Results) == 1 && r.Results[0].SIPCode == 486 })
+	waitUntil(t, "result at the bot", func() bool {
+		s := e.Sessions()
+		return len(s) > 0 && len(s[0].Results) == 1 && s[0].Results[0].SIPCode == 486
+	})
 	if r := e.Sessions()[0]; r.FramesIn < 15 || r.Digits != "9" {
 		t.Fatalf("at the bot: %d frames, digits %q", r.FramesIn, r.Digits)
 	}
 	g.do(t, "release", "c-3-1", map[string]any{"reason": "caller_hangup"})
-	waitUntil(t, "end at the bot", func() bool { r := e.Sessions()[0]; return r.End != nil && r.End.Reason == "caller_hangup" })
+	waitUntil(t, "end at the bot", func() bool {
+		s := e.Sessions()
+		return len(s) > 0 && s[0].End != nil && s[0].End.Reason == "caller_hangup"
+	})
 
 	g2 := newRig(t, Config{})
 	g2.do(t, "alloc", "c-3-1", nil)
 	err := g2.c.Do(context.Background(), "start", "c-3-1", map[string]any{"remote": paddr, "pt": 0, "mode": "bot"}, nil)
 	if code(err) != mctl.ErrBotUnavailable {
 		t.Fatalf("no bot engine: %v", err)
+	}
+}
+
+// req: MCT-007
+// A started call whose peer sends nothing raises rx_silence after
+// rx_timeout_s (design review D1: the session used to be made without the
+// timeout, so the event never came and a vanished peer was never reclaimed).
+func TestRxSilenceEvent(t *testing.T) {
+	g := newRig(t, Config{})
+	_, paddr := udp(t)
+	g.do(t, "alloc", "c-3-1", nil)
+	g.do(t, "start", "c-3-1", map[string]any{"remote": paddr, "pt": 0, "dtmf_pt": 101, "mode": "echo", "rx_timeout_s": 1})
+	g.do(t, "send", "c-3-1", map[string]any{"on": true})
+	waitUntil(t, "rx_silence", func() bool { return g.events("rx_silence") == 1 })
+	g.do(t, "release", "c-3-1", nil)
+}
+
+// A call ID is c-<epoch>-<number>: anything else is refused, so it cannot
+// name a recording outside RecordDir (security review S6).
+// req: MCT-002
+func TestCallIDShape(t *testing.T) {
+	for id, ok := range map[string]bool{"c-3-1": true, "c-3-../../x": false, "c-3-1/x": false, "c-x-1": false, "c-3": false} {
+		if _, got := epochOf(id); got != ok {
+			t.Errorf("%q: %v", id, got)
+		}
+	}
+	g := newRig(t, Config{RecordDir: t.TempDir()})
+	if err := g.c.Do(context.Background(), "alloc", "c-3-../../x", nil, nil); code(err) != mctl.ErrBadArgs {
+		t.Fatalf("traversal id: %v", err)
 	}
 }

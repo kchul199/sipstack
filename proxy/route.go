@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"hash/fnv"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"sipstack/internal/shard"
 	"sipstack/syntax"
 	"sipstack/transaction"
+	"sipstack/transport"
 )
 
 // request runs §16.3 to §16.5 for a new request and starts its branches.
@@ -43,6 +45,11 @@ func (p *Proxy) request(tx transaction.ServerTx, in *syntax.Message) {
 			return
 		}
 		breadth = n
+	}
+	src, known := srcOf(tx)
+	if code := p.admit(src, known, req); code != 0 {
+		_ = tx.Respond(p.local(in, code))
+		return
 	}
 	if breadth == 0 { // PRX-015: no breadth left for any branch
 		p.cfg.Stats.Breadth440.Add(1)
@@ -259,4 +266,12 @@ func nextHop(req *syntax.Message) syntax.URI {
 	req.RequestURI = top.URI
 	req.Headers.SetValues("Route", rest)
 	return top.URI
+}
+
+// srcOf is the address a server transaction's request came from.
+func srcOf(tx transaction.ServerTx) (netip.Addr, bool) {
+	if p, ok := tx.(interface{ Peer() transport.Addr }); ok {
+		return p.Peer().Remote.Addr(), true
+	}
+	return netip.Addr{}, false
 }

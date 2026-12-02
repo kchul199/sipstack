@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"strconv"
+	"time"
 
 	"sipstack/internal/shard"
 	"sipstack/resolve"
@@ -43,10 +44,13 @@ type branch struct {
 	sent      bool // the client transaction exists (or is posted)
 	live      bool // not terminated yet
 	prov      bool // a 1xx other than 100 came
+	trying    bool // any 1xx came, 100 included: the client transaction is in Proceeding
 	done      bool // final response (or made-up one) taken
 	cancelled bool
 	timerC    shard.Timer
 	breadth   int
+	base      *syntax.Message  // the request before its hop: Record-Route and PAI depend on the hop
+	alts      []resolve.Target // the DNS answer still to try, the current one first (rfc review R3)
 }
 
 // nextGroup starts the next serial group, or answers when there is none.
@@ -105,10 +109,26 @@ func (p *Proxy) start(b *branch) {
 		return
 	}
 	p.cfg.Locator.Lookup(hop, func(ts []resolve.Target, err error) {
-		if perr := p.cfg.Post(c.callID, func() { p.located(b, req, ts) }); perr != nil {
-			p.cfg.Log.Warn("proxy: locator answer lost (shard queue full)")
-		}
+		p.postLocated(c.callID, func() { p.located(b, req, ts) }, 0)
 	})
+}
+
+// postLocated hands the locator's answer to the shard. A full shard queue
+// is retried (every 50 ms, for up to 64*T1) instead of dropping the answer:
+// a dropped one left the branch, its context and a CANCEL waiting for 5
+// minutes (security review S5).
+func (p *Proxy) postLocated(callID string, fn func(), tries int) {
+	if err := p.cfg.Post(callID, fn); err == nil {
+		return
+	}
+	if tries == 0 {
+		p.cfg.Log.Warn("proxy: shard queue full, locator answer waits")
+	}
+	if tries >= 640 {
+		p.cfg.Log.Error("proxy: locator answer lost (shard queue full for 32 s)")
+		return
+	}
+	time.AfterFunc(50*time.Millisecond, func() { p.postLocated(callID, fn, tries+1) })
 }
 
 func (p *Proxy) located(b *branch, req *syntax.Message, ts []resolve.Target) {
@@ -120,18 +140,27 @@ func (p *Proxy) located(b *branch, req *syntax.Message, ts []resolve.Target) {
 		p.branchFinal(b, &final{resp: p.local(c.stx.Request(), 487), made: true})
 		return
 	}
-	var dst transport.Addr
-	ok := false
+	b.base = req
 	for _, t := range ts {
-		if proto, yes := p.supports(t.Transport); yes {
-			dst, ok = transport.Addr{Proto: proto, Remote: t.Addr}, true
-			break
+		if _, yes := p.supports(t.Transport); yes {
+			b.alts = append(b.alts, t)
 		}
 	}
-	if !ok {
+	if len(b.alts) == 0 {
 		p.branchFailed(b, 503) // PRX-011: no way there counts as 503
 		return
 	}
+	p.sendBranch(b)
+}
+
+// sendBranch sends the branch's request to its current target b.alts[0]
+// with a new client transaction.
+func (p *Proxy) sendBranch(b *branch) {
+	c := b.c
+	t := b.alts[0]
+	proto, _ := p.supports(t.Transport)
+	dst := transport.Addr{Proto: proto, Remote: t.Addr}
+	req := b.base.Clone()
 	out := p.iface(dst.Proto)
 	if p.cfg.RecordRoute && recordRoutes(req) {
 		in := p.iface(c.inProto())
@@ -140,17 +169,42 @@ func (p *Proxy) located(b *branch, req *syntax.Message, ts []resolve.Target) {
 		}
 		req.Headers.Prepend("Record-Route", rrValue(out))
 	}
+	p.stripOut(req, dst.Remote)                                                                  // PAI-006
 	ref, err := p.snd.SendHop(req, transaction.Hop{Dst: dst, SentBy: out.SentBy, Tag: c.tag}, p) // PRX-007
 	if err != nil {
-		p.branchFailed(b, 503)
+		if !p.nextTarget(b) {
+			p.branchFailed(b, 503)
+		}
 		return
 	}
 	b.ref, b.sent, b.live = ref, true, true
 	p.brs[ref.Branch] = b
 	p.cfg.Stats.Forwarded.Add(1)
-	if c.invite {
+	if c.invite && b.timerC == nil {
 		b.timerC = p.sched.AfterFunc(p.cfg.TimerC, func() { p.timerC(b) })
 	}
+}
+
+// nextTarget moves a branch that failed before any response (503,
+// transport error, timeout) to the next address of its DNS answer, with a
+// new transaction and branch (RFC 3263 §4.3, RSV-010; rfc review R3). It
+// reports whether there was one. The failed address is put last for a
+// while when the locator can do that.
+func (p *Proxy) nextTarget(b *branch) bool {
+	if b.trying || b.done || b.cancelled || len(b.alts) < 2 {
+		return false
+	}
+	if m, ok := p.cfg.Locator.(interface{ MarkFailed(resolve.Target) }); ok {
+		m.MarkFailed(b.alts[0])
+	}
+	if b.sent {
+		delete(p.brs, b.ref.Branch) // the old transaction ends on its own
+		b.sent, b.live = false, false
+	}
+	b.alts = b.alts[1:]
+	p.cfg.Stats.NextServer.Add(1)
+	p.sendBranch(b)
+	return true
 }
 
 // recordRoutes: initial requests that can make a dialog (or carry one).
@@ -194,10 +248,18 @@ func (p *Proxy) timerC(b *branch) {
 	if b.done {
 		return
 	}
-	if b.prov {
+	if b.trying {
+		// a provisional response (100 counts: §16.8 says "a provisional
+		// response") came: CANCEL it; its 487, or the transaction's cancel
+		// guard, ends the branch (rfc review R1: with only a 100 the branch
+		// used to get a made-up 408 and its transaction stayed in Proceeding)
 		p.cancelBranch(b)
 		return
 	}
+	// nothing came: behave as if a 408 came, and cancel the INVITE so a late
+	// 1xx is answered with CANCEL instead of ringing on (the transaction sends
+	// it on the first 1xx, or ends at Timer B)
+	p.cancelBranch(b)
 	p.branchFinal(b, &final{resp: p.local(b.c.stx.Request(), 408), made: true})
 }
 
@@ -213,6 +275,9 @@ func (p *Proxy) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
 		return
 	}
 	code := resp.StatusCode
+	if code < 200 {
+		b.trying = true
+	}
 	switch {
 	case code == 100: // PRX-009
 		p.cfg.Stats.Absorbed100.Add(1)
@@ -243,6 +308,9 @@ func (p *Proxy) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
 		}
 	default:
 		if b.done {
+			return
+		}
+		if code == 503 && p.nextTarget(b) { // RFC 3263 §4.3: the next server
 			return
 		}
 		if code >= 300 && code < 400 && p.cfg.Recurse3xx && p.recurse(c, resp) {
@@ -334,8 +402,16 @@ func (c *rctx) answer() {
 	}
 	c.answered = true
 	best := c.best()
+	if best == nil {
+		// no final response in the context (every branch recursed on a 3xx
+		// and the branch cap left no room): §16.7 step 6 says 408 (rfc review R2)
+		best = &final{resp: c.p.local(c.stx.Request(), 408), made: true}
+		if !c.invite {
+			best.made = false // not a timeout of ours: the client still waits
+		}
+	}
 	switch {
-	case best == nil, best.made && best.resp.StatusCode == 408 && !c.invite:
+	case best.made && best.resp.StatusCode == 408 && !c.invite:
 		// PRX-012: no 408 of ours to a non-INVITE (the client has given up)
 	default:
 		r := best.resp
@@ -419,6 +495,9 @@ func (p *Proxy) OnTimeout(tx transaction.Tx) {
 	if b == nil || tx.Key().Method == "CANCEL" {
 		return
 	}
+	if p.nextTarget(b) {
+		return
+	}
 	p.branchFinal(b, &final{resp: p.local(b.c.stx.Request(), 408), made: true})
 }
 
@@ -426,6 +505,9 @@ func (p *Proxy) OnTimeout(tx transaction.Tx) {
 func (p *Proxy) OnTransportError(tx transaction.Tx, err error) {
 	b := p.brs[tx.Key().Branch]
 	if b == nil || tx.Key().Method == "CANCEL" {
+		return
+	}
+	if p.nextTarget(b) {
 		return
 	}
 	p.branchFailed(b, 503)

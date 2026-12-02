@@ -8,13 +8,32 @@
 
 | 경로 | 200 | 503 |
 | --- | --- | --- |
-| `/healthz` | 프로세스가 돈다 | 치명 오류 보고 뒤(`OnFatal`, `operations-faults.md`) |
-| `/readyz` | 새 호를 받을 수 있다 | 본문이 원인: `draining`(SIGTERM 뒤), `no media process`(연결된 미디어 프로세스 0), `no bot engine`(봇 전용 모드에서 봇 엔진에 닿는 미디어 프로세스 0), `overloaded`(진행 중 호가 `-max-calls`의 90 % 이상) |
+| `/healthz` | 프로세스가 돈다 | 1분에 panic이 `-fatal-panics`(기본 20)회를 넘은 뒤(`OnFatal`, `operations-faults.md`). vbgw는 그때 스스로 드레인하고 종료 코드 3으로 끝난다. 감시자가 다시 띄운다 |
+| `/readyz` | 새 호를 받을 수 있다 | 본문이 원인: `draining`(SIGTERM 뒤), `no media process`(연결된 미디어 프로세스 0), `no bot engine`(봇 전용 모드에서 봇 엔진에 닿는 미디어 프로세스 0), `overloaded`(진행 중 호가 `-max-calls`의 90 % 이상), `media full or draining`(연결된 미디어 프로세스가 모두 드레인 중이거나 `-max-calls`에 닿음. 2초마다 폴링) |
 | `/metrics` | Prometheus 텍스트 | — |
 
 - 시작 순서(HAA-005): 미디어 프로세스 연결(최대 10초, 하나도 안 되면 종료 코드 1) → SIP 소켓 → `/readyz`. 봇 전용 모드(`-bot`, `-agent` 없음)에서는 미디어 프로세스가 첫 stats 질의(2초 주기)에 `bot: ok`로 답한 뒤에 200이 된다.
 - 봇 엔진 확인은 `vbgw-media -bot-probe`(기본 5초)의 TCP 연결 시험과 실제 호의 연결 결과다. 토큰 오류처럼 TCP는 되지만 세션이 거절되는 경우는 호가 실패해야(30초 보류) 드러난다. `vbgw-media -stats`의 `bot_auth_failed`를 감시한다.
 - 주요 지표: `vbgw_calls`, `vbgw_legs`, `vbgw_calls_refused_total`, `vbgw_b_failed_total{class}`, `vbgw_ring_timeouts_total`, `vbgw_orphans_total`, `vbgw_media_up`, `vbgw_media_busy{node}`, `vbgw_media_lost_calls_total`, `vbgw_media_failovers_total`, `vbgw_mctl_rtt{le}`(구간별, 누적 아님), `vbgw_mctl_timeouts_total`, 스택과 UDP 전송 지표.
+
+## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37)
+
+시작할 때 다음이 맞지 않으면 종료 코드 2와 이유 한 줄로 끝난다.
+
+| 프로세스 | 검사 | 바로잡기 |
+| --- | --- | --- |
+| `vbgw` | `-listen`이 loopback이 아닌데 `-trusted-peers`가 비어 있다 | PBX·SBC·앞단 주소를 `-trusted-peers`에 준다. 랩에서만 `-open` |
+| `vbgw` | `-agent` 호스트가 이름인데 `-dns`가 비어 있다 | `-dns`를 주거나 `-agent`에 IP를 쓴다 |
+| `vbgw-media` | `-media-ip`가 0.0.0.0, 멀티캐스트, 또는 이 호스트의 주소가 아니다 | 이 호스트의 유니캐스트 주소. SDP에 그대로 실린다 |
+| `vbgw-media` | `-listen`이 loopback이 아닌데 `-token`이 없다 | `-token`(vbgw는 `-media-token`) |
+
+봇이 요청하는 전환 대상은 다음 호스트만 허용한다: 고객 쪽(호를 보낸 장비의 Contact 호스트), `-agent`의 호스트, `-bot-lost`의 호스트, `-transfer-to`(쉼표로 구분)에 적은 호스트. 그 밖의 대상이나 URI 헤더(`?…`)가 붙은 대상은 거절하고, 봇에는 결과 403이 간다. `vbgw -stats`와 로그(`b2b: bot transfer refused`)에 남는다.
+
+봇 엔진이 통화 중에 끊기면(`bot_lost`) 기본은 BYE다. `-bot-lost sip:상담@pbx`를 주면 그 대상으로 브리지하고, 그것도 실패하면 BYE로 끝낸다(VBG-010).
+
+상담사(B 레그)의 실패 코드는 대부분 그대로 고객에게 간다. 다만 401/407은 403으로, 503은 500으로 바꾼다. 앞단이 우리 노드를 장애로 보지 않게 하기 위해서다.
+
+과부하와 공격 대비: `-max-tx`(샤드당 트랜잭션 상한, 0이면 기본 50000), `-src-rate`/`-src-burst`(출처별 초당 메시지), `-src-exempt`(제한하지 않을 PBX·SBC). 값은 `sizing.md`를 따른다.
 
 ## 2. 드레인과 종료 (HAA-003, HAA-004, D-36)
 
@@ -40,6 +59,8 @@
 기다리는 중 신호를 한 번 더 보내면 바로 5단계(모든 호 안내 후 BYE)로 간다. `SIGINT`(Ctrl-C)는 드레인 없이 바로 끝낸다. `-drain 0`이면 SIGTERM도 그렇다.
 
 종료 안내: `vbgw-media -farewell 파일.wav`(PCM 16비트, 모노, 8000 Hz, 15초 이하). 없거나 파일이 없으면 내장 차임(1초)을 쓴다. Mac에서 한국어 음성으로 만드는 법: `tools/make-farewell.sh`(기본 문구 "고객님, 시스템 점검으로 통화가 곧 종료됩니다. 잠시 후 다시 걸어 주시기 바랍니다. 감사합니다."). `vbgw-media`도 SIGTERM이면 새 호를 거절하고 호가 끝나기를 기다린다(`-drain`).
+
+**두 프로세스를 함께 내릴 때의 순서(M4 게이트 검수 V1):** vbgw에 먼저 SIGTERM을 보내고, vbgw가 끝난 뒤 vbgw-media를 내린다. 종료 안내는 미디어 프로세스가 재생하므로, 미디어가 먼저 끝나면 안내 없이 끊긴다. 같이 신호를 받는 배치(파드 하나, `docker compose stop`)에서도 안내가 나가도록 `vbgw-media -drain` 기본값은 6분이다. 이 값은 vbgw의 `-drain-agent`(5분)에 안내 15초와 여유를 더한 것이다. `-drain-agent`를 늘리면 이 값도 같이 늘린다.
 
 오케스트레이터 설정: 종료 유예(`terminationGracePeriodSeconds`, `docker stop -t`)를 `-drain-agent` + 30초 이상으로 둔다(기본값이면 5분 30초). 짧으면 안내와 BYE 전에 SIGKILL을 받는다. 상담사 호 넘기기(REFER + Replaces)는 장비·SBC가 Replaces를 받아야 한다. 받지 않으면 상담사 호는 상한까지 이어지다 안내 후 끝난다.
 
@@ -78,6 +99,8 @@ HTTP 감시(쿠버네티스 등): `readinessProbe`는 `/readyz`, `livenessProbe`
 ## 5. 잃는 것
 
 - vbgw 프로세스가 죽으면(SIGKILL, OOM, 장비 장애): 그 노드의 진행 중 호. BYE를 못 보내므로 상대(트렁크, 상담사)는 RTP 무음 감시나 세션 타이머로 정리한다. 미디어 프로세스는 mctl이 끊긴 뒤 임대 시간(32초) 안에 포트를 반납한다.
+- 상대가 BYE 없이 사라지면: 미디어 프로세스가 30초 무음 뒤 `rx_silence`를 올리고 vbgw가 호를 끝낸다(M4 게이트 검수 D1에서 고침).
+- 미디어 프로세스가 명령을 읽지 않으면: 쌓인 명령이 4096개를 넘을 때 vbgw가 그 연결을 끊고, 그 미디어의 호를 연결을 잃었을 때처럼 정리한다. SIP 처리는 막히지 않는다(검수 D3).
 - 드레인 시간이 지나면: 남은 호(안내 후 BYE). 상담사 호는 넘기기에 성공하면 잃지 않는다.
 - 미디어 프로세스가 죽으면: 그 프로세스의 호(BYE로 끝남). 다른 미디어 프로세스의 호는 그대로.
 - 봇 엔진이 죽으면: 그 엔진에 붙은 봇 호는 끝난다(`bot_lost`). 새 봇 호는 다른 엔진 주소로 간다(`-bot a,b`, 실패한 주소 30초 보류). 모든 주소가 안 되면 새 봇 호는 거절되고 봇 전용 노드는 `/readyz` 503.

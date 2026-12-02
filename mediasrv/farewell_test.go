@@ -85,14 +85,20 @@ func TestShutdownAndFarewell(t *testing.T) {
 	if out := g.do(t, "shutdown", "c-3-1", map[string]any{"deadline_ms": 60000}); out["bot"] != true {
 		t.Fatalf("shutdown %v", out)
 	}
-	waitUntil(t, "shutdown at the bot", func() bool { s := e.Sessions(); return s[0].Shutdown != nil && s[0].Shutdown.DeadlineMs == 60000 })
+	waitUntil(t, "shutdown at the bot", func() bool {
+		s := e.Sessions()
+		return len(s) > 0 && s[0].Shutdown != nil && s[0].Shutdown.DeadlineMs == 60000
+	})
 	time.Sleep(100 * time.Millisecond)
 	_, _ = count(peer, 50*time.Millisecond) // drain what the bot sent
 	out := g.do(t, "farewell", "c-3-1", nil)
 	if out["duration_ms"].(float64) != 1000 {
 		t.Fatalf("farewell %v", out)
 	}
-	waitUntil(t, "end at the bot", func() bool { r := e.Sessions()[0]; return r.End != nil && r.End.Reason == "gateway_shutdown" })
+	waitUntil(t, "end at the bot", func() bool {
+		s := e.Sessions()
+		return len(s) > 0 && s[0].End != nil && s[0].End.Reason == "gateway_shutdown"
+	})
 	loud := 0
 	buf := make([]byte, 2000)
 	_ = peer.SetReadDeadline(time.Now().Add(700 * time.Millisecond))

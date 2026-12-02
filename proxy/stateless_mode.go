@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
+	"net/netip"
 	"strconv"
 
 	"sipstack/internal/shard"
@@ -57,7 +58,7 @@ func (s *Stateless) OnMessage(in transport.Inbound) {
 		s.p.strayResponse(in.Msg) // ours on top: on by the next Via; else dropped (PRX-021)
 		return
 	}
-	s.request(in.Msg)
+	s.request(in.Msg, in.Src.Remote.Addr())
 }
 
 // OnConnClosed needs nothing: there is no state.
@@ -99,7 +100,7 @@ func (s *Stateless) answer(req *syntax.Message, code int, extra ...string) {
 	s.p.sendUp(r)
 }
 
-func (s *Stateless) request(in *syntax.Message) {
+func (s *Stateless) request(in *syntax.Message, src netip.Addr) {
 	p := s.p
 	p.cfg.Stats.Requests.Add(1)
 	if code, extra := p.validate(in); code != 0 {
@@ -114,6 +115,10 @@ func (s *Stateless) request(in *syntax.Message) {
 	if req.Method == "OPTIONS" && req.RequestURI.User == "" && p.self(req.RequestURI) && req.Headers.Count("Route") == 0 {
 		p.cfg.Stats.Local.Add(1)
 		s.answer(in, 200)
+		return
+	}
+	if code := p.admit(src, src.IsValid(), req); code != 0 {
+		s.answer(in, code)
 		return
 	}
 	targets, code := s.targets(req)
@@ -155,6 +160,7 @@ func (s *Stateless) request(in *syntax.Message) {
 			v := syntax.Via{Protocol: "SIP", Version: "2.0", Transport: proto.String(), Host: host, Port: port,
 				Params: []syntax.Param{{Name: "branch", Value: branch, HasValue: true}, {Name: "rport"}}}
 			req.Headers.Prepend("Via", v.String())
+			p.stripOut(req, t.Addr) // PAI-006
 			if s.send(req, transport.Addr{Proto: proto, Remote: t.Addr}) == nil {
 				p.cfg.Stats.Forwarded.Add(1)
 				p.cfg.Stats.Stateless.Add(1)

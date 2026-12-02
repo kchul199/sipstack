@@ -82,3 +82,54 @@ func TestRTTTotals(t *testing.T) {
 		t.Fatalf("counted %d", after-before)
 	}
 }
+
+// A media process that stops reading must not hold up the caller of DoAsync
+// (a signalling shard): commands are queued for the writer goroutine, and a
+// full queue ends the connection instead of blocking (design review D3).
+// req: MCT-007
+func TestDoAsyncDoesNotBlockOnStalledPeer(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		nc, err := l.Accept()
+		if err != nil {
+			return
+		}
+		// answer hello, then never read again
+		peer, err := ReadFrame(nc)
+		if err != nil || peer.T != KindHello {
+			return
+		}
+		_ = WriteFrame(nc, &Msg{T: KindHello, V: Version, Role: RoleMedia})
+		time.Sleep(5 * time.Second)
+		_ = nc.Close()
+	}()
+	c, err := Dial(context.Background(), "tcp", l.Addr().String(), Config{Role: RoleSignal, Dead: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	big := strings.Repeat("x", 4000)
+	var worst time.Duration
+	for i := 0; i < 2*sendQueue; i++ {
+		t0 := time.Now()
+		c.DoAsync("alloc", "c-1-1", map[string]string{"pad": big}, time.Second, func(json.RawMessage, error) {})
+		if d := time.Since(t0); d > worst {
+			worst = d
+		}
+	}
+	if worst > 200*time.Millisecond {
+		t.Fatalf("DoAsync blocked for %v", worst)
+	}
+	select {
+	case <-c.Done():
+		if c.Err() != ErrBusy {
+			t.Fatalf("closed with %v", c.Err())
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("connection not closed when the queue filled")
+	}
+}

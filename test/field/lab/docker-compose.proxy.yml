@@ -19,6 +19,7 @@ services:
     stop_grace_period: 5s
     command:
       - -listen=${OUR_IP}:${SIP_PORT}
+      - -trusted-peers=${PBX_IP}/32
       - -route=echo=sip:echo@${ECHO1_IP}:${SIP_PORT},sip:echo@${ECHO2_IP}:${SIP_PORT}
       - -route=7201=sip:echo@${ECHO1_IP}:${SIP_PORT},sip:7093@${PBX_IP}:5060
       - -route=7202=sip:7092@${PBX_IP}:5060|1,sip:echo@${ECHO2_IP}:${SIP_PORT}|0.5

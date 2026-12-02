@@ -176,6 +176,25 @@ func TestReferNotify(t *testing.T) {
 	}
 }
 
+// A NOTIFY that overtakes the 202 of the REFER is taken (RFC 6665
+// §4.1.2.4): its final status is the result, and the late 202 changes
+// nothing (rfc review R4: it used to get 481 and the result was lost).
+// req: RFR-006, RFR-007
+func TestReferNotifyBefore202(t *testing.T) {
+	r := newReferRig(t)
+	req := r.refer(t, ReferOpts{})
+	if tx := r.notify(t, "refer", "terminated;reason=noresource", "SIP/2.0 200 OK\r\n"); last(tx).StatusCode != 200 {
+		t.Fatalf("early NOTIFY: %v", codes(tx))
+	}
+	r.answer(t, req, 202)
+	if len(r.evs) == 0 {
+		t.Fatal("no result")
+	}
+	if ev := r.evs[len(r.evs)-1]; ev != (ReferEvent{ReferDone, 200}) {
+		t.Fatalf("result %v", r.evs)
+	}
+}
+
 // req: RFR-010
 func TestReferTimeout(t *testing.T) {
 	r := newReferRig(t)

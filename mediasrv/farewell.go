@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sync/atomic"
 )
 
 // MaxFarewell bounds the farewell prompt: it delays the end of every call
@@ -83,22 +84,28 @@ func LoadWAV(path string) ([]int16, error) {
 }
 
 // player plays the farewell; only the session's tick goroutine moves pos.
+// pos is atomic because release reads it for the stats while the tick may
+// still run (function review F7).
 type player struct {
 	pcm []int16
-	pos int
+	pos atomic.Int64
 }
 
 func (p *player) pull(dst []int16) bool {
-	if p.pos >= len(p.pcm) {
+	pos := int(p.pos.Load())
+	if pos >= len(p.pcm) {
 		for i := range dst {
 			dst[i] = 0
 		}
 		return true // silence until the BYE
 	}
-	n := copy(dst, p.pcm[p.pos:])
+	n := copy(dst, p.pcm[pos:])
 	for i := n; i < len(dst); i++ {
 		dst[i] = 0
 	}
-	p.pos += len(dst)
+	p.pos.Store(int64(pos + len(dst)))
 	return true
 }
+
+// played is how many samples went out.
+func (p *player) played() int { return min(int(p.pos.Load()), len(p.pcm)) }
