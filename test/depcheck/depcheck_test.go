@@ -18,8 +18,11 @@ var allowed = map[string][]string{
 	"sipstack/sdp":            {},
 	"sipstack/media":          {},
 	"sipstack/internal/shard": {"sipstack/internal/clock"},
-	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs"},
-	"sipstack/obs":            {"sipstack/syntax"},
+	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs", "sipstack/internal/certs"},
+	// TLS certificates: standard library only, so the media process may use it (D-24)
+	"sipstack/internal/certs":          {},
+	"sipstack/internal/certs/certtest": {},
+	"sipstack/obs":                     {"sipstack/syntax"},
 	// test tools: sipsim must stay independent of the stack (it checks the stack from outside)
 	"sipstack/tools/sipsim": {},
 	"sipstack/cmd/echouas": {
@@ -105,7 +108,7 @@ func TestProcessSplit(t *testing.T) {
 		}
 		return mod
 	}
-	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true,
+	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true,
 		"sipstack/vbg": true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
 	for _, d := range deps("sipstack/cmd/vbgw-media") {
 		if !mediaOK[d] {

@@ -152,7 +152,19 @@ func TestClientConfig(t *testing.T) {
 	ca := certtest.NewCA(t, "ca")
 	srv := ca.Issue(t, certtest.Leaf{URIs: []string{"sip:example.com"}, DNS: []string{"proxy1.example.com"}}, "")
 	hs := func(name string, roots *x509.CertPool, scfg *tls.Config) (string, error) {
-		a, b := net.Pipe()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		a, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer a.Close()
 		defer b.Close()
 		var sni string
