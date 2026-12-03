@@ -164,7 +164,9 @@ func TestTLS_VerifyFailureReported(t *testing.T) {
 		t.Fatalf("name failures %d", cli.Stats.HSName.Load())
 	}
 	var lines []string
-	cli.Collect(func(name, _, _ string, v float64, l ...string) { lines = append(lines, fmt.Sprintf("%s %v %v", name, l, v)) })
+	cli.Collect(func(name, _, _ string, v float64, l ...string) {
+		lines = append(lines, fmt.Sprintf("%s %v %v", name, l, v))
+	})
 	all := strings.Join(lines, "\n")
 	for _, want := range []string{"sip_tls_handshake_failed_total [reason name] 1", "sip_tls_connections", "sip_tls_handshakes_total [version 1.3]"} {
 		if !strings.Contains(all, want) {

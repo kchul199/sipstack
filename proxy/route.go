@@ -282,3 +282,13 @@ func peerOf(tx transaction.ServerTx) (transport.Addr, bool) {
 	}
 	return transport.Addr{}, false
 }
+
+// hopDomain is the name a TLS next hop must prove: the host of the URI we
+// resolved (RFC 5922 §4, TLS-012), "" for an IP address.
+func hopDomain(u syntax.URI) string {
+	h := strings.Trim(u.Host, "[]")
+	if _, err := netip.ParseAddr(h); err == nil {
+		return ""
+	}
+	return strings.ToLower(h)
+}

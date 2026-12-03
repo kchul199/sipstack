@@ -88,7 +88,7 @@ func (u *Update) acceptEarly(contentType string, body []byte) error {
 		return ErrDialogEnded
 	}
 	resp := syntax.NewResponse(u.Req, 200, "")
-	resp.Headers.Add("Contact", "<"+s.cfg.Contact+">")
+	resp.Headers.Add("Contact", "<"+c.contact()+">")
 	resp.Headers.Add("Allow", s.allow)
 	if len(body) > 0 {
 		resp.Headers.Add("Content-Type", contentType)

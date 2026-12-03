@@ -67,6 +67,15 @@ func TestLargeRequestOnTCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitEvent(t, tuB, "req:OPTIONS")
+	// the event comes before answer has recorded the Via: wait for it (was flaky under -race)
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		mu.Lock()
+		n := len(proto)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(proto) != 2 || proto[0] != "TCP" || proto[1] != "UDP" {

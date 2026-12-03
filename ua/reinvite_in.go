@@ -68,7 +68,7 @@ func (r *Reinvite) Accept(contentType string, body []byte) error {
 	}
 	s := r.srv
 	resp := syntax.NewResponse(r.Req, 200, "")
-	resp.Headers.Add("Contact", "<"+s.cfg.Contact+">")
+	resp.Headers.Add("Contact", "<"+s.ownerContact(r.Dialog)+">")
 	if len(body) > 0 {
 		resp.Headers.Add("Content-Type", contentType)
 		resp.Body = body
@@ -152,7 +152,7 @@ func (s *Server) reinviteAckTimeout(d *Dialog, in *inReinvite) {
 			if d.uac && s.UAC != nil {
 				s.UAC.addAuth(d, bye)
 			}
-			_ = s.UAS.req.Send(bye, d.NextHop(), byeTU{})
+			_ = sendReq(s.UAS.req, bye, d.Hop(), byeTU{})
 		}
 	}
 	if d.uac && s.UAC != nil && d.call != nil {

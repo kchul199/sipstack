@@ -149,13 +149,14 @@ func (p *Proxy) located(b *branch, req *syntax.Message, ts []resolve.Target) {
 		return
 	}
 	b.base = req
+	sips := nextHop(req).Scheme == "sips"
 	for _, t := range ts {
-		if _, yes := p.supports(t.Transport); yes {
+		if _, yes := p.supports(t.Transport); yes && (!sips || t.Transport == resolve.TLS) { // TLS-017
 			b.alts = append(b.alts, t)
 		}
 	}
 	if len(b.alts) == 0 {
-		p.branchFailed(b, 503) // PRX-011: no way there counts as 503
+		p.branchFailed(b, 503) // PRX-011: no way there counts as 503; a sips one without TLS too (TLS-017)
 		return
 	}
 	p.sendBranch(b)
@@ -167,7 +168,7 @@ func (p *Proxy) sendBranch(b *branch) {
 	c := b.c
 	t := b.alts[0]
 	proto, _ := p.supports(t.Transport)
-	dst := transport.Addr{Proto: proto, Remote: t.Addr}
+	dst := transport.Addr{Proto: proto, Remote: t.Addr, Name: hopDomain(nextHop(b.base))}
 	req := b.base.Clone()
 	out := p.outIface(dst)
 	if p.cfg.RecordRoute && recordRoutes(req) {
@@ -224,7 +225,13 @@ func recordRoutes(req *syntax.Message) bool {
 	return to.Tag() == ""
 }
 
+// rrValue is our Record-Route entry for an interface. The TLS one is a sips
+// URI: transport=tls is deprecated (RFC 5630 §3.2.2, TLS-019), and a sips
+// entry keeps the dialog's later requests on TLS through us (TLS-018).
 func rrValue(f Iface) string {
+	if f.Proto == transport.ProtoTLS {
+		return "<sips:" + f.SentBy + ";lr>"
+	}
 	u := "<sip:" + f.SentBy + ";lr"
 	if f.Proto != transport.ProtoUDP {
 		u += ";transport=" + lower(f.Proto.String())

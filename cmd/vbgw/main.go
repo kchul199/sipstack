@@ -22,6 +22,7 @@ import (
 	"sipstack/b2b"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
+	"sipstack/internal/tlsflag"
 	"sipstack/mctl"
 	"sipstack/obs"
 	"sipstack/resolve"
@@ -43,6 +44,14 @@ func (l lateStack) Send(r *syntax.Message, d netip.AddrPort, t transaction.TU) e
 	return (*l.st).Send(r, d, t)
 }
 func (l lateStack) SendACK(r *syntax.Message, d netip.AddrPort) error { return (*l.st).SendACK(r, d) }
+
+// SendHop and SendACKTo let dialogs on TLS keep their transport (TLS-006).
+func (l lateStack) SendHop(r *syntax.Message, h transaction.Hop, t transaction.TU) (transaction.Ref, error) {
+	return (*l.st).SendHop(r, h, t)
+}
+func (l lateStack) SendACKTo(r *syntax.Message, d transport.Addr) error {
+	return (*l.st).SendACKTo(r, d)
+}
 
 func prefixes(s string) []netip.Prefix {
 	var out []netip.Prefix
@@ -99,6 +108,8 @@ func main() {
 	transferTo := flag.String("transfer-to", "", "comma-separated hosts a bot may transfer to, besides the caller's side and the -agent host (security review S2)")
 	open := flag.Bool("open", false, "accept INVITEs from anyone when -trusted-peers is empty on a non-loopback -listen (lab only; security review S3)")
 	drainAgent := flag.Duration("drain-agent", 5*time.Minute, "on SIGTERM: agent calls that could not be handed to the caller's side get the farewell and BYE after this")
+	var tlsF tlsflag.Flags
+	tlsF.Register(flag.CommandLine)
 	flag.Parse()
 
 	if *mediaToken == "" {
@@ -131,9 +142,25 @@ func main() {
 	defer stopMedia()
 
 	servers := dnsServers(*dns)
-	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: []string{resolve.UDP}})
-
+	protos := []string{resolve.UDP}
 	tp := transport.NewUDP(transport.UDPConfig{Listen: addrPort("-listen", *listen), Clock: clock.Real{}, Log: lg})
+	var stp transport.Transport = tp
+	cols := []obs.Collector{tp.Collect}
+	contactTLS := ""
+	if tlsF.On() { // SIP over TLS next to UDP (F1)
+		tlsTP, tlsStore, err := tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		mux := transport.NewMux()
+		_ = mux.Add(tp, transport.ProtoUDP)
+		_ = mux.Add(tlsTP, transport.ProtoTLS)
+		stp, protos, contactTLS = mux, append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
+		cols = append(cols, tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds"))
+		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
+	}
+	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos})
 	tus := make([]*tu, *shards)
 	var uacs []*ua.UAC
 	var st *transaction.Stack
@@ -150,7 +177,7 @@ func main() {
 		default:
 		}
 	}}
-	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
+	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, TLSSentBy: tlsF.SentBy(), Log: lg,
 		Timers: transaction.Config{MaxTransactions: *maxTx}, Fault: fault,
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
@@ -163,14 +190,15 @@ func main() {
 				cfg.Target = targetFunc(*agent, *botPrefix, fromFor)
 			}
 			t.b = b2b.New(cfg)
-			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.b.OnACK}, tp, lateStack{&st}, sched)
-			t.Server = ua.NewServer(ua.ServerConfig{Contact: "sip:vbgw@" + adv, TrustedPeers: prefixes(*trusted)}, uas, t.b)
-			u := ua.NewUAC(ua.UACConfig{Contact: "sip:vbgw@" + adv, Shard: i, Locator: res, TrustedPeers: prefixes(*trusted), Log: lg}, sched)
+			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.b.OnACK}, stp, lateStack{&st}, sched)
+			t.Server = ua.NewServer(ua.ServerConfig{Contact: "sip:vbgw@" + adv, ContactTLS: contactTLS, TrustedPeers: prefixes(*trusted)}, uas, t.b)
+			u := ua.NewUAC(ua.UACConfig{Contact: "sip:vbgw@" + adv, ContactTLS: contactTLS, TLS: tlsF.On(), PreferTLS: tlsF.PreferTLS,
+				Shard: i, Locator: res, TrustedPeers: prefixes(*trusted), Log: lg}, sched)
 			t.SetUAC(u)
 			uacs = append(uacs, u)
 			tus[i] = t
 			return t
-		}}, tp, clock.Real{}, nil)
+		}}, stp, clock.Real{}, nil)
 	dialer := ua.NewDialer(st, uacs)
 	wire(tus, dialer, ua.NewShards(*shards, post))
 	mm.OnEvent = func(callID, mid, op string, a json.RawMessage) {
@@ -193,6 +221,9 @@ func main() {
 		os.Exit(1)
 	}
 	say("vbgw listening on %s", tp.LocalAddr())
+	if tlsF.On() {
+		say("vbgw listening on TLS %s", tlsF.Listen)
+	}
 	callsNow := func() int {
 		n := 0
 		for _, t := range tus {
@@ -201,7 +232,7 @@ func main() {
 		return n
 	}
 	if *adminAddr != "" {
-		adm := obs.NewAdmin(st.Collect, tp.Collect, gwCollector(tus, mm), res.Collect)
+		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect)...)
 		adm.Draining = st.Draining
 		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)
 			select {

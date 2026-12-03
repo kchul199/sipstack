@@ -1030,3 +1030,46 @@ func TestForkCleanup(t *testing.T) {
 		}
 	}
 }
+
+type mixedLocator struct{ ts []resolve.Target }
+
+func (m mixedLocator) Lookup(_ syntax.URI, done func([]resolve.Target, error)) { done(m.ts, nil) }
+
+// A sips request goes only to TLS targets, with the next hop's domain to
+// check and a sips Record-Route (never transport=tls); without a TLS target
+// the branch fails (500 upstream) and nothing is sent in the clear.
+// req: TLS-012, TLS-017, TLS-018, TLS-019
+func TestSipsForwarding(t *testing.T) {
+	ts := []resolve.Target{{Transport: "udp", Addr: netip.MustParseAddrPort("10.0.0.2:5060")}, {Transport: "tls", Addr: netip.MustParseAddrPort("10.0.0.2:5061")}}
+	tlsIf := func(c *Config) {
+		c.Ifaces = append(c.Ifaces, Iface{Proto: transport.ProtoTLS, SentBy: "10.0.0.1:5061"})
+		c.Locator = mixedLocator{ts}
+	}
+	g := newRig(t, tlsIf)
+	g.route = []Target{{URI: uri("sips:bob@pbx.example.com")}}
+	g.in(g.req("INVITE", "sips:bob@example.com", ""))
+	if len(g.st.sent) != 1 {
+		t.Fatalf("sent %d", len(g.st.sent))
+	}
+	out := g.st.sent[0]
+	if out.hop.Dst.Proto != transport.ProtoTLS || out.hop.Dst.Name != "pbx.example.com" || out.hop.Dst.Remote.Port() != 5061 {
+		t.Fatalf("hop %+v", out.hop.Dst)
+	}
+	if rr := out.req.Headers.Values("Record-Route"); len(rr) == 0 || rr[0] != "<sips:10.0.0.1:5061;lr>" || strings.Contains(strings.Join(rr, ","), "transport=tls") {
+		t.Fatalf("Record-Route %v", rr)
+	}
+	// no TLS target: the branch fails as 503, which goes up as 500 (§16.7, PRX-010); nothing is sent
+	g2 := newRig(t, func(c *Config) { tlsIf(c); c.Locator = mixedLocator{ts[:1]} })
+	g2.route = []Target{{URI: uri("sips:bob@pbx.example.com")}}
+	s := g2.in(g2.req("INVITE", "sips:bob@example.com", ""))
+	if len(g2.st.sent) != 0 || fmt.Sprint(s.codes()) != "[500]" {
+		t.Fatalf("sent %d, up %v", len(g2.st.sent), s.codes())
+	}
+	// a sip request may use the UDP target
+	g3 := newRig(t, tlsIf)
+	g3.route = []Target{{URI: uri("sip:bob@pbx.example.com")}}
+	g3.in(g3.req("INVITE", "sip:bob@example.com", ""))
+	if g3.st.sent[0].hop.Dst.Proto != transport.ProtoUDP {
+		t.Fatalf("sip hop %+v", g3.st.sent[0].hop.Dst)
+	}
+}

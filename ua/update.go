@@ -49,7 +49,7 @@ func (u *Update) Accept(contentType string, body []byte) error {
 	}
 	s, d := u.srv, u.Dialog
 	resp := syntax.NewResponse(u.Req, 200, "")
-	resp.Headers.Add("Contact", "<"+s.cfg.Contact+">")
+	resp.Headers.Add("Contact", "<"+s.ownerContact(d)+">")
 	resp.Headers.Add("Allow", s.allow)
 	if len(body) > 0 {
 		resp.Headers.Add("Content-Type", contentType)

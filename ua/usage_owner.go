@@ -7,20 +7,23 @@ import (
 	"sipstack/internal/shard"
 	"sipstack/syntax"
 	"sipstack/transaction"
+	"sipstack/transport"
 )
 
 // The two sides of a dialog as dialogOwner (usage.go).
 
 // Server: dialogs of incoming calls.
 
-func (s *Server) ownerReady(*Dialog) bool                                       { return s.UAS.req != nil }
-func (s *Server) ownerContact(*Dialog) string                                   { return s.cfg.Contact }
+func (s *Server) ownerReady(*Dialog) bool { return s.UAS.req != nil }
+func (s *Server) ownerContact(d *Dialog) string {
+	return dialogContact(d, s.cfg.Contact, s.cfg.ContactTLS)
+}
 func (s *Server) ownerSched() shard.Scheduler                                   { return s.UAS.sched }
 func (s *Server) ownerRand() float64                                            { return rand.Float64() } //nolint:gosec // back-off jitter
 func (s *Server) ownerReinviteRefresh(*Dialog, func(int, *syntax.Message)) bool { return false }
 
 func (s *Server) ownerSend(d *Dialog, req *syntax.Message, tu transaction.TU) error {
-	return s.UAS.req.Send(req, d.NextHop(), tu)
+	return sendReq(s.UAS.req, req, d.Hop(), tu)
 }
 
 func (s *Server) ownerLost(d *Dialog, reason string) {
@@ -48,7 +51,7 @@ func (s *Server) ownerACK(d *Dialog, cseq uint32) {
 		s.UAS.log.Warn("no ACK sender for a re-INVITE 2xx", "call_id", d.ID.CallID)
 		return
 	}
-	if err := acker.SendACK(a, d.NextHop()); err != nil {
+	if err := sendACK(acker, a, d.Hop()); err != nil {
 		s.UAS.log.Warn("ACK failed", "call_id", d.ID.CallID, "err", err.Error())
 	}
 }
@@ -86,7 +89,20 @@ func (u *UAC) ownerContact(d *Dialog) string {
 	if d.call != nil && d.call.opts.Contact != "" {
 		return d.call.opts.Contact
 	}
-	return u.cfg.Contact
+	return dialogContact(d, u.cfg.Contact, u.cfg.ContactTLS)
+}
+
+// dialogContact is our Contact inside a dialog: the TLS one for a dialog on
+// TLS, sips when the dialog's peer uses sips (TLS-018).
+func dialogContact(d *Dialog, plain, tls string) string {
+	ct := plain
+	if d != nil && d.Peer.Proto == transport.ProtoTLS && tls != "" {
+		ct = tls
+	}
+	if d != nil && d.RemoteTarget.Scheme == "sips" {
+		ct = sipsContact(ct)
+	}
+	return ct
 }
 
 func (u *UAC) ownerSched() shard.Scheduler { return u.sched }
@@ -94,7 +110,7 @@ func (u *UAC) ownerRand() float64          { return glareRand(u.cfg.Rand) }
 
 func (u *UAC) ownerSend(d *Dialog, req *syntax.Message, tu transaction.TU) error {
 	u.addAuth(d, req)
-	_, err := u.cl.SendRef(req, d.NextHop(), tu)
+	_, err := sendRef(u.cl, req, d.Hop(), tu)
 	return err
 }
 

@@ -123,7 +123,7 @@ func Pool(caFile string) (*x509.CertPool, error) {
 	if caFile == "" {
 		return x509.SystemCertPool()
 	}
-	b, err := os.ReadFile(caFile)
+	b, err := os.ReadFile(caFile) //nolint:gosec // G304: the operator names the CA file
 	if err != nil {
 		return nil, fmt.Errorf("certs: %w", err)
 	}

@@ -72,6 +72,11 @@ jobs:
         run: |
           go build -o sipproxy ./cmd/sipproxy
           python3 test/smoke/sipproxy_fork.py
+      - name: TLS smoke (sips call over TLS, client certificates, bad certificate exit 2)
+        run: |
+          go build -o echobot ./cmd/echobot
+          go build -o mkcert ./tools/mkcert
+          python3 test/smoke/tls.py
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -105,6 +110,7 @@ jobs:
       - run: go test ./vbg -run xxx -fuzz FuzzPB -fuzztime 3m
       - run: go test ./vbg/ws -run xxx -fuzz FuzzWSFrame -fuzztime 3m
       - run: go test ./vbg/grpc -run xxx -fuzz FuzzGRPCFrame -fuzztime 3m
+      - run: go test ./transport -run xxx -fuzz FuzzStreamFraming -fuzztime 3m
       - name: keep failing inputs
         if: failure()
         uses: actions/upload-artifact@v4

@@ -5,6 +5,7 @@
 /vbgw-media
 /botengine
 /sipproxy
+/mkcert
 /bin/
 *.test
 *.out

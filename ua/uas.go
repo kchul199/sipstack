@@ -216,7 +216,7 @@ func (u *UAS) ackTimeout(d *Dialog) {
 	}
 	if u.req != nil {
 		if bye, err := d.NewRequest("BYE"); err == nil {
-			if err := u.req.Send(bye, d.NextHop(), byeTU{}); err != nil {
+			if err := sendReq(u.req, bye, d.Hop(), byeTU{}); err != nil {
 				u.log.Warn("BYE after ACK timeout failed", "call_id", d.ID.CallID, "err", err.Error())
 			}
 		}

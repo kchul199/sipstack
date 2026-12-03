@@ -80,6 +80,12 @@ type UACConfig struct {
 	// targets of other transports are skipped.
 	Locator   Locator
 	Transport string
+	// TLS says the stack can send on TLS: sips targets go there, and sip
+	// targets whose DNS answer puts TLS first when PreferTLS is set (TLS-017,
+	// TLS-020). ContactTLS is our Contact for calls on TLS (our TLS address).
+	TLS        bool
+	PreferTLS  bool
+	ContactTLS string
 }
 
 // InviteOpts describes an outgoing INVITE.
@@ -156,6 +162,7 @@ type OutCall struct {
 	cancelT timer            // no 487 after CANCEL: give up
 	targets []resolve.Target // resolved next hops (RSV-010), or nil when NextHop was given
 	tgt     int              // the one in use
+	hop     transport.Addr   // where the INVITE goes: address, transport, TLS name
 }
 
 func (c *OutCall) stopTimers() {
@@ -253,9 +260,15 @@ func (u *UAC) buildInvite(c *OutCall) (*syntax.Message, error) {
 	contact := o.Contact
 	if contact == "" {
 		contact = u.cfg.Contact
+		if c.hop.Proto == transport.ProtoTLS && u.cfg.ContactTLS != "" {
+			contact = u.cfg.ContactTLS
+		}
 	}
 	if contact == "" {
 		return nil, errors.New("ua: INVITE needs a Contact")
+	}
+	if target.Scheme == "sips" {
+		contact = sipsContact(contact) // TLS-018
 	}
 	if c.cseq == 0 {
 		c.cseq = 1
@@ -325,7 +338,7 @@ func (u *UAC) start(c *OutCall) {
 		return
 	}
 	c.Req = req
-	ref, err := u.cl.SendRef(req, c.opts.NextHop, u)
+	ref, err := sendRef(u.cl, req, c.hop, u)
 	if err != nil {
 		u.fail(c, 0, err.Error())
 		return
@@ -451,7 +464,7 @@ func (u *UAC) newDialog(c *OutCall, resp *syntax.Message, state DialogState) (*D
 		State:        state,
 		RemoteTarget: cts[0].URI.Clone(),
 		RouteSet:     rr,
-		Peer:         transport.Addr{Remote: c.opts.NextHop},
+		Peer:         c.hop,
 		inviteCSeq:   cs.Num,
 		localCSeq:    cs.Num,
 		uac:          true,
@@ -526,8 +539,20 @@ func (d *Dialer) Invite(o InviteOpts, h CallHandler) (*OutCall, error) {
 		}
 		return c, nil
 	}
+	target, err := syntax.ParseURI(o.Target)
+	if err != nil {
+		return nil, err
+	}
+	c.hop = transport.Addr{Remote: o.NextHop, Proto: ProtoOfURI(target), Name: domainOf(target)}
+	if c.hop.Proto == transport.ProtoTLS && !u.cfg.TLS {
+		return nil, ErrNoTLS // a sips target never goes on a plain transport (TLS-017)
+	}
 	if err := d.poster.Post(callID, func() { u.start(c) }); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
+
+// ErrNoTLS is returned for a sips (or transport=tls) target when the stack
+// has no TLS transport.
+var ErrNoTLS = errors.New("ua: the target needs TLS and the stack has none")

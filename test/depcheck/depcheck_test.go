@@ -22,14 +22,17 @@ var allowed = map[string][]string{
 	// TLS certificates: standard library only, so the media process may use it (D-24)
 	"sipstack/internal/certs":          {},
 	"sipstack/internal/certs/certtest": {},
+	"sipstack/internal/tlsflag":        {"sipstack/internal/certs", "sipstack/transport"},
 	"sipstack/obs":                     {"sipstack/syntax"},
 	// test tools: sipsim must stay independent of the stack (it checks the stack from outside)
 	"sipstack/tools/sipsim": {},
+	"sipstack/tools/mkcert": {},
 	"sipstack/cmd/echouas": {
 		"sipstack/syntax", "sipstack/transport", "sipstack/transaction", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/ua",
 	},
 	"sipstack/cmd/echobot": {
 		"sipstack/syntax", "sipstack/transport", "sipstack/transaction", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/ua", "sipstack/bot", "sipstack/media", "sipstack/sdp", "sipstack/resolve",
+		"sipstack/internal/tlsflag", "sipstack/internal/certs",
 	},
 	"sipstack/bot":            {"sipstack/sdp", "sipstack/media"},
 	"sipstack/resolve":        {"sipstack/syntax"},
@@ -39,12 +42,12 @@ var allowed = map[string][]string{
 	"sipstack/vbg/ws":         {},
 	"sipstack/vbg/grpc":       {},
 	"sipstack/vbg":            {"sipstack/vbg/pb", "sipstack/vbg/ws", "sipstack/vbg/grpc"},
-	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua"},
+	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs"},
 	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg"},
 	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl"},
 	// the proxy is a transaction user of its own: no UA code (design chapter 3)
 	"sipstack/proxy":        {"sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/resolve", "sipstack/internal/shard", "sipstack/obs"},
-	"sipstack/cmd/sipproxy": {"sipstack/proxy", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport"},
+	"sipstack/cmd/sipproxy": {"sipstack/proxy", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/internal/tlsflag", "sipstack/internal/certs"},
 	"sipstack/ua": {
 		"sipstack/resolve", "sipstack/auth", "sipstack/sdp", "sipstack/syntax", "sipstack/transport", "sipstack/transaction", "sipstack/internal/shard", "sipstack/obs",
 	},

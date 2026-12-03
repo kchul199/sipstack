@@ -38,7 +38,7 @@ func (u *UAC) sendByeOwner(d *Dialog, owner *OutCall, tries int) {
 		return
 	}
 	u.addAuth(d, bye)
-	ref, err := u.cl.SendRef(bye, d.NextHop(), u)
+	ref, err := sendRef(u.cl, bye, d.Hop(), u)
 	if err != nil {
 		u.endCall(owner, "bye send failed")
 		return

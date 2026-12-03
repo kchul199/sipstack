@@ -77,7 +77,7 @@ func (c *Call) Reliable(code int, contentType string, body []byte) error {
 	}
 	rs := c.rel
 	resp := c.response(code)
-	resp.Headers.Add("Contact", "<"+s.cfg.Contact+">")
+	resp.Headers.Add("Contact", "<"+c.contact()+">")
 	resp.Headers.Add("Require", "100rel")
 	resp.Headers.Add("RSeq", strconv.FormatUint(uint64(rs.next), 10))
 	if len(body) > 0 {
@@ -277,7 +277,7 @@ func (u *UAC) reliable(c *OutCall, resp *syntax.Message) bool {
 		}
 	}
 	if u.cl != nil {
-		if _, err := u.cl.SendRef(pr, d.NextHop(), u); err == nil {
+		if _, err := sendRef(u.cl, pr, d.Hop(), u); err == nil {
 			u.Stats.PrackTx.Add(1)
 		}
 	}

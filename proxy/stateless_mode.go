@@ -149,10 +149,10 @@ func (s *Stateless) request(in *syntax.Message, from transport.Addr) {
 	p.cfg.Locator.Lookup(hop, func(ts []resolve.Target, err error) {
 		for _, t := range ts {
 			proto, ok := p.supports(t.Transport)
-			if !ok {
+			if !ok || (hop.Scheme == "sips" && proto != transport.ProtoTLS) { // TLS-017
 				continue
 			}
-			dst := transport.Addr{Proto: proto, Remote: t.Addr}
+			dst := transport.Addr{Proto: proto, Remote: t.Addr, Name: hopDomain(hop)}
 			f := p.outIface(dst)
 			if p.cfg.RecordRoute && recordRoutes(req) {
 				if in := p.inIface(from); !in.same(f) { // PRX-016 here too (rfc review R13)
@@ -165,7 +165,7 @@ func (s *Stateless) request(in *syntax.Message, from transport.Addr) {
 				Params: []syntax.Param{{Name: "branch", Value: branch, HasValue: true}, {Name: "rport"}}}
 			req.Headers.Prepend("Via", v.String())
 			p.stripOut(req, t.Addr) // PAI-006
-			if s.send(req, transport.Addr{Proto: proto, Remote: t.Addr}) == nil {
+			if s.send(req, dst) == nil {
 				p.cfg.Stats.Forwarded.Add(1)
 				p.cfg.Stats.Stateless.Add(1)
 			}
