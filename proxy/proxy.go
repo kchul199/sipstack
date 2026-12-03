@@ -25,6 +25,7 @@ import (
 	"sipstack/internal/shard"
 	"sipstack/obs"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/syntax"
 	"sipstack/transaction"
 	"sipstack/transport"
@@ -97,6 +98,21 @@ type Config struct {
 	// UACs (Asterisk) leave such dialogs open. Off by default: cleaning up is
 	// the UAC's job (§13.2.2.4).
 	ForkCleanup bool
+	// SBC is the trust-boundary policy (M5 F4): INVITE admission, header
+	// and number rules per trunk. A proxy keeps no dialog state, so a trunk's
+	// max_calls bounds INVITE transactions in progress here; the B2BUA counts
+	// calls. Nil or without rules: none.
+	SBC *sbc.Engine
+	// HideTopology hides the upstream side of a request from where it goes
+	// (SBC-016..019): forwarded requests carry only our Via (the others come
+	// back on responses from the server transaction), upstream Record-Route
+	// entries ride sealed in our own entry and are put back for in-dialog
+	// requests and for responses going up, and headers that name inner hosts
+	// are removed. Stateful mode only.
+	HideTopology bool
+	// Sealer keys the topology tokens; the shards of one process share it
+	// so a token opens wherever its dialog lands. Nil: New makes one.
+	Sealer *sbc.Sealer
 	// Post runs fn on the shard of callID (the locator answers on its own
 	// goroutine). Nil runs fn at once (tests).
 	Post  func(callID string, fn func()) error
@@ -172,6 +188,7 @@ type Stats struct {
 	Loops482, TooManyHops483, Breadth440, Overload503     atomic.Uint64
 	Local, Stateless, StrayDropped, Cancels               atomic.Uint64
 	Relay403, PAIStripped                                 atomic.Uint64 // trust boundary (security review S1)
+	TopologyBad                                           atomic.Uint64 // in-dialog requests with a topology token that does not open (SBC-018)
 	NextServer                                            atomic.Uint64 // branches moved to the next DNS target (RFC 3263 §4.3)
 	CleanedUp, CleanupFailed                              atomic.Uint64 // extra forked dialogs ended by us (CMP-001)
 	Contexts                                              atomic.Int64
@@ -194,6 +211,7 @@ func (s *Stats) Collect(emit func(name, kind, help string, value float64, labels
 	emit("sip_proxy_stateless_total", "counter", "messages forwarded without a transaction (ACK for 2xx, stray responses)", float64(s.Stateless.Load()))
 	emit("sip_proxy_stray_dropped_total", "counter", "responses dropped (not our Via, or no Via left)", float64(s.StrayDropped.Load()))
 	emit("sip_proxy_cancels_total", "counter", "CANCELs sent on branches", float64(s.Cancels.Load()))
+	emit("sip_proxy_topology_bad_total", "counter", "in-dialog requests refused: topology token does not open (SBC-018)", float64(s.TopologyBad.Load()))
 	emit("sip_proxy_fork_cleanup_total", "counter", "extra dialogs of a forked INVITE the proxy ended with ACK and BYE (CMP-001)", float64(s.CleanedUp.Load()), "result", "sent")
 	emit("sip_proxy_fork_cleanup_total", "counter", "extra dialogs of a forked INVITE the proxy ended with ACK and BYE (CMP-001)", float64(s.CleanupFailed.Load()), "result", "failed")
 	emit("sip_proxy_contexts", "gauge", "response contexts in progress", float64(s.Contexts.Load()))
@@ -206,12 +224,23 @@ type Proxy struct {
 	sched shard.Scheduler
 	ctxs  map[transaction.Key]*rctx // by server transaction
 	brs   map[string]*branch        // by client transaction branch
+	seal  *sbc.Sealer               // HideTopology
 }
 
 // New makes the proxy of one shard; snd is the stack (or a test double).
 func New(cfg Config, snd Sender, sched shard.Scheduler) *Proxy {
 	cfg.defaults()
-	return &Proxy{cfg: cfg, snd: snd, sched: sched, ctxs: map[transaction.Key]*rctx{}, brs: map[string]*branch{}}
+	p := &Proxy{cfg: cfg, snd: snd, sched: sched, ctxs: map[transaction.Key]*rctx{}, brs: map[string]*branch{}}
+	if cfg.HideTopology && cfg.Sealer != nil {
+		p.seal = cfg.Sealer
+	} else if cfg.HideTopology {
+		s, err := sbc.NewSealer()
+		if err != nil {
+			panic("proxy: no random source for the topology key: " + err.Error())
+		}
+		p.seal = s
+	}
+	return p
 }
 
 // Stats are the proxy's counters.

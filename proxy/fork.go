@@ -6,6 +6,7 @@ import (
 
 	"sipstack/internal/shard"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/syntax"
 	"sipstack/transaction"
 	"sipstack/transport"
@@ -32,6 +33,9 @@ type rctx struct {
 
 	firstTag string          // To tag of the first 2xx
 	cleaned  map[string]bool // To tags of extra dialogs we ended (CMP-001)
+
+	trunk   *sbc.Trunk // the SBC trunk of the request's source
+	release func()     // the admitted INVITE's slot (SBC-002)
 }
 
 // final is a candidate final response; made is one we made up for a branch
@@ -171,13 +175,18 @@ func (p *Proxy) sendBranch(b *branch) {
 	dst := transport.Addr{Proto: proto, Remote: t.Addr, Name: hopDomain(nextHop(b.base))}
 	req := b.base.Clone()
 	out := p.outIface(dst)
+	tok := ""
+	if p.seal != nil {
+		tok = p.hideOut(req)
+	}
 	if p.cfg.RecordRoute && recordRoutes(req) {
 		in := p.inIface(c.inAddr())
 		if !in.same(out) { // PRX-016: one for each side, the outbound one on top
 			req.Headers.Prepend("Record-Route", rrValue(in))
 		}
-		req.Headers.Prepend("Record-Route", rrValue(out))
+		req.Headers.Prepend("Record-Route", withToken(rrValue(out), tok))
 	}
+	p.sbcOut(req, dst.Remote)
 	p.stripOut(req, dst.Remote)                                                                  // PAI-006
 	ref, err := p.snd.SendHop(req, transaction.Hop{Dst: dst, SentBy: out.SentBy, Tag: c.tag}, p) // PRX-007
 	if err != nil {
@@ -291,9 +300,19 @@ func (p *Proxy) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
 		return // the response to our CANCEL
 	}
 	c := b.c
-	if _, ok := resp.Headers.RemoveFirst("Via"); !ok || resp.Headers.Count("Via") == 0 { // PRX-008
+	if _, ok := resp.Headers.RemoveFirst("Via"); !ok {
 		p.cfg.Stats.StrayDropped.Add(1)
 		return
+	}
+	if p.seal != nil {
+		p.hideIn(c, resp) // the Vias and Record-Route entries we hid go back up (SBC-016, SBC-017)
+	}
+	if resp.Headers.Count("Via") == 0 { // PRX-008
+		p.cfg.Stats.StrayDropped.Add(1)
+		return
+	}
+	if c.trunk != nil {
+		p.cfg.SBC.StripOut(c.trunk, resp) // the source trunk's strip list and Server rule (SBC-007, SBC-008)
 	}
 	code := resp.StatusCode
 	if code < 200 {
@@ -599,6 +618,9 @@ func (p *Proxy) gc(c *rctx) {
 	if p.ctxs[c.stx.Key()] == c {
 		delete(p.ctxs, c.stx.Key())
 		p.cfg.Stats.Contexts.Add(-1)
+		if c.release != nil {
+			c.release()
+		}
 	}
 }
 

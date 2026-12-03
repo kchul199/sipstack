@@ -114,6 +114,10 @@ type InviteOpts struct {
 	// MaxForwards is the INVITE's Max-Forwards (0: 70). A B2BUA passes its
 	// incoming leg's value less one so a routing loop ends (RFC 7332 §3).
 	MaxForwards int
+	// Edit, when set, changes the built INVITE (and every resend after a
+	// challenge) before it goes: a policy hook, e.g. the SBC's outbound
+	// number rules and header strip list. It must keep the message valid.
+	Edit func(*syntax.Message)
 }
 
 // ErrNoCapacity is returned when the UAC holds MaxCalls already.
@@ -300,6 +304,9 @@ func (u *UAC) buildInvite(c *OutCall) (*syntax.Message, error) {
 	if o.Identity.Hide {
 		r.Headers.Add("Privacy", "id")
 	}
+	if o.Edit != nil {
+		o.Edit(r) // the B2BUA's outbound policy: number rules, header strip (SBC-007, SBC-013)
+	}
 	StripPAI(r, o.NextHop, u.cfg.TrustedPeers)
 	o.sessionHeaders(r)
 	if _, has := r.Headers.Get("Allow"); !has { // tells the peer it may UPDATE us, which it needs to choose a refresher (RFC 4028)
@@ -309,7 +316,7 @@ func (u *UAC) buildInvite(c *OutCall) (*syntax.Message, error) {
 		r.Headers.Add("Supported", "100rel")
 	}
 	for hdr, s := range c.sess { // answers to earlier challenges (UAC-009)
-		v, err := s.Authorization("INVITE", target.String())
+		v, err := s.Authorization("INVITE", r.RequestURI.String())
 		if err != nil {
 			return nil, err
 		}

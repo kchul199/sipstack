@@ -26,6 +26,7 @@ import (
 	"sipstack/mctl"
 	"sipstack/obs"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/sdp"
 	"sipstack/syntax"
 	"sipstack/transaction"
@@ -104,6 +105,7 @@ func main() {
 	srcBurst := flag.Int("src-burst", 0, "burst of that limit (default 2*rate)")
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never rate-limited (the PBX/SBC)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail and start the drain, so the node is restarted (operations-faults.md; 0: off)")
+	sbcRules := flag.String("sbc-rules", "", "SBC rule file (JSON, M5 F4): trunks, admission, header and number rules, codecs, SRTP per trunk; reloaded on SIGHUP")
 	srtpMode := flag.String("srtp", "off", "SRTP with SDES keys on both legs (RFC 3711, 4568): off, optional (answer RTP/SAVP offers, offer RTP/AVP) or required (RTP/SAVP only; plain offers get 488)")
 	botHangup := flag.String("bot-hangup", "", "URI a call is bridged to when its bot ends the session (VBG-007; empty: BYE). Its host is allowed as a transfer target")
 	botLost := flag.String("bot-lost", "", "URI a call is bridged to when its bot engine is lost mid-call (VBG-010; empty: BYE). Its host is allowed as a transfer target")
@@ -132,6 +134,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "-srtp must be off, optional or required")
 		os.Exit(2)
 	}
+	sbcEng, err := sbc.LoadFlag(*sbcRules)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
 	lg := newLogger(*logLevel)
 	adv := *advertise
 	if adv == "" {
@@ -189,7 +197,7 @@ func main() {
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			t := &tu{}
-			cfg := b2b.Config{SRTP: srtpPolicy, Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
+			cfg := b2b.Config{SRTP: srtpPolicy, SBC: sbcEng, Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
 			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)
 			cfg.From, cfg.Bot = fromFor, *bot
@@ -239,7 +247,7 @@ func main() {
 		return n
 	}
 	if *adminAddr != "" {
-		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect)...)
+		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect, sbcEng.Collect)...)
 		adm.Draining = st.Draining
 		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)
 			select {

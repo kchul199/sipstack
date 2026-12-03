@@ -117,6 +117,7 @@ jobs:
       - run: go test ./vbg/grpc -run xxx -fuzz FuzzGRPCFrame -fuzztime 3m
       - run: go test ./transport -run xxx -fuzz FuzzStreamFraming -fuzztime 3m
       - run: go test ./srtp -run xxx -fuzz FuzzSRTPUnprotect -fuzztime 3m
+      - run: go test ./sbc -run xxx -fuzz FuzzSBCRules -fuzztime 3m
       - name: keep failing inputs
         if: failure()
         uses: actions/upload-artifact@v4

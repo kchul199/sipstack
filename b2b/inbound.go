@@ -19,19 +19,26 @@ func (b *B2B) OnInvite(c *ua.Call) {
 		b.takeOver(c, r)
 		return
 	}
+	pre := &state{}
+	if !b.admit(c, pre) {
+		return // refused by the SBC policy (SBC-002..004)
+	}
 	callID, _ := c.Req.CallID()
 	p, err := b.Table.Open(callID)
 	if err != nil {
 		_ = c.RejectWith(503, [2]string{"Retry-After", "5"}) // B2B-016
+		release(pre)
 		return
 	}
 	off, err := c.Offer()
 	if err != nil || off == nil {
 		b.Table.Remove(p)
+		release(pre)
 		_ = c.Reject(488) // v0: an early offer is required
 		return
 	}
-	st := &state{p: p, a: c, offerA: off, midA: b.cfg.Mids.Next(), negA: sdp.NewNegotiator(uint64(len(callID)) + 1)}
+	st := &state{p: p, a: c, offerA: off, midA: b.cfg.Mids.Next(), negA: sdp.NewNegotiator(uint64(len(callID)) + 1),
+		trunk: pre.trunk, release: pre.release, numbers: pre.numbers}
 	b.st[p] = st
 	target, from, ok := "", "", false
 	if b.cfg.Target != nil {
@@ -52,7 +59,7 @@ func (b *B2B) OnInvite(c *ua.Call) {
 				b.fail(st, 503, "media: "+err.Error())
 				return
 			}
-			st.capsA = b.caps(addr, port)
+			st.capsA = b.caps(st.trunk, addr, port)
 			// an offer we cannot answer (no common codec, or SRTP the policy does
 			// not allow) gets 488 before any B leg rings (SRT-013)
 			if _, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err != nil {
@@ -158,6 +165,7 @@ func (b *B2B) finish(st *state) {
 		return
 	}
 	st.ended = true
+	release(st)
 	st.p.Set(st.p.A, Ended, "", 0)
 	if st.p.B != nil {
 		st.p.Set(st.p.B, Ended, "", 0)
@@ -268,4 +276,12 @@ func (b *B2B) answerBot(st *state, callID string) {
 			b.answerA(st, "")
 		})
 	})
+}
+
+// release frees the call's SBC slot once.
+func release(st *state) {
+	if st.release != nil {
+		st.release()
+		st.release = nil
+	}
 }

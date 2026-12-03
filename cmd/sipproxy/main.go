@@ -31,6 +31,7 @@ import (
 	"sipstack/obs"
 	"sipstack/proxy"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/syntax"
 	"sipstack/transaction"
 	"sipstack/transport"
@@ -95,6 +96,8 @@ func main() {
 	forkCleanup := flag.Bool("fork-cleanup", false, "ACK and BYE the extra dialogs of a forked INVITE (a second 2xx still goes up; for UACs that leave them open, CMP-001)")
 	relay := flag.Bool("relay", false, "let sources outside -trusted-peers send new requests to other domains (an open relay: lab only)")
 	drain := flag.Duration("drain", 32*time.Second, "on SIGTERM: refuse new requests with 503 and wait this long for transactions to end")
+	sbcRules := flag.String("sbc-rules", "", "SBC rules file (JSON: trunks, admission, header and number rules; reloaded on SIGHUP), empty = none (M5 F4)")
+	hide := flag.Bool("hide-topology", false, "hide the upstream Vias, Record-Route entries and host-naming headers from the next hop (stateful mode, SBC-016)")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
 	flag.Parse()
@@ -111,6 +114,22 @@ func main() {
 		peers = append(peers, pre)
 	}
 
+	if *mode == "stateless" && (*hide || *sbcRules != "") {
+		fmt.Fprintln(os.Stderr, "-hide-topology and -sbc-rules need -mode stateful: a stateless proxy keeps no request to restore the topology from or to hold a call slot")
+		os.Exit(2)
+	}
+	sbcEng, err := sbc.LoadFlag(*sbcRules)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	var sealer *sbc.Sealer
+	if *hide {
+		if sealer, err = sbc.NewSealer(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	tbl, err := table(rs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -202,6 +221,7 @@ func main() {
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel, TrustedPeers: peers, Relay: *relay,
 				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx, ForkCleanup: *forkCleanup,
+				SBC: sbcEng, HideTopology: *hide, Sealer: sealer,
 				Locator: res, Post: post, Log: lg, Stats: stats}, sendTo{&st}, sched)}
 		}}, mux, clock.Real{}, nil)
 	if err := st.Start(context.Background()); err != nil {
@@ -209,8 +229,9 @@ func main() {
 		os.Exit(1)
 	}
 	say("sipproxy listening on %s tcp: %v routes: %d", udp.LocalAddr(), *useTCP, len(tbl))
+	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
 	if *adminAddr != "" {
-		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect, res.Collect}
+		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect, res.Collect, sbcEng.Collect}
 		if tcp != nil {
 			cols = append(cols, tcp.Collect)
 		}

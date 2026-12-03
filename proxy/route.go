@@ -30,7 +30,11 @@ func (p *Proxy) request(tx transaction.ServerTx, in *syntax.Message) {
 	}
 	tag := loopHash(in)
 	req := in.Clone()
-	p.preprocess(req) // PRX-003
+	if !p.preprocess(req) { // PRX-003
+		p.cfg.Stats.TopologyBad.Add(1)
+		_ = tx.Respond(p.local(in, 403)) // a hiding token that does not open (SBC-018)
+		return
+	}
 
 	if req.Method == "OPTIONS" && req.RequestURI.User == "" && p.self(req.RequestURI) && req.Headers.Count("Route") == 0 {
 		p.cfg.Stats.Local.Add(1) // a keepalive to the proxy itself (dispatcher, HAA-006)
@@ -51,6 +55,17 @@ func (p *Proxy) request(tx transaction.ServerTx, in *syntax.Message) {
 		_ = tx.Respond(p.local(in, code))
 		return
 	}
+	trunk, rel, refused := p.sbcIn(tx, src, req)
+	if refused != nil {
+		_ = tx.Respond(refused)
+		return
+	}
+	done := false // the slot goes with the context; any earlier answer frees it
+	defer func() {
+		if !done {
+			rel()
+		}
+	}()
 	if breadth == 0 { // PRX-015: no breadth left for any branch
 		p.cfg.Stats.Breadth440.Add(1)
 		_ = tx.Respond(p.local(in, 440))
@@ -71,7 +86,8 @@ func (p *Proxy) request(tx transaction.ServerTx, in *syntax.Message) {
 		_ = tx.Respond(r)
 		return
 	}
-	c := &rctx{p: p, stx: tx, req: req, tag: tag, breadth: breadth, invite: req.Method == "INVITE"}
+	c := &rctx{p: p, stx: tx, req: req, tag: tag, breadth: breadth, invite: req.Method == "INVITE", trunk: trunk, release: rel}
+	done = true
 	c.src, _ = peerOf(tx)
 	c.callID, _ = req.CallID()
 	c.groups = p.group(targets)
@@ -187,7 +203,7 @@ func (p *Proxy) ourVia(v syntax.Via) bool {
 // preprocess is §16.4 (PRX-003): a Request-URI that is our Record-Route
 // value (the previous hop is a strict router) is replaced by the last Route;
 // our own Route values at the top are removed.
-func (p *Proxy) preprocess(req *syntax.Message) {
+func (p *Proxy) preprocess(req *syntax.Message) bool {
 	routes := req.Headers.Values("Route")
 	if req.RequestURI.User == "" && p.self(req.RequestURI) && len(routes) > 0 {
 		if na, err := syntax.ParseNameAddr(routes[len(routes)-1]); err == nil {
@@ -196,14 +212,26 @@ func (p *Proxy) preprocess(req *syntax.Message) {
 			req.Headers.SetValues("Route", routes)
 		}
 	}
+	var hidden []string
 	for len(routes) > 0 { // both of a double Record-Route (RFC 5658)
 		na, err := syntax.ParseNameAddr(routes[0])
 		if err != nil || !p.self(na.URI) {
 			break
 		}
+		if tok := uriParam(na.URI, "ht"); tok != "" && p.seal != nil {
+			h, err := p.seal.Open(tok) // the upstream route we hid (SBC-017)
+			if err != nil {
+				return false
+			}
+			hidden = h
+		}
 		routes = routes[1:]
 		req.Headers.SetValues("Route", routes)
 	}
+	if len(hidden) > 0 {
+		req.Headers.SetValues("Route", append(hidden, routes...))
+	}
+	return true
 }
 
 // targets is §16.5 (PRX-004): an in-dialog request or one for another domain
