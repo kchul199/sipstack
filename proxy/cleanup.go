@@ -113,9 +113,9 @@ func ourVia(proto transport.Proto, sentBy string) string {
 // cleanupTU takes the answer to our BYE: nothing is left to do with it.
 type cleanupTU struct{}
 
-func (cleanupTU) OnRequest(transaction.ServerTx, *syntax.Message) {}
+func (cleanupTU) OnRequest(transaction.ServerTx, *syntax.Message)  {}
 func (cleanupTU) OnResponse(transaction.ClientTx, *syntax.Message) {}
-func (cleanupTU) OnTimeout(transaction.Tx)                          {}
-func (cleanupTU) OnTransportError(transaction.Tx, error)            {}
-func (cleanupTU) OnTerminated(transaction.Tx)                       {}
-func (cleanupTU) OnStray(transport.Inbound)                         {}
+func (cleanupTU) OnTimeout(transaction.Tx)                         {}
+func (cleanupTU) OnTransportError(transaction.Tx, error)           {}
+func (cleanupTU) OnTerminated(transaction.Tx)                      {}
+func (cleanupTU) OnStray(transport.Inbound)                        {}
