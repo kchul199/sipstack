@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"sipstack/internal/certs"
+	"sipstack/internal/adminapi"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
 	"sipstack/internal/tlsflag"
@@ -100,6 +101,8 @@ func main() {
 	hide := flag.Bool("hide-topology", false, "hide the upstream Vias, Record-Route entries and host-naming headers from the next hop (stateful mode, SBC-016)")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
+	var admF adminapi.Flags
+	admF.Register(flag.CommandLine)
 	flag.Parse()
 	var peers []netip.Prefix
 	for _, c := range strings.Split(*trusted, ",") {
@@ -115,6 +118,7 @@ func main() {
 	}
 
 	sbcEng, sealer := sbcSetup(*mode, *sbcRules, *hide)
+	admTLS := admF.MustTLS()
 	tbl, err := table(rs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -157,6 +161,7 @@ func main() {
 	}
 	var tlsTP *transport.TCP
 	var tlsCols []obs.Collector
+	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
 	if tlsF.On() { // SIP over TLS (F1): sips requests go only here (TLS-017)
 		var tlsStore *certs.Store
 		if tlsTP, tlsStore, err = tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg}); err != nil {
@@ -168,6 +173,7 @@ func main() {
 		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTLS, SentBy: tlsF.SentBy(), Local: addrPort("-tls-listen", tlsF.Listen)})
 		tlsCols = []obs.Collector{tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds")}
 		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
+		reload = append(reload, adminapi.Item{Name: "tls", Fn: tlsStore.Reload})
 	}
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos, Deterministic: *mode == "stateless"})
 	var doms []string
@@ -229,6 +235,9 @@ func main() {
 			default:
 			}
 		}
+		if !adminapi.Setup(adm, "SIPPROXY_ADMIN_TOKEN", flag.CommandLine, obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "admin"), reload) {
+			say("admin: SIPPROXY_ADMIN_TOKEN not set, management API off (probes and /metrics only)")
+		}
 		adm.SetReady(true)
 		go func() {
 			for range time.Tick(time.Second) {
@@ -239,7 +248,7 @@ func main() {
 			}
 		}()
 		go func() {
-			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
+			if err := adminapi.Serve(adm.Server(*adminAddr), admTLS); err != nil {
 				say("admin: %v", err)
 			}
 		}()

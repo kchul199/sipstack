@@ -21,6 +21,7 @@ import (
 
 	"sipstack/b2b"
 	"sipstack/cdr"
+	"sipstack/internal/adminapi"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
 	"sipstack/internal/tlsflag"
@@ -120,6 +121,8 @@ func main() {
 	drainAgent := flag.Duration("drain-agent", 5*time.Minute, "on SIGTERM: agent calls that could not be handed to the caller's side get the farewell and BYE after this")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
+	var admF adminapi.Flags
+	admF.Register(flag.CommandLine)
 	flag.Parse()
 
 	if *mediaToken == "" {
@@ -174,6 +177,7 @@ func main() {
 	var stp transport.Transport = tp
 	cols := []obs.Collector{tp.Collect}
 	contactTLS := ""
+	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
 	if tlsF.On() { // SIP over TLS next to UDP (F1)
 		tlsTP, tlsStore, err := tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg})
 		if err != nil {
@@ -186,7 +190,9 @@ func main() {
 		stp, protos, contactTLS = mux, append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
 		cols = append(cols, tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds"))
 		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
+		reload = append(reload, adminapi.Item{Name: "tls", Fn: tlsStore.Reload})
 	}
+	admTLS := admF.MustTLS()
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos})
 	tus := make([]*tu, *shards)
 	var uacs []*ua.UAC
@@ -268,10 +274,11 @@ func main() {
 			}
 		}
 		adm.NotReady = readiness(mm, *bot && *agent == "", callsNow, *maxCalls)
+		adminRoutes(adm, st, tus, mm, reload)
 		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
 		go watchFatal(&fatal, adm)
 		go func() {
-			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
+			if err := adminapi.Serve(adm.Server(*adminAddr), admTLS); err != nil {
 				say("admin: %v", err)
 			}
 		}()

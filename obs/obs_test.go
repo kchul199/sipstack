@@ -379,18 +379,22 @@ func TestAdminDrain(t *testing.T) {
 	n := 0
 	a := NewAdmin()
 	a.Drain = func() { n++ }
+	a.Protect("s3cret", nil)
 	h := a.Handler()
+	do := func(method string) int {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "/drain", nil)
+		r.Header.Set("Authorization", "Bearer s3cret")
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	if c := do(http.MethodGet); c != http.StatusMethodNotAllowed || n != 0 {
+		t.Fatalf("GET: %d, drains %d", c, n)
+	}
+	if c := do(http.MethodPost); c != http.StatusAccepted || n != 1 {
+		t.Fatalf("POST: %d, drains %d", c, n)
+	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/drain", nil))
-	if rec.Code != http.StatusMethodNotAllowed || n != 0 {
-		t.Fatalf("GET: %d, drains %d", rec.Code, n)
-	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/drain", nil))
-	if rec.Code != http.StatusAccepted || n != 1 {
-		t.Fatalf("POST: %d, drains %d", rec.Code, n)
-	}
-	rec = httptest.NewRecorder()
 	NewAdmin().Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/drain", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("without Drain: %d", rec.Code)

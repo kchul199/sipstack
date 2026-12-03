@@ -1,8 +1,10 @@
 # vbgw and vbgw-media start checks and admin paths (M4 review P1/P2, service review V14):
 #   bad settings end the program at once with a reason (exit code 2) instead of a
 #   process that is "ready" while every call fails; POST /drain starts vbgw's drain;
-#   vbgw-media has /readyz and /metrics of its own; vbgw's stderr lines are JSON.
-import json, subprocess, sys, time, urllib.request, urllib.error
+#   vbgw-media has /readyz and /metrics of its own; vbgw's stderr lines are JSON;
+#   the management API (M5 F6) needs the token and answers /calls, /media, /config, /reload.
+import json, os, subprocess, sys, time, urllib.request, urllib.error
+TOKEN = "smoke-admin-t0k"
 
 M, ADM, MADM, SIG = "127.0.0.1:7079", "127.0.0.1:9201", "127.0.0.1:9202", 5201
 ok = True
@@ -16,8 +18,10 @@ def refused(args, words):
     p = subprocess.run(args, capture_output=True, text=True, timeout=10)
     return p.returncode == 2 and all(w in p.stderr for w in words), p.returncode, p.stderr.strip()[:120]
 
-def http(addr, path, method="GET"):
+def http(addr, path, method="GET", token=None):
     r = urllib.request.Request("http://%s%s" % (addr, path), method=method)
+    if token:
+        r.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(r, timeout=2) as resp:
             return resp.status, resp.read().decode()
@@ -60,16 +64,31 @@ try:
     c, b = http(MADM, "/metrics")
     check("vbgw-media /metrics has vbgw_media_calls and vbgw_bot_auth_failed_total", c == 200 and "vbgw_media_calls" in b and "vbgw_bot_auth_failed_total" in b)
     gw = subprocess.Popen(["./vbgw", "-listen", "127.0.0.1:%d" % SIG, "-media", M, "-admin", ADM, "-drain", "2s"],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=dict(os.environ, VBGW_ADMIN_TOKEN=TOKEN))
     c, b = wait(ADM, "/readyz", lambda c, b: c == 200)
     check("vbgw /readyz 200 (%d %s)" % (c, b.strip()), c == 200)
     c, b = http(ADM, "/metrics")
     check("vbgw /metrics: mctl RTT histogram and resolve counters",
           "vbgw_mctl_rtt_seconds_bucket" in b and "vbgw_mctl_rtt_seconds_count" in b and "sip_resolve_total" in b)
     # (/readyz following the media process's drain and limit is b2b.TestPoolAccepting)
-    c, b = http(ADM, "/drain", "GET")
-    check("vbgw GET /drain -> 405 (%d)" % c, c == 405)
+    # management API (ADM-001, 003, 005..007)
+    c, b = http(ADM, "/calls")
+    check("vbgw GET /calls without the token -> 401 (%d)" % c, c == 401)
+    c, b = http(ADM, "/calls", token=TOKEN)
+    check("vbgw GET /calls -> 200, no calls (%d %s)" % (c, b.strip()[:60]), c == 200 and json.loads(b)["calls"] == [])
+    c, b = http(ADM, "/calls/nope@x", "DELETE", TOKEN)
+    check("vbgw DELETE /calls/unknown -> 404 (%d)" % c, c == 404)
+    c, b = http(ADM, "/media", token=TOKEN)
+    check("vbgw GET /media: the process is up (%d %s)" % (c, b.strip()[:80]), c == 200 and json.loads(b)[0]["up"] is True)
+    c, b = http(ADM, "/config", token=TOKEN)
+    check("vbgw GET /config: flags, no token (%d)" % c, c == 200 and json.loads(b)["listen"] == "127.0.0.1:%d" % SIG and TOKEN not in b)
+    c, b = http(ADM, "/reload", "POST", TOKEN)
+    check("vbgw POST /reload with nothing to reload -> 200 (%d %s)" % (c, b.strip()), c == 200)
     c, b = http(ADM, "/drain", "POST")
+    check("vbgw POST /drain without the token -> 401 (%d)" % c, c == 401)
+    c, b = http(ADM, "/drain", "GET", TOKEN)
+    check("vbgw GET /drain -> 405 (%d)" % c, c == 405)
+    c, b = http(ADM, "/drain", "POST", TOKEN)
     check("vbgw POST /drain -> 202 (%d)" % c, c == 202)
     c, b = wait(ADM, "/readyz", lambda c, b: c == 503, 3)
     check("vbgw /readyz after POST /drain: 503 draining (%d %s)" % (c, b.strip()), c == 503 and "draining" in b)

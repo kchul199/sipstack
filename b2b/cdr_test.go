@@ -190,3 +190,35 @@ func TestCDRTranslatedNumbers(t *testing.T) {
 		t.Fatalf("numbers: %v", r)
 	}
 }
+
+// An operator lists the calls (numbers masked) and ends one: both legs get
+// BYE with Reason admin, the record says admin; an unknown call is not found.
+// req: ADM-003, ADM-004, CDR-012
+func TestAdminCalls(t *testing.T) {
+	g, read := cdrRig(t, true, nil)
+	_, _, _, from := g.connect(t)
+	b := g.b2bOf("call-1@x")
+	got := make(chan []CallInfo, 1)
+	_ = g.st.Post("call-1@x", func() { b.Calls(func(c []CallInfo) { got <- c }) })
+	cs := <-got
+	if len(cs) != 1 || cs[0].ID != "call-1@x" || cs[0].State != "answered" || cs[0].Legs != 2 || cs[0].From == "caller" || cs[0].Start.IsZero() {
+		t.Fatalf("calls %+v", cs)
+	}
+	res := make(chan bool, 2)
+	_ = g.st.Post("nope@x", func() { res <- g.b2bOf("nope@x").EndCall("nope@x") })
+	_ = g.st.Post("call-1@x", func() { res <- b.EndCall("call-1@x") })
+	if <-res || !<-res {
+		t.Fatal("EndCall results")
+	}
+	byeA, _ := recv(t, g.caller, "BYE")
+	byeB, _ := recv(t, g.agent, "BYE")
+	for _, m := range []string{byeA, byeB} {
+		if hdr(m, "Reason") != ReasonAdmin {
+			t.Fatalf("BYE without the admin Reason:\n%s", m)
+		}
+	}
+	g.send(g.agent, from.String(), reply(byeB, 200, "", ""))
+	if r := one(t, read()); r["cause"] != cdr.Admin {
+		t.Fatalf("record %v", r)
+	}
+}
