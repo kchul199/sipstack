@@ -2,9 +2,9 @@
 
 원래 `docs/requirements.md`의 장 번호를 그대로 둔다. 목차는 [README.md](README.md).
 
-## 10-M5. M5 진행 현황 (2026-12-03, S1·S2)
+## 10-M5. M5 진행 현황 (2026-12-03, S1~S4)
 
-`m5-s1s2` 브랜치 기준이다. 진행 기록은 `m5-sprints.md` 11장.
+`m5-s3s4` 브랜치 기준이다(S1·S2는 `m5-s1s2`). 진행 기록은 `m5-sprints.md` 11장.
 
 | 묶음 | 상태 |
 | --- | --- |
@@ -12,7 +12,12 @@
 | F1 TLS (26건) | TLS-001~025 자동 시험 연결. TLS-026(Asterisk TLS 랩)은 `LAB_SECURE=1` 실행 대기 |
 | F2 BTL (10건) | BTL-001~009 자동 시험·스모크 연결. BTL-010(Mac에서 Python websockets·grpcio TLS 교차 확인) 대기 |
 | F3 SRT (26건) | SRT-001~024 자동 시험 연결(RFC 3711 벡터, 퍼저, 스모크). SRT-025(Asterisk SDES 랩) 대기, SRT-026(키 수명 재협상)은 S3 이후로 미룸 |
-| `reqcheck -strict` | 695건 중 691 연결, 열린 4건(-skip): TLS-026, BTL-010, SRT-025, SRT-026 |
+| F4 SBC (28건) | SBC-001~027 자동 시험 연결(B2BUA와 proxy, 은닉 모드, 퍼저). SBC-028(은닉 모드 랩 캡처) 대기 |
+| F5 CDR (13건) | CDR-001~012 자동 시험, CDR-013 CI 스모크(`vbgw_bot.py`)로 닫음 |
+| F6 ADM (10건) | ADM-001~010 자동 시험과 스모크(`vbgw_config.py`) |
+| F7 WSK (13건) | WSK-001~012 자동 시험과 스모크(`ws.py`). WSK-013(브라우저 교차 확인, `test/webrtc`) 대기 |
+| F9 ICE (17건) | ICE-001~016 자동 시험(RFC 5769 벡터, 퍼저). ICE-017(브라우저·pion 교차 확인) 대기 |
+| `reqcheck -strict` | 776건 중 769 연결, 열린 7건(-skip): TLS-026, BTL-010, SRT-025, SRT-026, SBC-028, WSK-013, ICE-017 |
 
 ## 10-M4. M4 구현 현황 (2026-12-02, 게이트 검수 반영)
 

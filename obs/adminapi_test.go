@@ -103,3 +103,12 @@ func TestMaskConfig(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+// ICE passwords never reach a log or a raw dump.
+// req: ICE-008
+func TestICEPasswordMasked(t *testing.T) {
+	body := "v=0\r\na=ice-ufrag:abcd\r\na=ice-pwd:secretpasswordsecret12\r\n"
+	if strings.Contains(Masker{}.MaskSDP(body), "secretpassword") || strings.Contains(string(StripKeys([]byte(body))), "secretpassword") {
+		t.Fatal("ICE password in the output")
+	}
+}

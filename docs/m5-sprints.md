@@ -255,6 +255,20 @@ D-40에서 ①(직접 구현, 3~4주)이나 ②(pion/dtls, 1주)를 고르면 �
 | 12/03 | S2 F2 | 봇 엔진 `wss://`·`grpcs://`(ALPN h2), `-bot-ca/-bot-cert/-bot-key`, TLS 실패 집계와 30초 보류, 평문 공인 대상 경고, 스모크 `vbgw_bot_tls.py` | ae79795 |
 | 12/03 | S2 F3 | `srtp` 패키지(RFC 3711 벡터, 할당 0, 약 1.9 µs), SDES(`sdp`), 미디어 경로·mctl·b2b 연결, `vbgw -srtp`, a=crypto 키 마스킹, 지표, 스모크 `srtp.py`, 랩 `LAB_SECURE=1`(`field-test-m3.md` 18장) | 3d55c38 |
 
+| 12/03 | 일정 | D-44: 중간 게이트(M5-A, M5-B)를 없애고 S5 뒤 게이트 한 번 | 976f881 |
+| 12/03 | S3 F4 | `sbc` 패키지(트렁크, 수락 제어, 헤더·번호 규칙, 코덱·SRTP 정책, SIGHUP), B2BUA 연결, proxy 연결과 토폴로지 은닉(D-45), `-sbc-rules`, `-hide-topology`, `FuzzSBCRules` | 746a74e |
+| 12/03 | S3 F5 | `cdr` 패키지(원인 14개, 마스킹, JSON lines 회전, 비차단 큐, 훅 재시도), 종료 경로마다 원인, 미디어 품질·녹취 이름(release 응답), `-cdr-dir`, `-cdr-hook`, 스모크 확인 | 45d9103 |
+| 12/03 | S4 F6 | 관리 API(토큰, TLS, 제한, 감사), `/calls`, `DELETE /calls/{id}`, `/media`, `/config`, `/reload`, `/drain`에 토큰 | cd44747 |
+| 12/03 | S4 F7 | `internal/wsframe`(vbg/ws에서 분리), TCP 전송의 WebSocket 모드(ws, wss), `-ws-*`, 스모크 `ws.py`, 브라우저 페이지 `test/webrtc` | 42b4a89 |
+| 12/03 | S4 F9 | `stun` 패키지(RFC 5769 벡터, 퍼저), ICE-lite 에이전트와 다중화, rtcp-mux, SDP, mctl, `vbgw -ice` | 5dd5183 |
+
+S3·S4 상태(12/03):
+
+- 남은 것: 은닉 모드 랩 캡처(SBC-028), 브라우저 교차 확인(WSK-013, ICE-017). 브라우저와 소리까지 가려면 DTLS-SRTP(F8, M6)가 있어야 한다.
+- 범위 조정: proxy의 `max_calls`는 진행 중인 첫 INVITE 트랜잭션 수다(proxy는 대화를 모른다, D-45). 토폴로지 은닉은 stateful 모드만 하고, Via는 토큰에 담지 않고 서버 트랜잭션에서 되살린다(SBC-016 문구 수정).
+- 동작 변경: `POST /drain`은 관리 토큰이 있어야 한다(ADM-001). 토큰이 없으면 경로가 없다.
+- 남긴 것: ICE 재시작 때 우리 쪽 자격 증명은 그대로다(상대 것만 바뀌어도 점검 상태는 새로 시작한다). RFC 8445 §9는 양쪽 모두 바꾸라고 한다. S5에서 re-INVITE 응답의 자격 증명을 새로 만든다.
+
 S1·S2 중간 상태(12/03):
 
 - 남은 것: 랩 실행(TLS-026, SRT-025), Mac 교차 확인(BTL-010). 검수는 M5 게이트로 모았다(D-44).
