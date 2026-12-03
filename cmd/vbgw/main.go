@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"sipstack/b2b"
+	"sipstack/cdr"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
 	"sipstack/internal/tlsflag"
@@ -106,6 +107,11 @@ func main() {
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never rate-limited (the PBX/SBC)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail and start the drain, so the node is restarted (operations-faults.md; 0: off)")
 	sbcRules := flag.String("sbc-rules", "", "SBC rule file (JSON, M5 F4): trunks, admission, header and number rules, codecs, SRTP per trunk; reloaded on SIGHUP")
+	cdrDir := flag.String("cdr-dir", "", "directory for call detail records (JSON lines, rotated by -cdr-max-mb and -cdr-max-age; M5 F5), empty = none")
+	cdrMaxMB := flag.Int("cdr-max-mb", 100, "rotate the CDR file at this size")
+	cdrMaxAge := flag.Duration("cdr-max-age", time.Hour, "rotate the CDR file at this age")
+	cdrHook := flag.String("cdr-hook", "", "URL records are POSTed to in batches (JSON lines; token from VBGW_CDR_TOKEN; https is verified)")
+	cdrRaw := flag.Bool("cdr-raw-numbers", false, "write numbers in records unmasked (personal data: needs a reason, CDR-003)")
 	srtpMode := flag.String("srtp", "off", "SRTP with SDES keys on both legs (RFC 3711, 4568): off, optional (answer RTP/SAVP offers, offer RTP/AVP) or required (RTP/SAVP only; plain offers get 488)")
 	botHangup := flag.String("bot-hangup", "", "URI a call is bridged to when its bot ends the session (VBG-007; empty: BYE). Its host is allowed as a transfer target")
 	botLost := flag.String("bot-lost", "", "URI a call is bridged to when its bot engine is lost mid-call (VBG-010; empty: BYE). Its host is allowed as a transfer target")
@@ -141,6 +147,12 @@ func main() {
 	}
 	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
 	lg := newLogger(*logLevel)
+	cdrW, err := cdr.Open(cdr.Config{Dir: *cdrDir, MaxBytes: int64(*cdrMaxMB) << 20, MaxAge: *cdrMaxAge, RawNumbers: *cdrRaw,
+		Hook: *cdrHook, HookToken: os.Getenv("VBGW_CDR_TOKEN"), Log: lg})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	adv := *advertise
 	if adv == "" {
 		adv = *listen
@@ -197,7 +209,7 @@ func main() {
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			t := &tu{}
-			cfg := b2b.Config{SRTP: srtpPolicy, SBC: sbcEng, Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
+			cfg := b2b.Config{SRTP: srtpPolicy, SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
 			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)
 			cfg.From, cfg.Bot = fromFor, *bot
@@ -247,7 +259,7 @@ func main() {
 		return n
 	}
 	if *adminAddr != "" {
-		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect, sbcEng.Collect)...)
+		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect, sbcEng.Collect, cdrW.Collect)...)
 		adm.Draining = st.Draining
 		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)
 			select {
@@ -278,6 +290,11 @@ func main() {
 		gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent))
 	}
 	_ = st.Stop(context.Background())
+	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second) // CDR-008
+	if left := cdrW.Close(cctx); left > 0 {
+		say("cdr: %d records not written at exit", left)
+	}
+	ccancel()
 	if fatal.Load() {
 		os.Exit(3) // non-zero: the supervisor restarts us (operations-faults.md 6)
 	}
@@ -581,3 +598,11 @@ var say = func(format string, a ...any) {
 }
 
 var lifeLog = obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "main")
+
+// botEngine names the bot side in records: the media process's bot engine.
+func botEngine(on bool) string {
+	if on {
+		return "media"
+	}
+	return ""
+}

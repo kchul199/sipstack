@@ -120,6 +120,15 @@ type SyncArgs struct {
 }
 
 // StatsResult is the answer to stats.
+// ReleaseResult is the leg's receive quality when it was released (CDR-010).
+type ReleaseResult struct {
+	Rx       uint64  `json:"rx"`
+	Lost     uint64  `json:"lost"`
+	JitterMs float64 `json:"jitter_ms"`
+	SRTP     bool    `json:"srtp"`
+	Record   string  `json:"record,omitempty"` // the recording's file name
+}
+
 type StatsResult struct {
 	Calls     int    `json:"calls"`
 	MaxCalls  int    `json:"max_calls"`

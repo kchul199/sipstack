@@ -44,9 +44,11 @@ var allowed = map[string][]string{
 	"sipstack/vbg/ws":         {},
 	"sipstack/vbg/grpc":       {},
 	"sipstack/vbg":            {"sipstack/vbg/pb", "sipstack/vbg/ws", "sipstack/vbg/grpc"},
-	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc"},
+	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc", "sipstack/cdr"},
 	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg", "sipstack/internal/certs", "sipstack/srtp"},
-	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl", "sipstack/sbc"},
+	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl", "sipstack/sbc", "sipstack/cdr"},
+	// records: obs for the masking rules only
+	"sipstack/cdr": {"sipstack/obs"},
 	// the proxy is a transaction user of its own: no UA code (design chapter 3)
 	"sipstack/proxy":        {"sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/resolve", "sipstack/internal/shard", "sipstack/obs", "sipstack/sbc"},
 	"sipstack/cmd/sipproxy": {"sipstack/proxy", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sbc"},

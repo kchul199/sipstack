@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	"sipstack/cdr"
 	"sipstack/sbc"
 	"sipstack/sdp"
 	"sipstack/syntax"
@@ -16,6 +17,7 @@ import (
 func (b *B2B) placeB(st *state, aCallID, target, from string) {
 	st.midB = b.cfg.Mids.Next()
 	bID := CallIDFor(b.cfg.Shard, b.cfg.Shards, b.cfg.Host)
+	st.attempt(bID, target)
 	if _, err := b.Table.AddB(st.p, bID); err != nil {
 		b.bFailed(st, 503, err.Error())
 		return
@@ -94,6 +96,7 @@ func (b *B2B) ringLimit(st *state, oc *ua.OutCall, aCallID string) {
 // fails with code (B2B-007); during a bot's bridge transfer the caller stays
 // with the bot, which hears the result (VBG-006).
 func (b *B2B) bFailed(st *state, code int, reason string) {
+	st.attemptCode(code)
 	if !st.bridging() || !st.answered() {
 		b.fail(st, code, reason)
 		return
@@ -105,7 +108,7 @@ func (b *B2B) bFailed(st *state, code int, reason string) {
 			b.cfg.Media.Release(st.midB, "")
 			st.midB = ""
 		}
-		st.endReason = "media_error"
+		st.endReason, st.cause = "media_error", cdr.BotLost
 		b.hangupBoth(st, "bot lost, transfer failed")
 		return
 	}
@@ -137,6 +140,7 @@ func (h *bHandler) OnRinging(_ *ua.OutCall, _ int, _ bool) {
 }
 
 func (h *bHandler) OnAnswered(c *ua.OutCall, d *ua.Dialog, resp *syntax.Message) {
+	h.st.attemptCode(200)
 	b, st := h.b, h.st
 	if st.ended {
 		_ = c.Hangup()

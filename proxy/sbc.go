@@ -150,3 +150,22 @@ func uriParam(u syntax.URI, name string) string {
 	}
 	return ""
 }
+
+// upward makes a response ready to go up: our Via off, the hidden topology
+// back (SBC-016, SBC-017), the source trunk's strip list and Server rule
+// (SBC-007, SBC-008). False: no Via is left for it (PRX-008).
+func (p *Proxy) upward(c *rctx, resp *syntax.Message) bool {
+	if _, ok := resp.Headers.RemoveFirst("Via"); !ok {
+		return false
+	}
+	if p.seal != nil {
+		p.hideIn(c, resp)
+	}
+	if resp.Headers.Count("Via") == 0 {
+		return false
+	}
+	if c.trunk != nil {
+		p.cfg.SBC.StripOut(c.trunk, resp)
+	}
+	return true
+}

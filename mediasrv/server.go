@@ -305,8 +305,15 @@ var callOps = map[string]func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error
 			a.Reason = "caller_hangup"
 		}
 		st := x.s.RxStats()
+		s.bmu.Lock()
+		rec := x.record || x.rec != nil
+		s.bmu.Unlock()
+		res := mctl.ReleaseResult{Rx: st.Received, Lost: st.Lost, JitterMs: st.Jitter.J / 8, SRTP: x.s.SRTP()} // 8 kHz clock
+		if rec {
+			res.Record = x.id + ".wav"
+		}
 		s.release(x, a.Reason, a.SIPCode)
-		return map[string]any{"rx": st.Received, "lost": st.Lost}, nil
+		return res, nil // the CDR's media quality (CDR-010)
 	},
 	mctl.OpShutdown: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // drain: the bot hears it should finish (vbgw-protocol.md 0.3)
 		var a mctl.ShutdownArgs

@@ -300,19 +300,9 @@ func (p *Proxy) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
 		return // the response to our CANCEL
 	}
 	c := b.c
-	if _, ok := resp.Headers.RemoveFirst("Via"); !ok {
+	if !p.upward(c, resp) { // PRX-008
 		p.cfg.Stats.StrayDropped.Add(1)
 		return
-	}
-	if p.seal != nil {
-		p.hideIn(c, resp) // the Vias and Record-Route entries we hid go back up (SBC-016, SBC-017)
-	}
-	if resp.Headers.Count("Via") == 0 { // PRX-008
-		p.cfg.Stats.StrayDropped.Add(1)
-		return
-	}
-	if c.trunk != nil {
-		p.cfg.SBC.StripOut(c.trunk, resp) // the source trunk's strip list and Server rule (SBC-007, SBC-008)
 	}
 	code := resp.StatusCode
 	if code < 200 {

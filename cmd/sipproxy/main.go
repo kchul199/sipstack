@@ -114,22 +114,7 @@ func main() {
 		peers = append(peers, pre)
 	}
 
-	if *mode == "stateless" && (*hide || *sbcRules != "") {
-		fmt.Fprintln(os.Stderr, "-hide-topology and -sbc-rules need -mode stateful: a stateless proxy keeps no request to restore the topology from or to hold a call slot")
-		os.Exit(2)
-	}
-	sbcEng, err := sbc.LoadFlag(*sbcRules)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	var sealer *sbc.Sealer
-	if *hide {
-		if sealer, err = sbc.NewSealer(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}
+	sbcEng, sealer := sbcSetup(*mode, *sbcRules, *hide)
 	tbl, err := table(rs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -269,6 +254,29 @@ func main() {
 		say("drained, transactions left: %d", n)
 	}
 	_ = st.Stop(context.Background())
+}
+
+// sbcSetup loads the SBC rules and makes the topology key (M5 F4); both
+// need the stateful mode (D-45). It exits on a bad setting.
+func sbcSetup(mode, rules string, hide bool) (*sbc.Engine, *sbc.Sealer) {
+	if mode == "stateless" && (hide || rules != "") {
+		fmt.Fprintln(os.Stderr, "-hide-topology and -sbc-rules need -mode stateful: a stateless proxy keeps no request to restore the topology from or to hold a call slot")
+		os.Exit(2)
+	}
+	e, err := sbc.LoadFlag(rules)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if !hide {
+		return e, nil
+	}
+	s, err := sbc.NewSealer()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return e, s
 }
 
 // runStateless serves the stateless proxy until SIGINT or SIGTERM: nothing

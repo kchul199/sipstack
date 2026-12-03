@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sipstack/cdr"
 	"sipstack/internal/shard"
 	"sipstack/mctl"
 	"sipstack/sbc"
@@ -51,7 +52,11 @@ type Config struct {
 	SRTP sdp.SRTPPolicy
 	// SBC is the trust-boundary policy (M5 F4): admission, header and number
 	// rules, and per-trunk codecs and SRTP. Nil or without rules: none.
-	SBC         *sbc.Engine
+	SBC *sbc.Engine
+	// CDR receives one record per call (M5 F5); nil: none.
+	CDR *cdr.Writer
+	// BotEngine names the bot engine in records (the -bot address's kind).
+	BotEngine   string
 	Log         *slog.Logger
 	Renew       time.Duration // media lease renewal while A rings (default 10 s, <0 off)
 	RingTimeout time.Duration // B leg attempt at most this long (default 60 s, B2B-015)
@@ -128,6 +133,7 @@ type state struct {
 	handoff     int       // drain: 1 the agent call is being handed to the caller's side, 2 that failed
 	botLost     bool      // the bot engine is gone; a bridge to BotLostTarget is the call's last chance
 	farewell    bool      // drain: the farewell is playing, BYE follows
+	callFacts             // for the call's record (M5 F5)
 }
 
 // xferKind is the transfer a B leg was placed for.
@@ -340,6 +346,7 @@ func (b *B2B) admit(c *ua.Call, st *state) bool {
 		} else {
 			_ = c.Reject(d.Code)
 		}
+		b.emitRefused(c, d.Code, cdr.Refused, "policy: "+d.Reason, d.Trunk, nil)
 		return false
 	}
 	st.trunk, st.release = d.Trunk, d.Release
@@ -347,6 +354,7 @@ func (b *B2B) admit(c *ua.Call, st *state) bool {
 		e.Refused(d.Trunk.Name, sbc.ReasonCodecs)
 		d.Release()
 		_ = c.Reject(488) // the trunk allows none of our codecs
+		b.emitRefused(c, 488, cdr.Refused, "policy: "+sbc.ReasonCodecs, d.Trunk, nil)
 		return false
 	}
 	e.NormalizeIn(d.Trunk, c.Req)

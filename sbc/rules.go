@@ -121,7 +121,7 @@ func Mandatory(name string) bool { return mandatory[canon(name)] }
 
 // Load reads and compiles a rule file.
 func Load(path string) (*Rules, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator names the rules file
 	if err != nil {
 		return nil, err
 	}
