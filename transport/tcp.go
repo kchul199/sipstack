@@ -80,6 +80,9 @@ type TCPConfig struct {
 	// TLS, when set, makes this the TLS transport (Via "TLS", TLS-001): the
 	// same framing, limits and connection rules over crypto/tls.
 	TLS *TLSConfig
+	// WS, when set, makes this the WebSocket transport (RFC 7118, F7): Via
+	// "WS", or "WSS" with TLS. It accepts only; it never dials.
+	WS *WSConfig
 }
 
 // TCPStats are the counters of a TCP transport.
@@ -133,8 +136,11 @@ type TCP struct {
 	srcFull atomic.Bool // set by register when the refusal was for the source limit
 	wg      sync.WaitGroup
 
-	proto  Proto  // ProtoTCP or ProtoTLS
-	metric string // "sip_tcp" or "sip_tls"
+	proto  Proto  // ProtoTCP, ProtoTLS, ProtoWS or ProtoWSS
+	metric string // "sip_tcp", "sip_tls", "sip_ws" or "sip_wss"
+
+	wsMu    sync.Mutex
+	wsStats WSStats
 
 	mu    sync.Mutex
 	conns map[ConnID]*tconn
@@ -173,6 +179,13 @@ func NewTCP(cfg TCPConfig) *TCP {
 	if cfg.TLS != nil {
 		cfg.TLS.defaults()
 		t.proto, t.metric = ProtoTLS, "sip_tls"
+	}
+	if cfg.WS != nil {
+		cfg.WS.defaults()
+		t.proto, t.metric = ProtoWS, "sip_ws"
+		if cfg.TLS != nil {
+			t.proto, t.metric = ProtoWSS, "sip_wss"
+		}
 	}
 	if t.clk == nil {
 		t.clk = clock.Real{}
@@ -453,16 +466,23 @@ func (t *TCP) Send(ctx context.Context, dst Addr, m *syntax.Message) error {
 	if t.stopped.Load() {
 		return ErrStopped
 	}
-	b := m.Bytes()
+	b := t.frame(m.Bytes())
 	t.mu.Lock()
 	var c *tconn
-	if dst.Conn != 0 {
+	switch {
+	case dst.Conn != 0:
 		c = t.conns[dst.Conn]
 		if c == nil {
 			t.mu.Unlock()
 			return ErrConnClosed
 		}
-	} else {
+	case t.cfg.WS != nil:
+		c = t.wsConnTo(dst)
+		if c == nil {
+			t.mu.Unlock()
+			return ErrWSNoConn
+		}
+	default:
 		c = t.out[t.keyFor(dst)]
 	}
 	t.mu.Unlock()
@@ -516,8 +536,11 @@ func (t *TCP) Stop(ctx context.Context) error {
 func (t *TCP) Collect(emit func(name, kind, help string, value float64, labels ...string)) {
 	s := &t.Stats
 	m := t.metric
-	if t.cfg.TLS != nil {
+	if t.cfg.TLS != nil && t.cfg.WS == nil { // the sip_tls_* handshake counters belong to SIP over TLS
 		t.collectTLS(emit)
+	}
+	if t.cfg.WS != nil {
+		t.collectWS(emit)
 	}
 	out := emit
 	emit = func(name, kind, help string, value float64, labels ...string) {
@@ -557,6 +580,10 @@ func (c *tconn) readLoop() {
 			c.close(err)
 			return
 		}
+	}
+	if t.cfg.WS != nil {
+		c.wsLoop()
+		return
 	}
 	br := bufio.NewReaderSize(c.nc, 4096)
 	lim := t.cfg.Limits
@@ -702,7 +729,7 @@ func (c *tconn) reject(partial *syntax.Message, code int) error {
 func (c *tconn) respond(req *syntax.Message, code int) {
 	resp := syntax.NewResponse(req, code, "")
 	resp.EnsureToTag(RandomTag())
-	if c.enqueue(resp.Bytes()) == nil {
+	if c.enqueue(c.t.frame(resp.Bytes())) == nil {
 		c.t.Stats.ErrorResponses.Add(1)
 	}
 }

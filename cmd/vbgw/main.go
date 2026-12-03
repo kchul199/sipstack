@@ -123,6 +123,8 @@ func main() {
 	tlsF.Register(flag.CommandLine)
 	var admF adminapi.Flags
 	admF.Register(flag.CommandLine)
+	var wsF tlsflag.WSFlags
+	wsF.RegisterWS(flag.CommandLine)
 	flag.Parse()
 
 	if *mediaToken == "" {
@@ -178,19 +180,17 @@ func main() {
 	cols := []obs.Collector{tp.Collect}
 	contactTLS := ""
 	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
-	if tlsF.On() { // SIP over TLS next to UDP (F1)
-		tlsTP, tlsStore, err := tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		}
-		mux := transport.NewMux()
-		_ = mux.Add(tp, transport.ProtoUDP)
-		_ = mux.Add(tlsTP, transport.ProtoTLS)
-		stp, protos, contactTLS = mux, append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
-		cols = append(cols, tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds"))
-		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
-		reload = append(reload, adminapi.Item{Name: "tls", Fn: tlsStore.Reload})
+	bt, err := tlsflag.Transports(tp, &tlsF, &wsF, transport.TCPConfig{Clock: clock.Real{}, Log: lg}, func(m string) { say("%s", m) })
+	if err != nil { // TLS (F1), ws and wss (F7) next to UDP
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	stp, cols = bt.T, append(cols, bt.Cols...)
+	if bt.TLS != nil {
+		protos, contactTLS = append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
+	}
+	if bt.Store != nil {
+		reload = append(reload, adminapi.Item{Name: "tls", Fn: bt.Store.Reload})
 	}
 	admTLS := admF.MustTLS()
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos})

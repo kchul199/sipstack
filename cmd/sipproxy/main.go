@@ -24,8 +24,8 @@ import (
 	"syscall"
 	"time"
 
-	"sipstack/internal/certs"
 	"sipstack/internal/adminapi"
+	"sipstack/internal/certs"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
 	"sipstack/internal/tlsflag"
@@ -162,7 +162,7 @@ func main() {
 	var tlsTP *transport.TCP
 	var tlsCols []obs.Collector
 	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
-	if tlsF.On() { // SIP over TLS (F1): sips requests go only here (TLS-017)
+	if tlsF.On() {                                               // SIP over TLS (F1): sips requests go only here (TLS-017)
 		var tlsStore *certs.Store
 		if tlsTP, tlsStore, err = tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg}); err != nil {
 			fmt.Fprintln(os.Stderr, err)

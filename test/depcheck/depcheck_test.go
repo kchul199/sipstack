@@ -20,7 +20,7 @@ var allowed = map[string][]string{
 	"sipstack/media":          {"sipstack/srtp"},
 	"sipstack/srtp":           {},
 	"sipstack/internal/shard": {"sipstack/internal/clock"},
-	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs", "sipstack/internal/certs"},
+	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs", "sipstack/internal/certs", "sipstack/internal/wsframe"},
 	// TLS certificates: standard library only, so the media process may use it (D-24)
 	"sipstack/internal/certs":          {},
 	"sipstack/internal/certs/certtest": {},
@@ -41,7 +41,7 @@ var allowed = map[string][]string{
 	"sipstack/mctl":           {},
 	"sipstack/mediasrv":       {"sipstack/mctl", "sipstack/media", "sipstack/vbg", "sipstack/srtp"},
 	"sipstack/vbg/pb":         {},
-	"sipstack/vbg/ws":         {},
+	"sipstack/vbg/ws":         {"sipstack/internal/wsframe"},
 	"sipstack/vbg/grpc":       {},
 	"sipstack/vbg":            {"sipstack/vbg/pb", "sipstack/vbg/ws", "sipstack/vbg/grpc"},
 	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc", "sipstack/cdr", "sipstack/internal/adminapi"},
@@ -50,6 +50,7 @@ var allowed = map[string][]string{
 	// records: obs for the masking rules only
 	"sipstack/cdr":               {"sipstack/obs"},
 	"sipstack/internal/adminapi": {"sipstack/obs"},
+	"sipstack/internal/wsframe":  {},
 	// the proxy is a transaction user of its own: no UA code (design chapter 3)
 	"sipstack/proxy":        {"sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/resolve", "sipstack/internal/shard", "sipstack/obs", "sipstack/sbc"},
 	"sipstack/cmd/sipproxy": {"sipstack/proxy", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sbc", "sipstack/internal/adminapi"},
@@ -117,10 +118,11 @@ func TestProcessSplit(t *testing.T) {
 		return mod
 	}
 	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true,
-		"sipstack/vbg": true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
+		"sipstack/internal/wsframe": true, // framing only, no SIP (WSK-012)
+		"sipstack/vbg":              true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
 	for _, d := range deps("sipstack/cmd/vbgw-media") {
 		if !mediaOK[d] {
-			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg, srtp, internal/certs)", d)
+			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg, srtp, internal/certs, internal/wsframe)", d)
 		}
 	}
 	for _, d := range deps("sipstack/cmd/vbgw") {

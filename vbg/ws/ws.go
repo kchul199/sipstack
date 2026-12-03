@@ -7,7 +7,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha1" //nolint:gosec // RFC 6455 §4.2.2 requires SHA-1 for Sec-WebSocket-Accept (not a security use)
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
@@ -23,28 +22,26 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"sipstack/internal/wsframe"
 )
 
-// Opcodes (§5.2).
+// Opcodes and close codes: internal/wsframe's (WSK-012).
 const (
-	OpCont   = 0x0
-	OpText   = 0x1
-	OpBinary = 0x2
-	OpClose  = 0x8
-	OpPing   = 0x9
-	OpPong   = 0xA
-)
+	OpCont   = wsframe.OpCont
+	OpText   = wsframe.OpText
+	OpBinary = wsframe.OpBinary
+	OpClose  = wsframe.OpClose
+	OpPing   = wsframe.OpPing
+	OpPong   = wsframe.OpPong
 
-// Close codes (§7.4.1).
-const (
-	CloseNormal    = 1000
-	CloseProtocol  = 1002
-	CloseBadData   = 1007
-	ClosePolicy    = 1008
-	CloseTooBig    = 1009
-	CloseNoStatus  = 1005
-	CloseAbnormal  = 1006
-	acceptGUID     = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	CloseNormal    = wsframe.CloseNormal
+	CloseProtocol  = wsframe.CloseProtocol
+	CloseBadData   = wsframe.CloseBadData
+	ClosePolicy    = wsframe.ClosePolicy
+	CloseTooBig    = wsframe.CloseTooBig
+	CloseNoStatus  = wsframe.CloseNoStatus
+	CloseAbnormal  = wsframe.CloseAbnormal
 	defaultMaxSize = 64 << 10
 )
 
@@ -55,12 +52,7 @@ var (
 )
 
 // CloseError is the close frame the peer sent, or the one we sent.
-type CloseError struct {
-	Code   int
-	Reason string
-}
-
-func (e *CloseError) Error() string { return fmt.Sprintf("ws: close %d %s", e.Code, e.Reason) }
+type CloseError = wsframe.CloseError
 
 // Config sets up a connection.
 type Config struct {
@@ -132,10 +124,7 @@ func (l *handshakeLimit) Read(p []byte) (int, error) {
 }
 
 // AcceptKey is Sec-WebSocket-Accept for key (§4.2.2).
-func AcceptKey(key string) string {
-	h := sha1.Sum([]byte(key + acceptGUID)) //nolint:gosec // RFC 6455 §4.2.2
-	return base64.StdEncoding.EncodeToString(h[:])
-}
+func AcceptKey(key string) string { return wsframe.AcceptKey(key) }
 
 // Dial opens the TCP connection and runs the opening handshake (§4.1).
 func Dial(ctx context.Context, cfg Config) (*Conn, *http.Response, error) {
@@ -266,24 +255,7 @@ func (c *Conn) keepalive() {
 
 // AppendFrame appends one client frame: FIN set, masked with key (§5.2, §5.3).
 func AppendFrame(b []byte, op int, payload []byte, key [4]byte) []byte {
-	b = append(b, 0x80|byte(op))
-	n := len(payload)
-	switch {
-	case n < 126:
-		b = append(b, 0x80|byte(n))
-	case n <= 0xffff:
-		b = append(b, 0x80|126, byte(n>>8), byte(n))
-	default:
-		b = append(b, 0x80|127)
-		b = binary.BigEndian.AppendUint64(b, uint64(n))
-	}
-	b = append(b, key[:]...)
-	start := len(b)
-	b = append(b, payload...)
-	for i := range payload {
-		b[start+i] ^= key[i&3]
-	}
-	return b
+	return wsframe.AppendFrame(b, op, payload, key)
 }
 
 func (c *Conn) writeFrame(op int, payload []byte) error {
@@ -384,7 +356,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			return 0, nil, err
 		}
 		c.lastRx.Store(time.Now().UnixNano())
-		switch h.op {
+		switch h.Op {
 		case OpPing:
 			c.Stats.PingsIn.Add(1)
 			_ = c.writeFrame(OpPong, payload) // same content (VBG-016)
@@ -411,13 +383,13 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 			if c.fragOp != 0 {
 				return c.fail(CloseProtocol, "new message inside a fragmented one")
 			}
-			if !h.fin {
+			if !h.Fin {
 				// fragOp marks the message in progress: a first fragment may be
 				// empty (RFC 6455 §5.4; rfc review R10)
-				c.frag, c.fragOp = append(make([]byte, 0, len(payload)), payload...), h.op
+				c.frag, c.fragOp = append(make([]byte, 0, len(payload)), payload...), h.Op
 				continue
 			}
-			return c.deliver(h.op, payload)
+			return c.deliver(h.Op, payload)
 		case OpCont:
 			if c.fragOp == 0 {
 				return c.fail(CloseProtocol, "continuation without a message")
@@ -426,7 +398,7 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 				return c.fail(CloseTooBig, "message too big") // VBG-019
 			}
 			c.frag = append(c.frag, payload...)
-			if h.fin {
+			if h.Fin {
 				msg, op := c.frag, c.fragOp
 				c.frag, c.fragOp = nil, 0
 				return c.deliver(op, msg)
@@ -450,69 +422,12 @@ func (c *Conn) fail(code int, why string) (int, []byte, error) {
 	return 0, nil, &CloseError{Code: code, Reason: why}
 }
 
-func validCloseCode(code int) bool {
-	switch {
-	case code >= 3000 && code <= 4999:
-		return true
-	case code >= 1000 && code <= 1014:
-		return code != 1004 && code != 1005 && code != 1006
-	}
-	return false
-}
+func validCloseCode(code int) bool { return wsframe.ValidCloseCode(code) }
 
-type header struct {
-	fin bool
-	op  int
-}
-
-// readFrame reads one server frame. Server frames must not be masked and
-// must not set reserved bits (VBG-013); control frames are at most 125
-// bytes and not fragmented (VBG-014).
-func readFrame(r io.Reader, max int) (header, []byte, error) {
-	var h header
-	var b [8]byte
-	if _, err := io.ReadFull(r, b[:2]); err != nil {
-		return h, nil, err
-	}
-	h.fin, h.op = b[0]&0x80 != 0, int(b[0]&0x0f)
-	if b[0]&0x70 != 0 {
-		return h, nil, &CloseError{Code: CloseProtocol, Reason: "reserved bits"}
-	}
-	if b[1]&0x80 != 0 {
-		return h, nil, &CloseError{Code: CloseProtocol, Reason: "masked server frame"}
-	}
-	n := uint64(b[1] & 0x7f)
-	switch n {
-	case 126:
-		if _, err := io.ReadFull(r, b[:2]); err != nil {
-			return h, nil, err
-		}
-		n = uint64(binary.BigEndian.Uint16(b[:2]))
-		if n < 126 {
-			return h, nil, &CloseError{Code: CloseProtocol, Reason: "length not minimal"}
-		}
-	case 127:
-		if _, err := io.ReadFull(r, b[:8]); err != nil {
-			return h, nil, err
-		}
-		n = binary.BigEndian.Uint64(b[:8])
-		if n>>63 != 0 || n <= 0xffff {
-			return h, nil, &CloseError{Code: CloseProtocol, Reason: "bad 64-bit length"}
-		}
-	}
-	if h.op >= 8 {
-		if !h.fin || n > 125 {
-			return h, nil, &CloseError{Code: CloseProtocol, Reason: "bad control frame"}
-		}
-	}
-	if n > uint64(max) {
-		return h, nil, &CloseError{Code: CloseTooBig, Reason: "frame too big"}
-	}
-	p := make([]byte, n)
-	if _, err := io.ReadFull(r, p); err != nil {
-		return h, nil, err
-	}
-	return h, p, nil
+// readFrame reads one server frame: unmasked, no reserved bits (VBG-013);
+// control frames at most 125 bytes and not fragmented (VBG-014).
+func readFrame(r io.Reader, max int) (wsframe.Header, []byte, error) {
+	return wsframe.ReadFrame(r, max, false)
 }
 
 // clientTLS runs the TLS handshake of a wss connection, checking the
