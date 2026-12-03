@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"sipstack/internal/certs"
 	"sipstack/media"
 	"sipstack/mediasrv"
 	"sipstack/vbg"
@@ -33,13 +35,16 @@ func main() {
 	node := flag.String("node", "", "name of this media process (default host name)")
 	maxCalls := flag.Int("max-calls", 1000, "calls held at most")
 	tone := flag.Int("tone", 50, "echo mode only: frames of 440 Hz tone before the echo")
-	botURL := flag.String("bot", "", "bot engine: ws://host:port/path or grpc://host:port; several separated by commas are used in turn, a failed one skipped for 30 s (VBG)")
+	botURL := flag.String("bot", "", "bot engine: ws(s)://host:port/path or grpc(s)://host:port; several separated by commas are used in turn, a failed one skipped for 30 s (VBG)")
 	botToken := flag.String("bot-token", "", "bearer token for the bot engine (or env VBGW_BOT_TOKEN)")
 	stats := flag.Duration("stats", 0, "print counters as a JSON line on stdout this often (0: off)")
 	recordDir := flag.String("record-dir", "", "directory for recordings of bridged calls (<call ID>.wav, two channels; empty: off, ANC-013)")
 	recordMax := flag.Duration("record-max", 4*time.Hour, "longest recording")
 	recordMinFree := flag.Int64("record-min-free", 1<<30, "bytes that must stay free in -record-dir; below it no recording starts (-1: no check)")
 	farewellPath := flag.String("farewell", "", "farewell prompt played when a drained call ends: WAV, PCM 16-bit mono 8000 Hz, at most 15 s (empty or missing file: a built-in chime)")
+	botCA := flag.String("bot-ca", "", "CA certificates (PEM) of wss:// and grpcs:// bot engines (default: the system's)")
+	botCert := flag.String("bot-cert", "", "client certificate (PEM) for wss:// and grpcs:// bot engines; reloaded on SIGHUP")
+	botKey := flag.String("bot-key", "", "key of -bot-cert")
 	botProbe := flag.Duration("bot-probe", 5*time.Second, "check that each bot engine accepts TCP this often; vbgw is not ready when none does (HAA-002, 0: off)")
 	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off (service review V11; bind to loopback or the management network)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
@@ -87,12 +92,24 @@ func main() {
 		os.Exit(2)
 	}
 	targets := vbg.NewTargets(*botURL)
+	botTLS, botStore, err := botTLSConfig(*botCA, *botCert, *botKey)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if botStore != nil {
+		go reloadOnHUP(botStore)
+	}
+	targets.TLS = botTLS
+	for _, u := range vbg.PlainPublic(targets.URLs) { // BTL-008
+		say("bot engine %s is not on a private network and not TLS: use wss:// or grpcs://", u)
+	}
 	if len(targets.URLs) > 0 && *botProbe > 0 {
 		go targets.RunProbe(context.Background(), *botProbe) // vbgw's readiness (HAA-002)
 	}
 	srv := mediasrv.New(mediasrv.Config{Pool: &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: ip}, Node: *node,
 		Epoch: uint64(time.Now().UnixNano()), Token: *token, MaxCalls: *maxCalls, Tone: *tone,
-		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree})
+		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken, Dial: (&vbg.Dialer{TLS: botTLS}).Dial}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree})
 	say("vbgw-media listening on %s %s", network, addr)
 	go func() { _ = srv.Serve(l) }()
 	if *adminAddr != "" {
@@ -269,6 +286,7 @@ func mediaMetrics(srv *mediasrv.Server) string {
 		{"vbgw_bot_sessions_total", "bot engine sessions opened", v.Sessions.Load()},
 		{"vbgw_bot_connect_failed_total", "bot engine connections that failed", v.ConnectFailed.Load()},
 		{"vbgw_bot_auth_failed_total", "bot engine sessions refused for the token", v.AuthFailed.Load()},
+		{"vbgw_bot_tls_failed_total", "bot engine connections failed in the TLS handshake (BTL-006)", v.TLSFailed.Load()},
 		{"vbgw_bot_lost_total", "bot engine sessions lost mid-call", v.Lost.Load()},
 		{"vbgw_bot_frames_dropped_total", "audio frames to the bot dropped (queue full)", v.DroppedToBot.Load()},
 		{"vbgw_bot_protocol_errors_total", "bot engine protocol errors", v.ProtocolErrors.Load()},
@@ -284,3 +302,43 @@ var say = func(format string, a ...any) {
 }
 
 var lifeLog = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})).With("module", "media")
+
+// botTLSConfig is the TLS client config for wss:// and grpcs:// bot
+// engines: our roots (-bot-ca) and client certificate (-bot-cert, -bot-key),
+// which SIGHUP reloads for the sessions that follow (BTL-003, BTL-004,
+// BTL-009). A bad file is an error (exit 2).
+func botTLSConfig(caFile, certFile, keyFile string) (*tls.Config, *certs.Store, error) {
+	c := certs.Base()
+	if caFile != "" {
+		pool, err := certs.Pool(caFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		c.RootCAs = pool
+	}
+	c.CipherSuites = nil // the bot engine's choice among Go's defaults; versions stay 1.2+
+	if (certFile == "") != (keyFile == "") {
+		return nil, nil, errors.New("-bot-cert and -bot-key go together")
+	}
+	if certFile == "" {
+		return c, nil, nil
+	}
+	store, err := certs.Load(certFile, keyFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.GetClientCertificate = store.GetClientCertificate
+	return c, store, nil
+}
+
+func reloadOnHUP(store *certs.Store) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	for range hup {
+		if err := store.Reload(); err != nil {
+			say("bot client certificate reload failed, keeping the old one: %v", err)
+			continue
+		}
+		say("bot client certificate reloaded, valid until %s", store.Expiry().Format(time.RFC3339))
+	}
+}

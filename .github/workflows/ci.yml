@@ -72,11 +72,15 @@ jobs:
         run: |
           go build -o sipproxy ./cmd/sipproxy
           python3 test/smoke/sipproxy_fork.py
-      - name: TLS smoke (sips call over TLS, client certificates, bad certificate exit 2)
+      - name: TLS smoke (sips call over TLS, client certificates, bad certificate exit 2; bot engine over wss and grpcs)
         run: |
           go build -o echobot ./cmd/echobot
           go build -o mkcert ./tools/mkcert
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          go build -o botengine ./test/botengine/cmd/botengine
           python3 test/smoke/tls.py
+          python3 test/smoke/vbgw_bot_tls.py
   lint:
     runs-on: ubuntu-latest
     steps:

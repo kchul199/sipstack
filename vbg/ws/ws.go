@@ -1,5 +1,5 @@
 // Package ws is a WebSocket client (RFC 6455) for the bot engine link
-// (VBG-011..019). Only what the gateway needs: ws:// (TLS is M5, D-23), one
+// (VBG-011..019). Only what the gateway needs: ws:// and wss:// (M5 F2), one
 // sub-protocol, text and binary messages, ping/pong and close.
 package ws
 
@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // RFC 6455 §4.2.2 requires SHA-1 for Sec-WebSocket-Accept (not a security use)
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -71,6 +72,10 @@ type Config struct {
 	IdleTimeout  time.Duration // nothing received for this long: close (VBG-016)
 	Dialer       *net.Dialer
 	Rand         io.Reader // mask keys and the handshake key (default crypto/rand)
+	// TLS is the client config for wss:// URLs (BTL-001): roots, client
+	// certificate, versions. Nil: the system's roots. The server's
+	// certificate is checked for the URL's host.
+	TLS *tls.Config
 }
 
 // Stats count what the connection did.
@@ -135,7 +140,7 @@ func AcceptKey(key string) string {
 // Dial opens the TCP connection and runs the opening handshake (§4.1).
 func Dial(ctx context.Context, cfg Config) (*Conn, *http.Response, error) {
 	u, err := url.Parse(cfg.URL)
-	if err != nil || u.Scheme != "ws" || u.Host == "" {
+	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Host == "" {
 		return nil, nil, fmt.Errorf("%w: bad URL", ErrHandshake)
 	}
 	if cfg.MaxMessage <= 0 {
@@ -153,7 +158,7 @@ func Dial(ctx context.Context, cfg Config) (*Conn, *http.Response, error) {
 	}
 	host := u.Host
 	if u.Port() == "" {
-		host += ":80"
+		host = net.JoinHostPort(u.Hostname(), map[string]string{"ws": "80", "wss": "443"}[u.Scheme])
 	}
 	d := cfg.Dialer
 	if d == nil {
@@ -165,6 +170,11 @@ func Dial(ctx context.Context, cfg Config) (*Conn, *http.Response, error) {
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = nc.SetDeadline(dl)
+	}
+	if u.Scheme == "wss" {
+		if nc, err = clientTLS(ctx, nc, cfg.TLS, u.Hostname()); err != nil {
+			return nil, nil, err
+		}
 	}
 	var k [16]byte
 	if _, err := io.ReadFull(rnd, k[:]); err != nil {
@@ -503,4 +513,24 @@ func readFrame(r io.Reader, max int) (header, []byte, error) {
 		return h, nil, err
 	}
 	return h, p, nil
+}
+
+// clientTLS runs the TLS handshake of a wss connection, checking the
+// server's certificate for host (RFC 6455 §4.1, RFC 6125; BTL-001).
+func clientTLS(ctx context.Context, nc net.Conn, base *tls.Config, host string) (net.Conn, error) {
+	var c *tls.Config
+	if base != nil {
+		c = base.Clone()
+	} else {
+		c = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	if c.ServerName == "" {
+		c.ServerName = host
+	}
+	tc := tls.Client(nc, c)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	return tc, nil
 }
