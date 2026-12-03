@@ -19,9 +19,9 @@ type Media interface {
 	// Start starts the leg's media: mode "echo", "bridge_only" or "bot" (bot
 	// holds the start fields for the bot engine, VBG-001). With "bot", fn runs
 	// once the bot engine has the start (D-28) or could not be reached.
-	Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error))
+	Start(mid string, p Params, mode string, bot *mctl.BotArgs, fn func(error))
 	Send(mid string, on bool)
-	Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool)
+	Update(mid string, p Params, hold bool)
 	Bridge(a, b string, fn func(error))
 	// TransferResult answers the bot's transfer request (VBG-006).
 	TransferResult(mid string, ok bool, code int, reason string)
@@ -34,6 +34,14 @@ type Media interface {
 	Farewell(mid string, fn func(time.Duration, error))
 	// Record turns the recording of the leg's bridge on or off (ANC-012).
 	Record(mid string, on bool)
+}
+
+// Params are a leg's negotiated media: where to send, the payload types, and
+// the SDES keys when the leg is SRTP.
+type Params struct {
+	Remote   netip.AddrPort
+	PT, DTMF uint8
+	SRTP     *mctl.SRTPArgs
 }
 
 // MidSource makes mctl call IDs "c-<epoch>-<n>" (media-process.md 2장).
@@ -96,8 +104,8 @@ func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 }
 
 // Start applies the negotiated media and starts the session.
-func (m *MctlMedia) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
-	args := mctl.StartArgs{Remote: remote.String(), PT: pt, DTMFPT: dtmfPT, Mode: mode, RxTimeout: 30, Bot: bot}
+func (m *MctlMedia) Start(mid string, p Params, mode string, bot *mctl.BotArgs, fn func(error)) {
+	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Mode: mode, RxTimeout: 30, Bot: bot, SRTP: p.SRTP}
 	m.Conn().DoAsync(mctl.OpStart, mid, args, 3500*time.Millisecond, func(_ json.RawMessage, err error) { fn(err) })
 }
 
@@ -107,12 +115,12 @@ func (m *MctlMedia) Send(mid string, on bool) {
 }
 
 // Update applies a re-negotiation (hold, new address).
-func (m *MctlMedia) Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool) {
+func (m *MctlMedia) Update(mid string, p Params, hold bool) {
 	dir := "sendrecv"
 	if hold {
 		dir = "recvonly"
 	}
-	args := mctl.StartArgs{Remote: remote.String(), PT: pt, DTMFPT: dtmfPT, Direction: dir}
+	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Direction: dir, SRTP: p.SRTP}
 	m.Conn().DoAsync(mctl.OpUpdate, mid, args, m.timeout(), func(json.RawMessage, error) {})
 	m.Send(mid, !hold)
 }

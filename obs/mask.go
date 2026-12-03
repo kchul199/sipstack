@@ -194,6 +194,8 @@ func (m Masker) MaskSDP(body string) string {
 				f[4] = m.Mask(f[4])
 				t = strings.Join(f, " ")
 			}
+		case strings.HasPrefix(t, "a=crypto:"):
+			t = maskCryptoLine(t) // SRTP master keys never reach a log (SRT-019)
 		case strings.HasPrefix(t, "a=rtcp:"):
 			f := strings.Fields(t)
 			if len(f) == 4 {
@@ -210,6 +212,23 @@ func (m Masker) MaskSDP(body string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// reInline is the key of an a=crypto line (RFC 4568 §9.1): inline: and the
+// base64 that follows, up to the next '|', ';' or blank.
+var reInline = regexp.MustCompile(`inline:[^|; \r\n]*`)
+
+// maskCryptoLine hides the keys of an a=crypto line and keeps the tag,
+// suite, lifetime and MKI (SRT-019).
+func maskCryptoLine(t string) string { return reInline.ReplaceAllString(t, "inline:***") }
+
+// StripKeys hides SDES keys anywhere in raw message text: raw dumps keep
+// numbers for the operator who enabled them, but never key material
+// (SRT-019).
+func StripKeys(raw []byte) []byte {
+	return reCrypto.ReplaceAllFunc(raw, func(b []byte) []byte { return []byte(maskCryptoLine(string(b))) })
+}
+
+var reCrypto = regexp.MustCompile(`(?m)^a=crypto:[^\r\n]*`)
 
 var reUnfold = regexp.MustCompile(`\r\n[ \t]+`)
 

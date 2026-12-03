@@ -50,7 +50,21 @@ type StartArgs struct {
 	RxTimeout int      `json:"rx_timeout_s,omitempty"`
 	Mode      string   `json:"mode,omitempty"` // "echo" (tests, lab), "bridge_only" or "bot"
 	Bot       *BotArgs `json:"bot,omitempty"`
+	// SRTP, when set, encrypts the leg (SDES keys, SRT-018); absent on update
+	// it turns SRTP off.
+	SRTP *SRTPArgs `json:"srtp,omitempty"`
 }
+
+// SRTPArgs are the SDES keys of a leg: Tx is ours (our a=crypto), Rx the
+// peer's. They cross mctl only (MCT-013: a local or token-protected link)
+// and are never logged: String leaves them out.
+type SRTPArgs struct {
+	Suite string `json:"suite"`
+	Tx    []byte `json:"tx"`
+	Rx    []byte `json:"rx"`
+}
+
+func (a SRTPArgs) String() string { return "srtp(" + a.Suite + ")" }
 
 // BotArgs are the start fields signalling knows (vbgw-protocol.md 2.1).
 type BotArgs struct {

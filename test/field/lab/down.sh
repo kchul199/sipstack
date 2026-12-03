@@ -6,7 +6,10 @@ FIELD=$(cd .. && pwd)
 [ -e "$FIELD/evidence/latest" ] || { echo "증빙 폴더가 없다. up.sh 를 먼저 실행"; exit 1; }
 EV=$(cd "$FIELD/evidence/latest" && pwd -P)
 MODE=$(cat "$EV/lab-mode" 2>/dev/null || echo direct)
-if [ "$MODE" = vbgw ]; then
+if [ "$MODE" = secure ]; then
+  ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.secure.yml)
+  export LAB_SECURE_AGENT=x # compose needs the variable to parse; the containers are already up
+elif [ "$MODE" = vbgw ]; then
   ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml)
 elif [ "$MODE" = proxy ]; then
   ENVF=lab-proxy.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.proxy.yml)
@@ -24,7 +27,7 @@ export EVIDENCE_DIR="$EV"
 
 "${COMPOSE[@]}" stop sniffer >/dev/null 2>&1 || true
 # docker logs 는 컨테이너의 stdout 은 stdout 으로, stderr 는 stderr 로 내보낸다 (echobot 은 로그를 stderr, 통계를 stdout 에 쓴다)
-if [ "$MODE" = vbgw ]; then
+if [ "$MODE" = vbgw ] || [ "$MODE" = secure ]; then
   sleep 3 # one more stats line (every 2 s) after the last call, so "calls left" is not read from before its end
   docker logs fieldlab-vbgw >"$EV/vbgw.stats.jsonl" 2>"$EV/vbgw.log.jsonl" || true
   docker logs fieldlab-media >"$EV/media.stats.jsonl" 2>"$EV/media.log" || true
@@ -55,6 +58,9 @@ echo "종료 시각: $(date '+%Y-%m-%d %H:%M:%S %z')" >> "$EV/run-info.txt"
 
 if [ ! -s "$EV/capture.pcap" ]; then
   echo "capture.pcap 이 비었다. 통화를 하지 않았거나 sniffer 가 실패했다. (docker compose logs sniffer 는 이미 내려갔다)"; exit 1
+fi
+if [ "$MODE" = secure ]; then
+  exec ./finish-secure.sh "$EV"
 fi
 if [ "$MODE" = vbgw ]; then
   exec ./finish-vbgw.sh "$EV"

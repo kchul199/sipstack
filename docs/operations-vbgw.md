@@ -22,7 +22,7 @@
   - 보안: `vbgw_transfers_refused_total`, `vbgw_replaces_refused_total`
   - DNS: `sip_resolve_*`(질의, 캐시 적중, 실패, 만료값 재사용 `sip_resolve_stale_total`)
   - 스택과 UDP 전송 지표
-- vbgw-media도 `-admin 127.0.0.1:9101`로 `/healthz`, `/readyz`(드레인 중 503), `/metrics`를 연다. 주요 지표: `vbgw_media_calls`, `vbgw_media_refused_total`, `vbgw_media_lease_expired_total`, `vbgw_media_orphans_total`, `vbgw_media_record_failed_total`, `vbgw_media_record_no_space_total`, `vbgw_bot_connect_failed_total`, `vbgw_bot_auth_failed_total`, `vbgw_bot_lost_total`, `vbgw_bot_frames_dropped_total`
+- vbgw-media도 `-admin 127.0.0.1:9101`로 `/healthz`, `/readyz`(드레인 중 503), `/metrics`를 연다. 주요 지표: `vbgw_media_calls`, `vbgw_media_refused_total`, `vbgw_media_lease_expired_total`, `vbgw_media_orphans_total`, `vbgw_media_record_failed_total`, `vbgw_media_record_no_space_total`, `vbgw_media_srtp_calls_total`, `vbgw_media_srtp_auth_failed_total`, `vbgw_media_srtp_replayed_total`, `vbgw_media_srtp_key_warn_total`, `vbgw_bot_connect_failed_total`, `vbgw_bot_tls_failed_total`, `vbgw_bot_auth_failed_total`, `vbgw_bot_lost_total`, `vbgw_bot_frames_dropped_total`
 - 로그: 세 실행 파일 모두 stderr에 JSON 한 줄씩 쓴다. 시작·연결·드레인 줄(`module: main`/`media`)은 `-log off`여도 나온다. 미디어 프로세스를 잃거나 다시 붙으면 vbgw가 Warn 줄(`b2b: media process lost`, `… back`, `… stayed away`)을 남긴다. `-stats`는 stdout의 JSON 줄이다.
 
 ## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37, D-38)
@@ -41,6 +41,12 @@
 | `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다(인증 없음) |
 | `-drain`, `-drain-soft`, `-drain-agent` | vbgw | 120 s, 60 s, 5 min | 2장 |
 | `-drain` | vbgw-media | 6 min | vbgw `-drain-agent`보다 길게 |
+| `-tls-listen`, `-tls-cert`, `-tls-key`, `-tls-ca` | vbgw, sipproxy | 없음(TLS 끔) | SIP over TLS(M5 F1). 인증서는 PEM, SIGHUP 으로 재시작 없이 다시 읽는다. 상대 인증서는 RFC 5922 로 확인한다(SAN의 SIP URI, 그다음 DNS 이름, 와일드카드는 `-tls-allow-wildcard` 일 때만) |
+| `-tls-client-auth` | vbgw, sipproxy | `none` | `request` 또는 `require` 면 상대의 클라이언트 인증서를 `-tls-ca` 로 확인한다 |
+| `-tls-cert-warn` | vbgw, sipproxy | 30일 | 만료가 이 안이면 하루 한 번 경고. 지표 `sip_tls_cert_expiry_seconds` |
+| `-prefer-tls` | vbgw, sipproxy | 끔 | DNS 가 TLS(NAPTR `SIPS+D2T`, `_sips._tcp`)를 주면 `sip:` 대상도 TLS 로 간다 |
+| `-srtp` | vbgw | `off` | SDES-SRTP(M5 F3). `optional`: RTP/SAVP 제안은 SRTP로 받고 우리 제안은 RTP/AVP. `required`: 두 레그 모두 RTP/SAVP, 평문 제안은 488, SRTP 없이 답한 B 레그는 끊는다. 레그마다 키를 새로 만든다 |
+| `-bot-ca`, `-bot-cert`, `-bot-key` | vbgw-media | 시스템 루트, 없음 | `wss://`, `grpcs://` 봇 엔진(M5 F2). 클라이언트 인증서는 SIGHUP 으로 다시 읽는다. 평문 `ws://`, `grpc://` 가 사설망이 아닌 주소면 시작할 때 경고한다 |
 
 
 시작할 때 다음이 맞지 않으면 종료 코드 2와 이유 한 줄로 끝난다.

@@ -396,3 +396,33 @@ func TestAdminDrain(t *testing.T) {
 		t.Fatalf("without Drain: %d", rec.Code)
 	}
 }
+
+// SDES keys never reach the log or a raw dump; the tag, suite and lifetime
+// stay so the operator can see what was negotiated.
+// req: SRT-019
+func TestCryptoKeysMasked(t *testing.T) {
+	key := "PS1uQCVeeCFCanVmcjkpPywjNWhcYD0mXXtxaVBR"
+	body := "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\ns=-\r\nc=IN IP4 192.0.2.10\r\nt=0 0\r\n" +
+		"m=audio 4000 RTP/SAVP 0\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:" + key + "|2^31|1:4\r\n" +
+		"a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:" + key + "\r\n"
+	got := Masker{}.MaskSDP(body)
+	if strings.Contains(got, key) || !strings.Contains(got, "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:***|2^31|1:4") {
+		t.Fatalf("masked:\n%s", got)
+	}
+	raw := "INVITE sip:x@y SIP/2.0\r\nCall-ID: c\r\nContent-Type: application/sdp\r\n\r\n" + body
+	if s := string(StripKeys([]byte(raw))); strings.Contains(s, key) || !strings.Contains(s, "a=crypto:2 AES_CM_128_HMAC_SHA1_32 inline:***") {
+		t.Fatalf("raw:\n%s", s)
+	}
+	dir := t.TempDir()
+	d, buf, _ := newDumper(t, DumpConfig{Raw: true, Dir: filepath.Join(dir, "raw"), RawKeep: time.Hour, Actor: "ops"})
+	msg, perr := syntax.ParseMessage([]byte("INVITE sip:x@example.com SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.10;branch=z9hG4bK1\r\nFrom: <sip:a@b>;tag=1\r\nTo: <sip:x@example.com>\r\nCall-ID: c1\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\nContent-Type: application/sdp\r\nContent-Length: "+strconv.Itoa(len(body))+"\r\n\r\n"+body), syntax.Limits{})
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	d.Dump(For(d.log, "test", "c1", "b1", 0), "rx", msg)
+	ents, _ := os.ReadDir(filepath.Join(dir, "raw"))
+	rawFile, _ := os.ReadFile(filepath.Join(dir, "raw", ents[0].Name()))
+	if strings.Contains(string(rawFile), key) || strings.Contains(buf.String(), key) {
+		t.Fatal("key in the raw dump or the log")
+	}
+}

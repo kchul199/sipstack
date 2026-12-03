@@ -104,7 +104,7 @@ func (d *Dumper) Dump(l *slog.Logger, dir string, msg *syntax.Message) {
 	// O_EXCL: never follow or overwrite an existing path (a planted symlink)
 	f, err := os.OpenFile(filepath.Join(d.cfg.Dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // name is made by the dumper, not taken from input
 	if err == nil {
-		_, err = f.Write(msg.Bytes())
+		_, err = f.Write(StripKeys(msg.Bytes())) // numbers stay for the operator, keys do not (SRT-019)
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}

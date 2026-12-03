@@ -52,7 +52,13 @@ func (b *B2B) OnInvite(c *ua.Call) {
 				b.fail(st, 503, "media: "+err.Error())
 				return
 			}
-			st.capsA = sdp.Caps{Addr: addr.String(), Port: port, TelephoneEvent: b.cfg.TelephoneEvent}
+			st.capsA = b.caps(addr, port)
+			// an offer we cannot answer (no common codec, or SRTP the policy does
+			// not allow) gets 488 before any B leg rings (SRT-013)
+			if _, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err != nil {
+				b.fail(st, 488, err.Error())
+				return
+			}
 			if st.bot {
 				b.answerBot(st, callID)
 				return
@@ -99,7 +105,7 @@ func (b *B2B) answerA(st *state, mode string) bool {
 		return false
 	}
 	st.aDlg = d
-	sa, ok := streamOf(st.offerA)
+	sa, ok := legOf(st.negA.Local(), st.offerA)
 	if ans, ok2 := streamOf(st.negA.Local()); ok && ok2 {
 		sa.pt = ans.pt // we send what our answer chose
 	}
@@ -107,7 +113,7 @@ func (b *B2B) answerA(st *state, mode string) bool {
 		st.p.Set(st.p.A, Connected, "", 0)
 		return true
 	}
-	b.cfg.Media.Start(st.midA, sa.remote, sa.pt, sa.dtmf, mode, nil, func(err error) {
+	b.cfg.Media.Start(st.midA, sa.params(), mode, nil, func(err error) {
 		if err != nil {
 			b.post(d.ID.CallID, func() { b.hangupBoth(st, "media start failed") })
 		}
@@ -229,15 +235,18 @@ func (b *B2B) OnTerminated(d *ua.Dialog, reason string) {
 // process reaches the bot engine, then the answer; 503 when it cannot.
 func (b *B2B) answerBot(st *state, callID string) {
 	_ = st.a.Ringing()
-	sa, ok := streamOf(st.offerA)
+	ans, err := sdp.Answer(st.offerA, st.capsA, 0, 0) // what AcceptSDP will answer: same caps, same key
+	if err != nil {
+		b.fail(st, 488, err.Error()) // no common codec, or SRTP the policy does not allow (SRT-013)
+		return
+	}
+	sa, ok := legOf(ans, st.offerA)
 	if !ok {
 		b.fail(st, 488, "no usable audio")
 		return
 	}
-	if ans, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err == nil {
-		if a, ok := streamOf(ans); ok {
-			sa.pt = a.pt // what our answer will choose (AcceptSDP repeats the same)
-		}
+	if a, ok := streamOf(ans); ok {
+		sa.pt = a.pt // what our answer chose
 	}
 	id := st.a.CallerID()
 	bot := &mctl.BotArgs{Direction: "inbound", To: st.a.Req.RequestURI.User, Privacy: id.Restricted, CallerIDSource: "from"}
@@ -247,7 +256,7 @@ func (b *B2B) answerBot(st *state, callID string) {
 	if id.Source == ua.IDPAISIP || id.Source == ua.IDPAITel {
 		bot.CallerIDSource = "pai"
 	}
-	b.cfg.Media.Start(st.midA, sa.remote, sa.pt, sa.dtmf, "bot", bot, func(err error) {
+	b.cfg.Media.Start(st.midA, sa.params(), "bot", bot, func(err error) {
 		b.post(callID, func() {
 			if st.ended {
 				return

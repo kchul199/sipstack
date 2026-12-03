@@ -152,6 +152,9 @@ type SessionStats struct {
 	RxFilled                                atomic.Uint64 // silence frames given for gaps (FillGaps)
 	RTCPTx, RTCPRx, RTCPBad, RTCPBadAddr    atomic.Uint64
 	RTCPBye                                 atomic.Uint64
+	// SRTP (SRT-022): packets refused for the tag, replayed, or past the
+	// key's limit; key limit warnings
+	SRTPAuthFail, SRTPReplay, SRTPKeyLimit, SRTPKeyWarn atomic.Uint64
 }
 
 // Session is the RTP stream of one call.
@@ -212,6 +215,7 @@ type Session struct {
 	wg   sync.WaitGroup
 	once sync.Once
 	buf  []byte
+	sec  atomic.Pointer[srtpState] // SRTP keys and contexts; nil: plain RTP (srtp.go)
 }
 
 // New opens the sockets and starts the receive goroutine. Call Run to start
@@ -481,7 +485,12 @@ func (s *Session) Tick(now time.Time) {
 
 func (s *Session) write(p *Packet) {
 	s.buf = p.Marshal(s.buf[:0])
-	if _, err := s.rtp.WriteToUDPAddrPort(s.buf, s.remote); err == nil {
+	out, ok := s.protect(s.buf)
+	if !ok {
+		s.Stats.TxDropped.Add(1)
+		return
+	}
+	if _, err := s.rtp.WriteToUDPAddrPort(out, s.remote); err == nil {
 		s.Stats.TxPackets.Add(1)
 		s.txPk++
 		s.txOct += uint32(len(p.Payload))
@@ -536,6 +545,10 @@ func (s *Session) handle(now time.Time, from netip.AddrPort, b []byte) {
 	}
 	if from != rem && s.cfg.Latch != LatchFollow {
 		s.Stats.RxBadAddr.Add(1)
+		return
+	}
+	b, ok := s.unprotect(b)
+	if !ok {
 		return
 	}
 	var p Packet

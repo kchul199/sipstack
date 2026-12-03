@@ -1,0 +1,70 @@
+# LAB_SECURE=1 ./up.sh: LAB_VBGW=1 위에 TLS 와 SDES-SRTP 를 켠다 (M5 S1·S2, TLS-026, SRT-025).
+#
+#   1001 --UDP--> [asterisk .10] ==TLS 5061/5091, RTP/SAVP==> [vbgw .20 (-srtp required)] --mctl--> [vbgw-media .21]
+#                       ^======== B 레그도 TLS + SDES (sip:{user}@172.29.77.10:5061;transport=tls) ========+
+#   소프트폰 구간(1001, 1002)은 평문 그대로다. 암호화되는 것은 Asterisk <-> VBGW 트렁크다.
+#   인증서는 certs 서비스가 처음 한 번 만든다(tools/mkcert, 시험용 CA, ./certs).
+services:
+  certs:
+    build:
+      context: ../../..
+      dockerfile: test/field/lab/Dockerfile
+    container_name: fieldlab-certs
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        [ -f /certs/vbgw.pem ] || (
+        mkcert -dir /certs -ca &&
+        mkcert -dir /certs -name pbx -san 172.29.77.10,pbx.lab &&
+        mkcert -dir /certs -name vbgw -san 172.29.77.20,vbgw.lab ) &&
+        chmod 644 /certs/*.pem
+    volumes:
+      - ./certs:/certs
+
+  asterisk:
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+    volumes:
+      - ./certs:/etc/asterisk/certs:ro
+
+  echobot:
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      media:
+        condition: service_started
+    volumes:
+      - ./certs:/certs:ro
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -tls-listen=${OUR_IP}:5091
+      - -tls-cert=/certs/vbgw.pem
+      - -tls-key=/certs/vbgw-key.pem
+      - -tls-ca=/certs/ca.pem
+      - -srtp=required
+      - -media=172.29.77.21:7070
+      - -media-token=${MCTL_TOKEN}
+      - -agent=${LAB_SECURE_AGENT}
+      - -bot
+      - -bot-prefix=71
+      - -record
+      - -trusted-peers=${PBX_IP}/32
+      - -shards=2
+      - -log=debug
+      - -stats=2s
+      - -drain=3s
+      - -admin=${OUR_IP}:9100
+
+  sniffer:
+    command:
+      - tcpdump
+      - -i
+      - eth0
+      - -s
+      - "0"
+      - -n
+      - -U
+      - -w
+      - /evidence/capture.pcap
+      - "(host ${OUR_IP} and (udp port ${SIP_PORT} or tcp port 5091 or tcp port 5061)) or (host 172.29.77.21 and udp portrange ${RTP_MIN}-${RTP_MAX}) or icmp"

@@ -195,10 +195,12 @@ func printStats(every time.Duration, srv *mediasrv.Server) {
 			time.Now().Format(time.RFC3339), v.Sessions.Load(), v.ConnectFailed.Load(), v.AuthFailed.Load(), v.Lost.Load(), v.FramesToBot.Load(),
 			v.DroppedToBot.Load(), v.FramesFromBot.Load(), v.PlayedFrames.Load(), v.CtlIn.Load(), v.Unknown.Load(), v.Rejected.Load(), v.ProtocolErrors.Load())
 		fmt.Printf("{\"t\":%q,\"calls\":%d,\"allocs\":%d,\"starts\":%d,\"releases\":%d,\"lease_expired\":%d,\"renewed\":%d,\"orphans\":%d,\"refused\":%d,"+
-			"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d,\"record_no_space\":%d}\n",
+			"\"rx_packets\":%d,\"rx_bad_pt\":%d,\"rx_cn\":%d,\"rx_filled\":%d,\"tx_packets\":%d,\"farewell_frames\":%d,\"recordings\":%d,\"record_failed\":%d,\"record_no_space\":%d,"+
+			"\"srtp_calls\":%d,\"srtp_auth_failed\":%d,\"srtp_replayed\":%d,\"srtp_key_limit\":%d,\"srtp_key_warn\":%d}\n",
 			time.Now().Format(time.RFC3339), srv.Calls(), st.Allocs.Load(), st.Starts.Load(), st.Releases.Load(),
 			st.LeaseExpired.Load(), st.Renewed.Load(), st.Orphans.Load(), st.Refused.Load(),
-			st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load(), st.RecordNoSpace.Load())
+			st.RxPackets.Load(), st.RxBadPT.Load(), st.RxCN.Load(), st.RxFilled.Load(), st.TxPackets.Load(), st.FarewellFrames.Load(), st.Recordings.Load(), st.RecordFailed.Load(), st.RecordNoSpace.Load(),
+			st.SRTPCalls.Load(), st.SRTPAuthFail.Load(), st.SRTPReplay.Load(), st.SRTPKeyLimit.Load(), st.SRTPKeyWarn.Load())
 	}
 }
 
@@ -283,6 +285,11 @@ func mediaMetrics(srv *mediasrv.Server) string {
 		{"vbgw_media_record_failed_total", "recordings that failed to start or finish", st.RecordFailed.Load()},
 		{"vbgw_media_record_no_space_total", "recordings refused for want of disk space", st.RecordNoSpace.Load()},
 		{"vbgw_media_farewell_frames_total", "farewell frames played", st.FarewellFrames.Load()},
+		{"vbgw_media_srtp_calls_total", "released legs that used SRTP (SRT-022)", st.SRTPCalls.Load()},
+		{"vbgw_media_srtp_auth_failed_total", "SRTP and SRTCP packets refused for the tag", st.SRTPAuthFail.Load()},
+		{"vbgw_media_srtp_replayed_total", "SRTP and SRTCP packets refused as replayed or too old", st.SRTPReplay.Load()},
+		{"vbgw_media_srtp_key_limit_total", "packets refused past the master key's limit", st.SRTPKeyLimit.Load()},
+		{"vbgw_media_srtp_key_warn_total", "master keys that reached 90 % of their limit (SRT-008)", st.SRTPKeyWarn.Load()},
 		{"vbgw_bot_sessions_total", "bot engine sessions opened", v.Sessions.Load()},
 		{"vbgw_bot_connect_failed_total", "bot engine connections that failed", v.ConnectFailed.Load()},
 		{"vbgw_bot_auth_failed_total", "bot engine sessions refused for the token", v.AuthFailed.Load()},

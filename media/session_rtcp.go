@@ -75,9 +75,16 @@ func (s *Session) maybeReport(now time.Time) {
 		b = AppendRR(nil, ssrc, blocks)
 	}
 	b = AppendSDES(b, ssrc, s.cfg.CNAME)
-	if _, err := s.rtcp.WriteToUDPAddrPort(b, dst); err == nil {
-		s.Stats.RTCPTx.Add(1)
-	}
+	s.sendRTCP(b, dst)
+}
+
+// sendRTCP sends a compound packet, protected when SRTP is on.
+func (s *Session) sendRTCP(b []byte, dst netip.AddrPort) {
+	s.protectRTCP(b, func(out []byte) {
+		if _, err := s.rtcp.WriteToUDPAddrPort(out, dst); err == nil {
+			s.Stats.RTCPTx.Add(1)
+		}
+	})
 }
 
 // sendBye tells the peer we leave (RTC-005). It is best effort.
@@ -95,9 +102,7 @@ func (s *Session) sendBye() {
 	b := AppendRR(nil, ssrc, nil)
 	b = AppendSDES(b, ssrc, s.cfg.CNAME)
 	b = AppendBye(b, ssrc)
-	if _, err := s.rtcp.WriteToUDPAddrPort(b, dst); err == nil {
-		s.Stats.RTCPTx.Add(1)
-	}
+	s.sendRTCP(b, dst)
 }
 
 func (s *Session) rtcpLoop() {
@@ -128,6 +133,10 @@ func (s *Session) handleRTCP(now time.Time, from netip.AddrPort, b []byte) {
 	from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
 	if !rem.IsValid() || from != want {
 		s.Stats.RTCPBadAddr.Add(1)
+		return
+	}
+	b, ok := s.unprotectRTCP(b)
+	if !ok {
 		return
 	}
 	ps, err := ParseRTCP(b)

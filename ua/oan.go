@@ -44,7 +44,7 @@ func rejectCode(err error) int {
 	switch {
 	case errors.Is(err, ErrNotSDP):
 		return 415
-	case errors.Is(err, sdp.ErrNoCommonCodec):
+	case errors.Is(err, sdp.ErrNoCommonCodec), errors.Is(err, sdp.ErrNoCrypto):
 		return 488
 	}
 	return 400

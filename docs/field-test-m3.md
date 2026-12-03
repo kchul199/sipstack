@@ -551,3 +551,44 @@ cd test/field/lab
 ```
 
 이 파일만 공유한다(번호 없음, 공유 전 점검을 거친다). `recordings/`, pcap, 로그는 이 컴퓨터에만 둔다. 사람이 듣고 확인한 것(에코, 녹취 두 목소리, 넘김 뒤 에코, 종료 안내)은 답장에 O/X로 적어 준다.
+
+## 18. M5 S1·S2: TLS 와 SDES-SRTP (랩, TLS-026, SRT-025)
+
+Asterisk 와 VBGW 사이 트렁크를 TLS(SIP)와 SRTP(미디어)로 바꿔 건다. 소프트폰 구간은 평문 그대로다.
+
+```
+1001 --UDP--> [asterisk .10] ==TLS 5061/5091, RTP/SAVP(SDES)==> [vbgw .20, -srtp required] --mctl--> [vbgw-media .21]
+                    ^==== B 레그도 TLS + SDES (sip:{user}@172.29.77.10:5061;transport=tls) ====+
+```
+
+```bash
+cd sipstack && git pull            # m5-s1s2 브랜치면 git checkout m5-s1s2 && git pull
+cd test/field/lab
+LAB_SECURE=1 ./up.sh               # 처음 한 번 certs 서비스가 ./certs 에 시험용 CA 와 인증서를 만든다
+```
+
+| 순서 | 거는 번호 | 보는 것 |
+| --- | --- | --- |
+| 1 | 7090 (자동 상담사) | 연결되고 에코가 들린다. B 레그(vbgw -> Asterisk)도 TLS·SRTP다 |
+| 2 | 7000 (상담사 1002) | 1002 가 받으면 서로 들린다 |
+| 3 | 7100 (봇) | 봇 에코가 들린다(봇 엔진 연결은 평문 ws, F2 의 wss 는 14장 교차 확인 방식으로 따로 본다) |
+
+통화 중 Asterisk 쪽 확인(선택):
+
+```bash
+docker exec fieldlab-asterisk asterisk -rx "pjsip show channelstats"   # 채널이 보이면 SRTP 여부는 아래로
+docker exec fieldlab-asterisk asterisk -rx "core show channels verbose" | head
+```
+
+끝나면 `./down.sh`. `summary.txt` 의 자동 판정:
+
+- 평문 SIP(UDP 5090, PBX <-> vbgw) 0건
+- TLS 레코드(핸드셰이크와 데이터)가 있다
+- PBX <-> 미디어 RTP 가 182바이트(SRTP, 80비트 태그)이고 평문 172바이트가 0건
+
+**(선택) 틀린 인증서**: `down.sh` 뒤 `./certs` 를 지우고, 다른 CA 로 만든 `vbgw.pem` 을 넣어 다시 올리면(`certs` 서비스는 파일이 있으면 만들지 않는다) Asterisk 가 TLS 연결을 거부해 호가 실패해야 한다(TLS-026 둘째 조건). 끝나면 `./certs` 를 지워 원래대로 돌린다.
+
+막힐 때:
+- Asterisk 로그에 `res_srtp` 나 `SRTP` 를 못 찾는다는 줄이 있으면 이미지에 SRTP 모듈이 없다. `docker exec fieldlab-asterisk asterisk -rx "module show like srtp"` 로 확인하고 결과를 공유한다(이미지를 바꿔야 한다).
+- `transport-tls` 가 올라오지 않으면 `docker exec fieldlab-asterisk asterisk -rx "pjsip show transports"` 와 `docker logs fieldlab-asterisk | grep -i tls` 를 본다. 인증서 경로는 `/etc/asterisk/certs/pbx.pem` 이다.
+- vbgw 가 TLS 상대를 거부하면 `docker logs fieldlab-vbgw 2>&1 | grep -i tls`. 인증서 SAN 에 `172.29.77.10`(PBX)과 `172.29.77.20`(vbgw)이 들어 있어야 한다.

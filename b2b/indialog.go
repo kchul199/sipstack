@@ -61,8 +61,8 @@ func (b *B2B) OnUpdate(u *ua.Update) {
 
 // applyRemote points the side's media at what its negotiator agreed.
 func (b *B2B) applyRemote(sd side) {
-	if s, ok := streamOf(sd.neg.Remote()); ok {
-		b.cfg.Media.Update(sd.mid, s.remote, s.pt, s.dtmf, holding(s.dir))
+	if s, ok := legOf(sd.neg.Local(), sd.neg.Remote()); ok {
+		b.cfg.Media.Update(sd.mid, s.params(), holding(s.dir))
 	}
 }
 
@@ -152,13 +152,16 @@ func (b *B2B) reinviteDone(r *ua.Reinvite, st *state, mine, other side, so strea
 		return
 	}
 	ans, err := ua.TakeAnswer(other.neg, resp)
-	sa, ok := streamOf(ans)
+	sa, ok := legOf(other.neg.Local(), ans)
 	if err != nil || !ok {
 		_ = r.Reject(488)
 		return
 	}
-	b.cfg.Media.Update(other.mid, sa.remote, sa.pt, sa.dtmf, holding(sa.dir))
+	b.cfg.Media.Update(other.mid, sa.params(), holding(sa.dir))
 	if err := r.AcceptSDP(mine.neg, mine.caps); err == nil {
-		b.cfg.Media.Update(mine.mid, so.remote, so.pt, so.dtmf, holding(so.dir))
+		if s, ok := legOf(mine.neg.Local(), mine.neg.Remote()); ok {
+			so.srtp = s.srtp // the keys of the offer just answered (SRT-016)
+		}
+		b.cfg.Media.Update(mine.mid, so.params(), holding(so.dir))
 	}
 }

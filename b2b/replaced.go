@@ -67,12 +67,11 @@ func (b *B2B) takeOver(c *ua.Call, r ua.Replaces) {
 				b.peerOf(old).post(old, func(y *B2B) { y.unlend(old) })
 				return
 			}
-			if s, ok := streamOf(off); ok {
-				pt := s.pt
+			if s, ok := legOf(neg.Local(), off); ok {
 				if a, ok := streamOf(neg.Local()); ok {
-					pt = a.pt
+					s.pt = a.pt
 				}
-				b.cfg.Media.Update(mi.midA, s.remote, pt, s.dtmf, holding(s.dir)) // media now goes to the new caller
+				b.cfg.Media.Update(mi.midA, s.params(), holding(s.dir)) // media now goes to the new caller
 			}
 			b.remote[newID] = &remoteA{oldID: old, dlg: d, midA: mi.midA, neg: neg, caps: mi.caps}
 			b.peerOf(old).post(old, func(y *B2B) { y.attach(old, newID) })
