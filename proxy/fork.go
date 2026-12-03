@@ -29,6 +29,9 @@ type rctx struct {
 	serial shard.Timer
 
 	got2xx, got6xx, cancelled, answered, stxDone bool
+
+	firstTag string          // To tag of the first 2xx
+	cleaned  map[string]bool // To tags of extra dialogs we ended (CMP-001)
 }
 
 // final is a candidate final response; made is one we made up for a branch
@@ -309,6 +312,19 @@ func (p *Proxy) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
 		first := !c.got2xx
 		c.got2xx, c.answered = true, true
 		p.up(c, resp)
+		tag := ""
+		if to, err := resp.To(); err == nil {
+			tag = to.Tag()
+		}
+		if first {
+			c.firstTag = tag
+		} else if p.cfg.ForkCleanup && c.invite && tag != c.firstTag && !c.cleaned[tag] {
+			if c.cleaned == nil {
+				c.cleaned = map[string]bool{}
+			}
+			c.cleaned[tag] = true
+			p.endExtra(c, resp)
+		}
 		if first {
 			for _, o := range c.brs {
 				if o != b {

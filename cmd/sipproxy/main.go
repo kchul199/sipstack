@@ -90,6 +90,7 @@ func main() {
 	srcBurst := flag.Int("src-burst", 0, "burst of that limit (default 2*rate)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail (0: off)")
 	trusted := flag.String("trusted-peers", "", "comma-separated CIDRs of the trust domain: PAI from others is removed and not sent to others; they may only reach our domains (RFC 3325, security review S1)")
+	forkCleanup := flag.Bool("fork-cleanup", false, "ACK and BYE the extra dialogs of a forked INVITE (a second 2xx still goes up; for UACs that leave them open, CMP-001)")
 	relay := flag.Bool("relay", false, "let sources outside -trusted-peers send new requests to other domains (an open relay: lab only)")
 	drain := flag.Duration("drain", 32*time.Second, "on SIGTERM: refuse new requests with 503 and wait this long for transactions to end")
 	flag.Parse()
@@ -182,7 +183,7 @@ func main() {
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: peers},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel, TrustedPeers: peers, Relay: *relay,
-				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx,
+				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx, ForkCleanup: *forkCleanup,
 				Locator: res, Post: post, Log: lg, Stats: stats}, sendTo{&st}, sched)}
 		}}, mux, clock.Real{}, nil)
 	if err := st.Start(context.Background()); err != nil {

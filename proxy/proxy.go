@@ -91,6 +91,12 @@ type Config struct {
 	// that are not ours. Off, such requests get 403: the proxy is not an open
 	// relay (security review S1). In-dialog requests are not affected.
 	Relay bool
+	// ForkCleanup ends the extra dialogs of a forked INVITE: a 2xx with
+	// another To tag than the first goes up as RFC 3261 §16.7 says, and the
+	// proxy also sends that dialog an ACK and a BYE (CMP-001, D-43). Some
+	// UACs (Asterisk) leave such dialogs open. Off by default: cleaning up is
+	// the UAC's job (§13.2.2.4).
+	ForkCleanup bool
 	// Post runs fn on the shard of callID (the locator answers on its own
 	// goroutine). Nil runs fn at once (tests).
 	Post  func(callID string, fn func()) error
@@ -167,6 +173,7 @@ type Stats struct {
 	Local, Stateless, StrayDropped, Cancels               atomic.Uint64
 	Relay403, PAIStripped                                 atomic.Uint64 // trust boundary (security review S1)
 	NextServer                                            atomic.Uint64 // branches moved to the next DNS target (RFC 3263 §4.3)
+	CleanedUp, CleanupFailed                              atomic.Uint64 // extra forked dialogs ended by us (CMP-001)
 	Contexts                                              atomic.Int64
 }
 
@@ -187,6 +194,8 @@ func (s *Stats) Collect(emit func(name, kind, help string, value float64, labels
 	emit("sip_proxy_stateless_total", "counter", "messages forwarded without a transaction (ACK for 2xx, stray responses)", float64(s.Stateless.Load()))
 	emit("sip_proxy_stray_dropped_total", "counter", "responses dropped (not our Via, or no Via left)", float64(s.StrayDropped.Load()))
 	emit("sip_proxy_cancels_total", "counter", "CANCELs sent on branches", float64(s.Cancels.Load()))
+	emit("sip_proxy_fork_cleanup_total", "counter", "extra dialogs of a forked INVITE the proxy ended with ACK and BYE (CMP-001)", float64(s.CleanedUp.Load()), "result", "sent")
+	emit("sip_proxy_fork_cleanup_total", "counter", "extra dialogs of a forked INVITE the proxy ended with ACK and BYE (CMP-001)", float64(s.CleanupFailed.Load()), "result", "failed")
 	emit("sip_proxy_contexts", "gauge", "response contexts in progress", float64(s.Contexts.Load()))
 }
 
