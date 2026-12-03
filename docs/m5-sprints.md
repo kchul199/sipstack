@@ -246,3 +246,19 @@ D-40에서 ①(직접 구현, 3~4주)이나 ②(pion/dtls, 1주)를 고르면 �
 ## 10. 회고 기록
 
 (스프린트 리뷰 직후 한두 줄씩 적는다.)
+
+## 11. 진행 기록
+
+| 날짜 | 스프린트 | 한 일 | 커밋 |
+| --- | --- | --- | --- |
+| 12/03 | S1 F0 | RFR-018: UAS early 대화를 Replaces 조회에 올려 481 경로를 실제로 시험(조건을 지우면 실패). CMP-001 `sipproxy -fork-cleanup`(두 번째 2xx 대화를 ACK·BYE로 정리, 기본 끔). D-39~D-43 임시 적용, `CLAUDE.md` | ad24837 |
+| 12/03 | S1 F1 | `internal/certs`(읽기·교체·만료 경고·RFC 5922 이름 확인), TLS 전송(TCP 재사용, 핸드셰이크 제한, 클라이언트 인증), UA·proxy SIPS 규칙과 TLS 다음 구간, `internal/tlsflag`(vbgw·sipproxy·echobot), `tools/mkcert`, 스모크 `tls.py`, 퍼저 | a5ce7c9, d6bfa7d, bf61348 |
+| 12/03 | S2 F2 | 봇 엔진 `wss://`·`grpcs://`(ALPN h2), `-bot-ca/-bot-cert/-bot-key`, TLS 실패 집계와 30초 보류, 평문 공인 대상 경고, 스모크 `vbgw_bot_tls.py` | ae79795 |
+| 12/03 | S2 F3 | `srtp` 패키지(RFC 3711 벡터, 할당 0, 약 1.9 µs), SDES(`sdp`), 미디어 경로·mctl·b2b 연결, `vbgw -srtp`, a=crypto 키 마스킹, 지표, 스모크 `srtp.py`, 랩 `LAB_SECURE=1`(`field-test-m3.md` 18장) | 3d55c38 |
+
+S1·S2 중간 상태(12/03):
+
+- 남은 것: 랩 실행(TLS-026, SRT-025), Mac 교차 확인(BTL-010), M5-A 게이트(S2-12: 보안 관점 검수).
+- 범위 조정: SRT-008의 "90 %에서 재협상"은 SRT-026으로 떼어 S3 이후로 미뤘다(계획의 S2 공수 메모대로). 경고 지표와 상한에서의 송·수신 중단은 S2에 들어갔다.
+- 동작 변경: B2BUA가 A의 제안에 답할 수 없으면(공통 코덱 없음, SRTP 정책 위반) B 레그를 걸기 전에 488로 끝낸다. 전에는 B 레그를 건 뒤 A 응답 단계에서 실패했다.
+- 교차 확인 한계: libsrtp 기반 참조 구현으로 패킷을 대조하려던 시도는 이 작업 환경에서 허용되지 않았다. RFC 3711 부록 B의 키 유도·키 스트림 벡터는 일치하고, 패킷 단위 교차 확인은 Asterisk(libsrtp) 랩(SRT-025)으로 한다.

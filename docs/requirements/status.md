@@ -2,6 +2,18 @@
 
 원래 `docs/requirements.md`의 장 번호를 그대로 둔다. 목차는 [README.md](README.md).
 
+## 10-M5. M5 진행 현황 (2026-12-03, S1·S2)
+
+`m5-s1s2` 브랜치 기준이다. 진행 기록은 `m5-sprints.md` 11장.
+
+| 묶음 | 상태 |
+| --- | --- |
+| F0 이월 | RFR-018 시험 보강(변이에서 실패 확인), CMP-001 `sipproxy -fork-cleanup`(기본 끔, CMP 접두어는 S5에 CI 검사) |
+| F1 TLS (26건) | TLS-001~025 자동 시험 연결. TLS-026(Asterisk TLS 랩)은 `LAB_SECURE=1` 실행 대기 |
+| F2 BTL (10건) | BTL-001~009 자동 시험·스모크 연결. BTL-010(Mac에서 Python websockets·grpcio TLS 교차 확인) 대기 |
+| F3 SRT (26건) | SRT-001~024 자동 시험 연결(RFC 3711 벡터, 퍼저, 스모크). SRT-025(Asterisk SDES 랩) 대기, SRT-026(키 수명 재협상)은 S3 이후로 미룸 |
+| `reqcheck -strict` | 695건 중 691 연결, 열린 4건(-skip): TLS-026, BTL-010, SRT-025, SRT-026 |
+
 ## 10-M4. M4 구현 현황 (2026-12-02, 게이트 검수 반영)
 
 M4 게이트 기준이다. 자세한 내용은 `m4-gate.md`(게이트), `review-m4.md`(에이전트 검수), `m4-sprints.md`(스프린트 진행 기록)에 있다.
