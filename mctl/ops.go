@@ -53,7 +53,21 @@ type StartArgs struct {
 	// SRTP, when set, encrypts the leg (SDES keys, SRT-018); absent on update
 	// it turns SRTP off.
 	SRTP *SRTPArgs `json:"srtp,omitempty"`
+	// ICE, when set, makes the leg an ICE-lite agent (F9); absent: none.
+	ICE *ICEArgs `json:"ice,omitempty"`
 }
+
+// ICEArgs are a leg's ICE credentials (ours from our SDP, the peer's from
+// its) and whether RTCP shares the RTP port. Like keys, never logged.
+type ICEArgs struct {
+	LocalUfrag  string `json:"local_ufrag"`
+	LocalPwd    string `json:"local_pwd"`
+	RemoteUfrag string `json:"remote_ufrag"`
+	RemotePwd   string `json:"remote_pwd"`
+	RTCPMux     bool   `json:"rtcp_mux"`
+}
+
+func (a ICEArgs) String() string { return "ice(" + a.LocalUfrag + ")" }
 
 // SRTPArgs are the SDES keys of a leg: Tx is ours (our a=crypto), Rx the
 // peer's. They cross mctl only (MCT-013: a local or token-protected link)

@@ -446,6 +446,7 @@ func (s *Server) apply(x *call, a mctl.StartArgs) *mctl.Error {
 	if e := applySRTP(x, a.SRTP); e != nil {
 		return e
 	}
+	applyICE(x, a.ICE)
 	x.s.SetCodec(a.PT, a.DTMFPT)
 	if len(a.Accept) > 0 {
 		x.s.AcceptCodecs(a.Accept...)
@@ -830,4 +831,20 @@ func applySRTP(x *call, a *mctl.SRTPArgs) *mctl.Error {
 		return bad("srtp keys")
 	}
 	return nil
+}
+
+// applyICE makes the leg an ICE-lite agent with the credentials of start or
+// update, restarts it when they changed (ICE-014), or turns it off.
+func applyICE(x *call, a *mctl.ICEArgs) {
+	if a == nil {
+		x.s.SetICE(nil)
+		x.s.SetRTCPMux(false)
+		return
+	}
+	if cur := x.s.ICE(); cur != nil {
+		cur.Restart(a.LocalUfrag, a.LocalPwd, a.RemoteUfrag, a.RemotePwd) // a no-op unless they changed
+	} else {
+		x.s.SetICE(media.NewICE(a.LocalUfrag, a.LocalPwd, a.RemoteUfrag, a.RemotePwd))
+	}
+	x.s.SetRTCPMux(a.RTCPMux)
 }

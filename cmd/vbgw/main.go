@@ -108,6 +108,7 @@ func main() {
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never rate-limited (the PBX/SBC)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail and start the drain, so the node is restarted (operations-faults.md; 0: off)")
 	sbcRules := flag.String("sbc-rules", "", "SBC rule file (JSON, M5 F4): trunks, admission, header and number rules, codecs, SRTP per trunk; reloaded on SIGHUP")
+	iceLite := flag.Bool("ice", false, "answer callers that offer ICE (browsers over -ws-listen/-wss-listen) as an ICE-lite agent: credentials, one host candidate, rtcp-mux (M5 F9)")
 	cdrDir := flag.String("cdr-dir", "", "directory for call detail records (JSON lines, rotated by -cdr-max-mb and -cdr-max-age; M5 F5), empty = none")
 	cdrMaxMB := flag.Int("cdr-max-mb", 100, "rotate the CDR file at this size")
 	cdrMaxAge := flag.Duration("cdr-max-age", time.Hour, "rotate the CDR file at this age")
@@ -215,7 +216,7 @@ func main() {
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			t := &tu{}
-			cfg := b2b.Config{SRTP: srtpPolicy, SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
+			cfg := b2b.Config{SRTP: srtpPolicy, ICE: *iceLite, SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
 			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)
 			cfg.From, cfg.Bot = fromFor, *bot

@@ -64,6 +64,11 @@ func (b *B2B) OnInvite(c *ua.Call) {
 				return
 			}
 			st.capsA = b.caps(st.trunk, addr, port)
+			if b.cfg.ICE {
+				if cr, err := sdp.NewICECreds(); err == nil {
+					st.capsA.ICE = &cr
+				}
+			}
 			// an offer we cannot answer (no common codec, or SRTP the policy does
 			// not allow) gets 488 before any B leg rings (SRT-013)
 			if _, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err != nil {

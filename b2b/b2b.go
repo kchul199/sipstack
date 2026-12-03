@@ -50,6 +50,10 @@ type Config struct {
 	// SRTP is the SDES policy of both legs (SRT-013, SRT-014): off (the
 	// default), optional or required. Each leg gets its own random key.
 	SRTP sdp.SRTPPolicy
+	// ICE makes the caller's leg an ICE-lite agent when its offer does ICE
+	// (WebRTC clients over WebSocket, F9): our credentials and one host
+	// candidate in the answer, checks answered on the RTP port.
+	ICE bool
 	// SBC is the trust-boundary policy (M5 F4): admission, header and number
 	// rules, and per-trunk codecs and SRTP. Nil or without rules: none.
 	SBC *sbc.Engine
@@ -198,6 +202,7 @@ type stream struct {
 	dtmf   uint8
 	dir    sdp.Direction
 	srtp   *mctl.SRTPArgs // the SDES keys, when the stream is SRTP
+	ice    *mctl.ICEArgs  // ICE-lite credentials, when both SDPs do ICE (F9)
 }
 
 // caps are a leg's offer and answer capabilities on its media port: our
@@ -220,7 +225,7 @@ func (b *B2B) caps(t *sbc.Trunk, addr netip.Addr, port int) sdp.Caps {
 
 // params are the media parameters of s for Media.Start and Update.
 func (s stream) params() Params {
-	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp}
+	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp, ICE: s.ice}
 }
 
 // legOf is the stream of remote with the SDES keys local and remote agree
@@ -239,6 +244,7 @@ func legOf(local, remote *sdp.Session) (stream, bool) {
 	if on {
 		s.srtp = &mctl.SRTPArgs{Suite: k.Suite, Tx: k.Tx, Rx: k.Rx}
 	}
+	s.ice = iceOf(local, remote)
 	return s, true
 }
 

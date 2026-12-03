@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"sipstack/stun"
 )
 
 // Errors of the media session.
@@ -149,6 +151,7 @@ type SessionStats struct {
 	RxBadAddr, RxBadPT, RxParseErr          atomic.Uint64
 	RxLatched, RxTimeouts                   atomic.Uint64
 	RxCN                                    atomic.Uint64 // comfort noise (RFC 3389): counted, not played
+	ICENominated, ICEConsentLost            atomic.Uint64 // ICE-lite (F9)
 	RxFilled                                atomic.Uint64 // silence frames given for gaps (FillGaps)
 	RTCPTx, RTCPRx, RTCPBad, RTCPBadAddr    atomic.Uint64
 	RTCPBye                                 atomic.Uint64
@@ -216,6 +219,8 @@ type Session struct {
 	once sync.Once
 	buf  []byte
 	sec  atomic.Pointer[srtpState] // SRTP keys and contexts; nil: plain RTP (srtp.go)
+	ice  atomic.Pointer[ICE]       // ICE-lite agent; nil: no ICE (ice.go)
+	mux  atomic.Bool               // RTP and RTCP on one port (RFC 5761)
 }
 
 // New opens the sockets and starts the receive goroutine. Call Run to start
@@ -536,6 +541,9 @@ func (s *Session) handle(now time.Time, from netip.AddrPort, b []byte) {
 	s.mu.Unlock()
 	rem = netip.AddrPortFrom(rem.Addr().Unmap(), rem.Port())
 	s.rcv.PT = dpt
+	if s.demux(now, from, b) {
+		return
+	}
 	// Without a peer address nothing is accepted: before the negotiation is
 	// applied, or while the peer holds with 0.0.0.0, anyone could inject audio and
 	// DTMF (security review S10).
@@ -739,13 +747,20 @@ func (s *Session) checkRx(now time.Time) {
 	if s.cfg.OnRxTimeout == nil {
 		return
 	}
+	consent := false
+	if a := s.ice.Load(); a != nil && a.ConsentLost(now) { // no consent checks for 30 s: as no media (ICE-015)
+		consent = true
+	}
 	s.mu.Lock()
-	fire := s.cfg.RxTimeout > 0 && s.watch && !s.rxFired && now.Sub(s.lastRx) >= s.cfg.RxTimeout
+	fire := !s.rxFired && ((s.cfg.RxTimeout > 0 && s.watch && now.Sub(s.lastRx) >= s.cfg.RxTimeout) || consent)
 	if fire {
 		s.rxFired = true
 	}
 	s.mu.Unlock()
 	if fire {
+		if consent {
+			s.Stats.ICEConsentLost.Add(1)
+		}
 		s.Stats.RxTimeouts.Add(1)
 		s.cfg.OnRxTimeout()
 	}
@@ -756,4 +771,19 @@ func (s *Session) heard(now time.Time) {
 	s.mu.Lock()
 	s.lastRx, s.rxFired = now, false
 	s.mu.Unlock()
+}
+
+// demux takes what shares the RTP port without being RTP: STUN by its first
+// byte and cookie (RFC 7983 §7, ICE-016) and, with rtcp-mux, RTCP by its
+// packet type (RFC 5761 §4). It reports whether it took b.
+func (s *Session) demux(now time.Time, from netip.AddrPort, b []byte) bool {
+	if stun.IsSTUN(b) {
+		s.handleSTUN(now, from, b)
+		return true
+	}
+	if s.mux.Load() && len(b) > 1 && b[0] >= 128 && b[0] <= 191 && b[1] >= 192 && b[1] <= 223 {
+		s.handleRTCP(now, from, b)
+		return true
+	}
+	return false
 }

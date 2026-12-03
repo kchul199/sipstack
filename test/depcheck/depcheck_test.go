@@ -17,7 +17,7 @@ var allowed = map[string][]string{
 	"sipstack/auth":           {},
 	"sipstack/sdp":            {},
 	"sipstack/sbc":            {"sipstack/syntax"},
-	"sipstack/media":          {"sipstack/srtp"},
+	"sipstack/media":          {"sipstack/srtp", "sipstack/stun"},
 	"sipstack/srtp":           {},
 	"sipstack/internal/shard": {"sipstack/internal/clock"},
 	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs", "sipstack/internal/certs", "sipstack/internal/wsframe"},
@@ -51,6 +51,7 @@ var allowed = map[string][]string{
 	"sipstack/cdr":               {"sipstack/obs"},
 	"sipstack/internal/adminapi": {"sipstack/obs"},
 	"sipstack/internal/wsframe":  {},
+	"sipstack/stun":              {},
 	// the proxy is a transaction user of its own: no UA code (design chapter 3)
 	"sipstack/proxy":        {"sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/resolve", "sipstack/internal/shard", "sipstack/obs", "sipstack/sbc"},
 	"sipstack/cmd/sipproxy": {"sipstack/proxy", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sbc", "sipstack/internal/adminapi"},
@@ -117,12 +118,12 @@ func TestProcessSplit(t *testing.T) {
 		}
 		return mod
 	}
-	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true,
+	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true, "sipstack/stun": true,
 		"sipstack/internal/wsframe": true, // framing only, no SIP (WSK-012)
 		"sipstack/vbg":              true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
 	for _, d := range deps("sipstack/cmd/vbgw-media") {
 		if !mediaOK[d] {
-			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg, srtp, internal/certs, internal/wsframe)", d)
+			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg, srtp, stun, internal/certs, internal/wsframe)", d)
 		}
 	}
 	for _, d := range deps("sipstack/cmd/vbgw") {
