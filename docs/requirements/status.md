@@ -4,14 +4,14 @@
 
 ## 10-M5. M5 진행 현황 (2026-12-04, S1~S5, 게이트 검수 반영)
 
-`m5-gate` 브랜치 기준이다(S1~S5는 main에 merge됨). 진행 기록은 `m5-sprints.md` 11장. 게이트 에이전트 검수(G-01)의 P1 23건을 고쳤다(`review-m5.md`). 이때 TLS-019(TLS Contact는 `;transport=tls` 기본, `sips` 옵션, D-47 확정)와 REG-019(readyz는 첫 등록 성공까지)의 문구를 바꿨다.
+main 기준이다(S1~S5와 게이트 검수 수정은 merge됨). 진행 기록은 `m5-sprints.md` 11장. 게이트 에이전트 검수(G-01)의 P1 23건을 고쳤다(`review-m5.md`). 이때 TLS-019(TLS Contact는 `;transport=tls` 기본, `sips` 옵션, D-47 확정)와 REG-019(readyz는 첫 등록 성공까지)의 문구를 바꿨다.
 
 | 묶음 | 상태 |
 | --- | --- |
 | F0 이월 | RFR-018 시험 보강(변이에서 실패 확인), CMP-001 `sipproxy -fork-cleanup`(기본 끔, CMP 접두어는 S5에 CI 검사) |
 | F1 TLS (26건) | TLS-001~025 자동 시험 연결. TLS-026(Asterisk TLS 랩)은 `LAB_SECURE=1` 실행 대기 |
 | F2 BTL (10건) | BTL-001~009 자동 시험·스모크 연결. BTL-010(Mac에서 Python websockets·grpcio TLS 교차 확인) 대기 |
-| F3 SRT (26건) | SRT-001~024 자동 시험 연결(RFC 3711 벡터, 퍼저, 스모크). SRT-025(Asterisk SDES 랩) 대기, SRT-026(키 수명 재협상)은 S3 이후로 미룸 |
+| F3 SRT (26건) | SRT-001~024 자동 시험 연결(RFC 3711 벡터, 퍼저, 스모크). SRT-025(Asterisk SDES 랩) 대기, SRT-026(키 수명 재협상)은 M6으로 미룸(D-46) |
 | F4 SBC (28건) | SBC-001~027 자동 시험 연결(B2BUA와 proxy, 은닉 모드, 퍼저). SBC-028(은닉 모드 랩 캡처) 대기 |
 | F5 CDR (13건) | CDR-001~012 자동 시험, CDR-013 CI 스모크(`vbgw_bot.py`)로 닫음 |
 | F6 ADM (10건) | ADM-001~010 자동 시험과 스모크(`vbgw_config.py`) |
@@ -19,7 +19,27 @@
 | F9 ICE (17건) | ICE-001~016 자동 시험(RFC 5769 벡터, 퍼저). ICE-017(브라우저·pion 교차 확인) 대기 |
 | F10 CMP (8건) | CMP-001~007 자동 시험(프로파일, INFO DTMF). CMP-008(랩 19장) 대기 |
 | F11 REG·OUT | REG-001~005·018~020, OUT-001~008 자동 시험과 스모크(`vbgw_register.py`). OUT-009(랩 19장) 대기. 레지스트라 쪽 REG-006~017은 M5 범위 밖(-skip) |
-| `reqcheck -strict` | 813건 중 792 연결. 열린 21건(-skip): 랩·교차 확인 9건(TLS-026, BTL-010, SRT-025, SBC-028, WSK-013, ICE-017, CMP-008, OUT-009), 미룸 1건(SRT-026, D-46), 레지스트라 12건(REG-006~017) |
+| `reqcheck -strict` | 820건 중 799 연결(OVL 7건을 12/04에 연결). 열린 21건(-skip): 랩·교차 확인 9건(TLS-026, BTL-010, SRT-025, SBC-028, WSK-013, ICE-017, CMP-008, OUT-009), 미룸 1건(SRT-026, D-46), 레지스트라 12건(REG-006~017). CI 검사 밖 접두어는 아래 10-X장 |
+
+## 10-X. CI 검사 밖의 요구사항 (2026-12-04 점검)
+
+요구사항 표에는 있지만 CI의 `reqcheck -prefix` 목록에 없는 접두어다. 일부러 미룬 것이라 시험 태그가 없다. 넣을 때 접두어를 CI에 켠다. 위의 `-skip` 21건과 함께 보면 M1~M5에서 구현하지 않은 요구사항 전부다.
+
+| 접두어 | 건수 | 위치 | 상태 | 근거 |
+| --- | --- | --- | --- | --- |
+| NAT | 5 | `design-review.md` 9.9 | registrar 쪽 NAT 대응(등록 주소로 역방향 전송, 연결에 묶인 바인딩). 미구현. registrar(REG-006~017)와 함께 한다. 클라이언트 쪽 NAT 대응(Outbound, keepalive)은 OUT으로 M5에 있다 | D-13, D-17 |
+| SOK | 8 | `m4.md` | 24시간 소크, 부하 도구, 누수 그래프. 미구현 | D-35(M5 뒤), D-26(장소) |
+| DTL | 10 | `m5.md` 12.9 | DTLS-SRTP. 미구현. 그래서 브라우저 단말은 신호와 ICE까지만 되고 소리는 안 된다 | D-40(M6) |
+
+12/04 점검에서 OVL(과부하 7건)은 M2부터 ID 대조가 이월된 채 CI 밖에 있던 것으로 확인됐다. 이때 시험을 연결하고 빠진 동작(히스테리시스, 요청 종류별 상한, 출발지별 503 한도)을 구현해 CI에 켰다.
+
+이 밖에 요구사항 표에 아직 없는 RFC 기능은 다음과 같다. 대상 장비와 범위가 정해지면 요구사항으로 올린다(`rfc-gap-2026-12.md` 3장).
+- G.722 광대역 코덱: SDP에 이름만 있고 미디어 코덱이 없다.
+- Opus 코덱
+- multipart 본문 안의 SDP(SIP-I 트렁크)
+- UAC가 3xx를 받았을 때 Contact로 다시 걸기
+- Preconditions(RFC 3312)
+- P-Early-Media
 
 ## 10-M4. M4 구현 현황 (2026-12-02, 게이트 검수 반영)
 

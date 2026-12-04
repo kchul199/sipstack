@@ -110,11 +110,11 @@
 | | D14 | WS 송신이 연결 맵을 선형으로 찾는다 |
 | | D15 | `DELETE /calls/{id}`가 503을 줘도 호는 나중에 끊긴다 |
 | | D16 | vbgw·sipproxy `main`이 gocyclo 상한에 가깝다 |
-| 기능 | F9 (V15) | SIGINT나 `-drain 0`이면 살아 있는 호에 BYE와 CDR이 없다 |
+| 기능 | F9 (V15) | ~~SIGINT나 `-drain 0`이면 살아 있는 호에 BYE와 CDR이 없다~~ **12/04 고침**: BYE와 CDR(`cause=drain`)을 남긴다. 스모크 `vbgw_bot.py` |
 | | F11 | B 레그 트렁크를 IP 대상에서만 찾는다(호스트 이름 대상은 들어온 트렁크 규칙을 받음) |
 | | F12 | Replaces로 바뀐 A 레그의 INFO·관리 종료 |
 | | F14 | 관리자 종료·드레인 거절 호의 CDR `sip_code` 0 |
-| 운영 | V10 | `-cdr-max-mb`·`-cdr-max-age` 0/음수, `-cdr-hook` 형식, `-admin` 주소 오타가 종료 코드 2 없이 통과 |
+| 운영 | V10 | ~~`-cdr-max-mb`·`-cdr-max-age` 0/음수, `-cdr-hook` 형식, `-admin` 주소 오타가 종료 코드 2 없이 통과~~ **12/04 고침**: 모두 종료 코드 2. `-tls-cert-warn`도. 스모크 `vbgw_config.py` |
 | | V11 | 등록 이름이 겹치면 지표 시리즈 중복 |
 | | V12 | 감사 로그 JSON에 `module` 키가 두 번 |
 | | V13 | 다시 읽기 실패가 INFO 수준, 실패 카운터 이름·HELP |

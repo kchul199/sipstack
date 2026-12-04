@@ -66,18 +66,15 @@ func (f *Flags) CheckContact() error {
 	return fmt.Errorf("-tls-contact: %q is not transport or sips", f.ContactForm)
 }
 
-// Check checks the TLS flags that need no file: the Contact form, a
-// positive -tls-cert-warn, and no certificate given without -tls-listen
-// (service review V10).
+// Check checks the TLS flags that need no file: the Contact form and a
+// positive -tls-cert-warn (service review V10). A certificate without
+// -tls-listen is fine: -wss-listen uses it too.
 func (f *Flags) Check() error {
 	if err := f.CheckContact(); err != nil {
 		return err
 	}
 	if f.Warn <= 0 {
 		return fmt.Errorf("-tls-cert-warn: %v is not positive", f.Warn)
-	}
-	if !f.On() && (f.Cert != "" || f.Key != "") {
-		return errors.New("-tls-cert and -tls-key need -tls-listen")
 	}
 	return nil
 }
