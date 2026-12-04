@@ -340,5 +340,5 @@ func (t *TCP) collectWS(emit func(name, kind, help string, value float64, labels
 	emit(m+"_origin_refused_total", "counter", "WebSocket upgrades refused for their Origin.", float64(s.OriginRefused))
 	emit(m+"_protocol_errors_total", "counter", "Connections closed for a WebSocket or framing error.", float64(s.ProtocolErrors))
 	emit(m+"_too_big_total", "counter", "Connections closed for a message over the limit (1009).", float64(s.TooBig))
-	emit(m+"_pings_total", "counter", "Pings answered.", float64(s.Pings))
+	emit(m+"_pings_answered_total", "counter", "WebSocket pings answered (the keepalives we send are <m>_pings_total).", float64(s.Pings))
 }

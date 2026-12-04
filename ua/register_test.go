@@ -315,3 +315,20 @@ func TestServes(t *testing.T) {
 		t.Fatal(g.r.State())
 	}
 }
+
+// Registered stays true after a later failure: readiness waits for the
+// first registration only (REG-019; service review V6).
+// req: REG-019
+func TestRegisteredOnce(t *testing.T) {
+	g := newRegRig(t, nil)
+	g.r.Start()
+	if g.r.Registered() {
+		t.Fatal("registered before any answer")
+	}
+	g.answer(200, "Expires", "600")
+	g.e.run(480 * time.Second) // the refresh
+	g.answer(503)
+	if g.r.State() != RegFailed || !g.r.Registered() {
+		t.Fatalf("state %v registered %v", g.r.State(), g.r.Registered())
+	}
+}

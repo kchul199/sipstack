@@ -166,11 +166,14 @@ func (rs *regSet) start() {
 	}
 }
 
-// notReady is the /readyz reason while a registration is not in place (REG-019).
+// notReady is the /readyz reason until every registration has been in
+// place once (REG-019). A later loss is told by metrics and logs only: all
+// nodes register with the same PBX, and taking them all out when it
+// restarts would end the trunk calls too (service review V6).
 func (rs *regSet) notReady() string {
 	for _, r := range rs.regs {
-		if r.State() != ua.RegRegistered {
-			return "registration"
+		if !r.Registered() {
+			return "registration " + r.Name()
 		}
 	}
 	return ""

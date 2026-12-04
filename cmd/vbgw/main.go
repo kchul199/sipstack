@@ -129,6 +129,10 @@ func main() {
 	var wsF tlsflag.WSFlags
 	wsF.RegisterWS(flag.CommandLine)
 	flag.Parse()
+	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
+	// taken and dropped (the watchers that reload add their own channel;
+	// service review V3)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 
 	if *mediaToken == "" {
 		*mediaToken = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11

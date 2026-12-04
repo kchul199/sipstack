@@ -102,6 +102,7 @@ type Registration struct {
 
 	state    atomic.Int32
 	outbound atomic.Bool // the registrar supports outbound (OUT-002)
+	once     atomic.Bool // a 2xx came at least once
 	Stats    RegStats
 }
 
@@ -156,6 +157,10 @@ func regCallID(idx, n int) string {
 
 // State is the registration's state (safe from any goroutine).
 func (r *Registration) State() RegState { return RegState(r.state.Load()) }
+
+// Registered reports whether a 2xx ever came (safe from any goroutine):
+// readiness waits for the first one only (REG-019).
+func (r *Registration) Registered() bool { return r.once.Load() }
 
 // Outbound reports whether the registrar took our flow (safe from any goroutine).
 func (r *Registration) Outbound() bool { return r.outbound.Load() }
@@ -345,6 +350,7 @@ func (r *Registration) finishStop() {
 // refresh and keepalive timers (REG-002, OUT-002, OUT-006).
 func (r *Registration) registered(resp *syntax.Message) {
 	r.fails, r.authTry, r.bound = 0, 0, true
+	r.once.Store(true)
 	r.Stats.OK.Add(1)
 	was := r.State()
 	r.state.Store(int32(RegRegistered))

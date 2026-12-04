@@ -2,7 +2,8 @@
 #   bad settings end the program at once with a reason (exit code 2) instead of a
 #   process that is "ready" while every call fails; POST /drain starts vbgw's drain;
 #   vbgw-media has /readyz and /metrics of its own; vbgw's stderr lines are JSON;
-#   the management API (M5 F6) needs the token and answers /calls, /media, /config, /reload.
+#   the management API (M5 F6) needs the token and answers /calls, /media, /config, /reload;
+#   SIGHUP never ends a process (service review V3).
 import json, os, subprocess, sys, time, urllib.request, urllib.error
 TOKEN = "smoke-admin-t0k"
 
@@ -82,6 +83,11 @@ try:
     check("vbgw GET /media: the process is up (%d %s)" % (c, b.strip()[:80]), c == 200 and json.loads(b)[0]["up"] is True)
     c, b = http(ADM, "/config", token=TOKEN)
     check("vbgw GET /config: flags, no token (%d)" % c, c == 200 and json.loads(b)["listen"] == "127.0.0.1:%d" % SIG and TOKEN not in b)
+    # SIGHUP with nothing to reload is not an exit (service review V3)
+    import signal
+    gw.send_signal(signal.SIGHUP); med.send_signal(signal.SIGHUP)
+    time.sleep(0.5)
+    check("SIGHUP with nothing to reload: vbgw and vbgw-media still run (%s %s)" % (gw.poll(), med.poll()), gw.poll() is None and med.poll() is None)
     c, b = http(ADM, "/reload", "POST", TOKEN)
     check("vbgw POST /reload with nothing to reload -> 200 (%d %s)" % (c, b.strip()), c == 200)
     c, b = http(ADM, "/drain", "POST")

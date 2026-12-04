@@ -245,3 +245,21 @@ func TestWSS(t *testing.T) {
 	}
 	_ = netip.AddrPort{}
 }
+
+// A WebSocket listener's metrics name each series once: its answered pings
+// and the keepalives the TCP layer sends are two series (service review V4).
+// req: WSK-009
+func TestWSMetricsUnique(t *testing.T) {
+	tp, _ := startWS(t, nil)
+	seen := map[string]bool{}
+	tp.Collect(func(name, _, _ string, _ float64, labels ...string) {
+		k := name + fmt.Sprint(labels)
+		if seen[k] {
+			t.Errorf("series %s twice", k)
+		}
+		seen[k] = true
+	})
+	if !seen["sip_ws_pings_answered_total[]"] {
+		t.Fatalf("no answered-pings series: %v", seen)
+	}
+}
