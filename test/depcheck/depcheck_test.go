@@ -44,7 +44,7 @@ var allowed = map[string][]string{
 	"sipstack/vbg/ws":         {"sipstack/internal/wsframe"},
 	"sipstack/vbg/grpc":       {},
 	"sipstack/vbg":            {"sipstack/vbg/pb", "sipstack/vbg/ws", "sipstack/vbg/grpc"},
-	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc", "sipstack/cdr", "sipstack/internal/adminapi"},
+	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc", "sipstack/cdr", "sipstack/internal/adminapi", "sipstack/auth"},
 	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg", "sipstack/internal/certs", "sipstack/srtp"},
 	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl", "sipstack/sbc", "sipstack/cdr", "sipstack/obs"},
 	// records: obs for the masking rules only

@@ -262,6 +262,19 @@ D-40에서 ①(직접 구현, 3~4주)이나 ②(pion/dtls, 1주)를 고르면 �
 | 12/03 | S4 F7 | `internal/wsframe`(vbg/ws에서 분리), TCP 전송의 WebSocket 모드(ws, wss), `-ws-*`, 스모크 `ws.py`, 브라우저 페이지 `test/webrtc` | 42b4a89 |
 | 12/03 | S4 F9 | `stun` 패키지(RFC 5769 벡터, 퍼저), ICE-lite 에이전트와 다중화, rtcp-mux, SDP, mctl, `vbgw -ice` | 5dd5183 |
 
+| 12/04 | S5 시작 | `m5-s5` 브랜치(main에서). CI 커버리지 단계가 실패한 시험을 보여 주게 함. 그 원인으로 보이는 순서 의존 시험(TestAdminCalls) 수정 | d062028, 320a907 |
+| 12/04 | S5-06 | D-45 `-hide-key`(두 키 교체), `sbc_pending_invites`, ICE 재시작 때 우리 자격 증명 갱신. SRT-026은 M6으로(D-46 임시) | 676cb6a |
+| 12/04 | S5 F10 | 트렁크 프로파일(generic, asterisk, 파일 정의), B 레그 100rel·발신번호·세션 타이머·코덱 순서, INFO DTMF(ua InfoHandler, mctl digit_in) | 320a907 |
+| 12/04 | S5 F11 | `ua.Registration`(REGISTER, 갱신, 인증, 423, 해제, 실패 대기), Outbound(instance, reg-id, ;ob, STUN·CRLF keepalive, 흐름 실패 재등록), `vbgw -register`, readyz, 스모크 `vbgw_register.py` | 73227c8 |
+| 12/04 | S5-05/07 | 랩 모드 `LAB_M5=1`(등록·프로파일, `m5/flap.sh`), `LAB_PROXY=1 LAB_HIDE=1`(은닉), `analyze_m5.py`, `field-test-m3.md` 19장 | 852f88f |
+
+S5 상태(12/04):
+
+- 코드 끝. 남은 것은 M5 게이트(G-00 랩 종합, G-01 에이전트 검수, G-02 판정)다.
+- 범위 조정: SRT-026(키 수명 재협상)은 M6으로(D-46, 임시). 토폴로지 은닉 랩 판정(SBC-028)은 proxy가 바꿀 수 있는 헤더(Via, Record-Route, Route, 장비 이름)로 한정했다. From, To, Contact, SDP는 B2BUA의 일이다.
+- 랩 한계: 이 작업 환경에는 Docker가 없어 LAB_M5, LAB_HIDE 모드는 문법 검사와 합성 캡처로만 확인했다. 첫 실행에서 손볼 곳이 나올 수 있다.
+- 기타: 저장소 루트에 `korean_lunar_calendar-0.4.0-py3-none-any.whl`이 커밋되어 있다(07d550b). 이 프로젝트와 관계없어 보여 사용자에게 확인을 요청했다.
+
 S3·S4 상태(12/03):
 
 - 남은 것: 은닉 모드 랩 캡처(SBC-028), 브라우저 교차 확인(WSK-013, ICE-017). 브라우저와 소리까지 가려면 DTLS-SRTP(F8, M6)가 있어야 한다.
