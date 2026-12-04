@@ -1,0 +1,28 @@
+# LAB_M5=1 ./up.sh: LAB_VBGW=1 위에 M5 S5 를 켠다 (CMP-008, OUT-009).
+#
+#   vbgw 가 Asterisk 에 등록한다(-register m5/regs.json: aor echobot, Expires 60, Outbound).
+#   Asterisk 는 트렁크(echobot) 호를 등록된 Contact 로 보낸다(고정 contact 대신, up.sh 가 aor 를 바꾼다).
+#   트렁크 프로파일은 asterisk(-sbc-rules m5/sbc.json): 100rel, 세션 타이머, Remote-Party-ID, ulaw 먼저.
+#   번호는 LAB_VBGW=1 과 같다(7090~7093, 7000, 7100).
+services:
+  echobot:
+    volumes:
+      - ./m5:/lab:ro
+      - "${EVIDENCE_DIR:?up.sh 로 실행한다}:/evidence"
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -media=172.29.77.21:7070
+      - -media-token=${MCTL_TOKEN}
+      - -agent=${LAB_VBGW_AGENT}
+      - -bot
+      - -bot-prefix=71
+      - -record
+      - -trusted-peers=${PBX_IP}/32
+      - -shards=2
+      - -log=debug
+      - -stats=2s
+      - -drain=3s
+      - -admin=${OUR_IP}:9100
+      - -register=/lab/regs.json
+      - -instance-file=/evidence/vbgw.instance
+      - -sbc-rules=/lab/sbc.json

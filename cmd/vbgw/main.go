@@ -108,6 +108,8 @@ func main() {
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never rate-limited (the PBX/SBC)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail and start the drain, so the node is restarted (operations-faults.md; 0: off)")
 	sbcRules := flag.String("sbc-rules", "", "SBC rule file (JSON, M5 F4): trunks, admission, header and number rules, codecs, SRTP per trunk; reloaded on SIGHUP")
+	regFile := flag.String("register", "", "JSON file of registrars to register with (M5 F11): name, registrar, aor, next_hop, transport, user, password_env, expires, outbound; empty = none")
+	instanceFile := flag.String("instance-file", "vbgw.instance", "where the SIP Outbound instance id (urn:uuid) is kept across restarts (RFC 5626, OUT-001)")
 	iceLite := flag.Bool("ice", false, "answer callers that offer ICE (browsers over -ws-listen/-wss-listen) as an ICE-lite agent: credentials, one host candidate, rtcp-mux (M5 F9)")
 	cdrDir := flag.String("cdr-dir", "", "directory for call detail records (JSON lines, rotated by -cdr-max-mb and -cdr-max-age; M5 F5), empty = none")
 	cdrMaxMB := flag.Int("cdr-max-mb", 100, "rotate the CDR file at this size")
@@ -198,6 +200,8 @@ func main() {
 	tus := make([]*tu, *shards)
 	var uacs []*ua.UAC
 	var st *transaction.Stack
+	var sched0 shard.Scheduler
+	var regs *regSet // set before the stack starts
 	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
 	// fault isolation: too many panics mark the process unhealthy and drain it
 	// (service review V7); the admin server, made later, reads fatal
@@ -215,9 +219,13 @@ func main() {
 		Timers: transaction.Config{MaxTransactions: *maxTx}, Fault: fault,
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
+			if i == 0 {
+				sched0 = sched // registrations live on shard 0
+			}
 			t := &tu{}
 			cfg := b2b.Config{SRTP: srtpPolicy, ICE: *iceLite, SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
+			cfg.ContactFor = func(target string) string { return regs.contactFor(target) } // OUT-003
 			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)
 			cfg.From, cfg.Bot = fromFor, *bot
 			if *agent != "" {
@@ -233,6 +241,7 @@ func main() {
 			tus[i] = t
 			return t
 		}}, stp, clock.Real{}, nil)
+	regs = loadRegs(*regFile, *instanceFile, "sip:vbgw@"+adv, st, stp, sched0)
 	dialer := ua.NewDialer(st, uacs)
 	wire(tus, dialer, ua.NewShards(*shards, post))
 	mm.OnEvent = func(callID, mid, op string, a json.RawMessage) {
@@ -255,6 +264,7 @@ func main() {
 		os.Exit(1)
 	}
 	say("vbgw listening on %s", tp.LocalAddr())
+	regs.start()
 	if tlsF.On() {
 		say("vbgw listening on TLS %s", tlsF.Listen)
 	}
@@ -266,7 +276,7 @@ func main() {
 		return n
 	}
 	if *adminAddr != "" {
-		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect, sbcEng.Collect, cdrW.Collect)...)
+		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect, sbcEng.Collect, cdrW.Collect, regs.collect)...)
 		adm.Draining = st.Draining
 		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)
 			select {
@@ -274,7 +284,7 @@ func main() {
 			default: // already asked
 			}
 		}
-		adm.NotReady = readiness(mm, *bot && *agent == "", callsNow, *maxCalls)
+		adm.NotReady = readiness(mm, *bot && *agent == "", callsNow, *maxCalls, regs.notReady)
 		adminRoutes(adm, st, tus, mm, reload)
 		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
 		go watchFatal(&fatal, adm)
@@ -297,14 +307,21 @@ func main() {
 	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
 		gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent))
 	}
-	_ = st.Stop(context.Background())
-	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second) // CDR-008
-	if left := cdrW.Close(cctx); left > 0 {
-		say("cdr: %d records not written at exit", left)
-	}
-	ccancel()
+	shutdown(regs, st, cdrW)
 	if fatal.Load() {
 		os.Exit(3) // non-zero: the supervisor restarts us (operations-faults.md 6)
+	}
+}
+
+// shutdown ends the process's work in order: bindings removed while the
+// stack still runs (REG-020), the stack, then the records (CDR-008).
+func shutdown(regs *regSet, st *transaction.Stack, cdrW *cdr.Writer) {
+	regs.stop(5 * time.Second)
+	_ = st.Stop(context.Background())
+	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer ccancel()
+	if left := cdrW.Close(cctx); left > 0 {
+		say("cdr: %d records not written at exit", left)
 	}
 }
 
@@ -492,7 +509,7 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 	return func(emit func(name, kind, help string, value float64, labels ...string)) {
 		var legs, calls int
 		var pairs, refused uint64
-		var ls [18]uint64
+		var ls [20]uint64
 		for _, t := range tus {
 			legs += t.b.Table.Len()
 			calls += t.b.Table.Calls()
@@ -502,7 +519,7 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 			for i, v := range []uint64{x.BAttempts.Load(), x.BAnswered.Load(), x.BFailed4xx.Load(), x.BFailed5xx.Load(), x.BFailed6xx.Load(),
 				x.BNoAnswer.Load(), x.RingTimeouts.Load(), x.Orphans.Load(), x.MediaLost.Load(),
 				x.Replaced.Load(), x.BotCalls.Load(), x.DrainRejected.Load(), x.BotNotified.Load(), x.HandedOff.Load(), x.HandoffFailed.Load(),
-				x.Farewells.Load(), x.TransfersRefused.Load(), x.ReplacesRefused.Load()} {
+				x.Farewells.Load(), x.TransfersRefused.Load(), x.ReplacesRefused.Load(), x.InfoDigits.Load(), x.InfoDigitsSent.Load()} {
 				ls[i] += v
 			}
 		}
@@ -538,6 +555,8 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 			v          uint64
 		}{
 			{"vbgw_replaced_total", "A legs moved to a new dialog by Replaces", ls[9]},
+			{"vbgw_info_digits_total", "DTMF digits received in SIP INFO (CMP-004)", ls[18]},
+			{"vbgw_info_digits_sent_total", "DTMF digits sent in SIP INFO (CMP-004)", ls[19]},
 			{"vbgw_bot_calls_total", "calls answered by the bot engine", ls[10]},
 			{"vbgw_drain_rejected_total", "calls refused with 503 at the drain", ls[11]},
 			{"vbgw_drain_bot_notified_total", "bot calls told to finish at the drain", ls[12]},

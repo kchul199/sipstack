@@ -162,8 +162,11 @@ func wire(tus []*tu, dialer *ua.Dialer, xs *ua.Shards) {
 // readiness is /readyz: not ready without media, without a bot engine when
 // every call goes to the bot, near -max-calls, or when every media process
 // is full or draining (HAA-002).
-func readiness(mm *b2b.MediaPool, botOnly bool, calls func() int, maxCalls int) func() string {
+func readiness(mm *b2b.MediaPool, botOnly bool, calls func() int, maxCalls int, regs func() string) func() string {
 	return func() string {
+		if why := regs(); why != "" { // a trunk we must be registered with is not yet (REG-019)
+			return why
+		}
 		botUp := -1 // not asked
 		if botOnly {
 			botUp = mm.BotUp()

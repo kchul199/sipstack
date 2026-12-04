@@ -38,6 +38,8 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 		b.hangupBoth(st, "bot lost")
 	case mctl.EvBotTransfer:
 		b.botTransfer(st, a)
+	case mctl.EvDTMF: // in a bridge, to a trunk that takes INFO (CMP-004)
+		b.onRTPDigit(st, mid, a)
 	case mctl.EvReleased: // the media process gave the ports up (lease) or is gone: the call cannot go on
 		if strings.Contains(string(a), "media_lost") {
 			b.Stats.MediaLost.Add(1)

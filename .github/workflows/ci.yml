@@ -24,12 +24,15 @@ jobs:
       - name: test (race)
         run: go test -race -count=1 ./...
       - name: requirement coverage
-        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK,TLS,BTL,SRT,SBC,CDR,ADM,WSK,ICE -skip TLS-026,BTL-010,SRT-025,SRT-026,SBC-028,WSK-013,ICE-017
+        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK,TLS,BTL,SRT,SBC,CDR,ADM,WSK,ICE,CMP,REG,OUT -skip TLS-026,BTL-010,SRT-025,SRT-026,SBC-028,WSK-013,ICE-017,CMP-008,OUT-009,REG-006,REG-007,REG-008,REG-009,REG-010,REG-011,REG-012,REG-013,REG-014,REG-015,REG-016,REG-017
       - name: statement coverage floor (80 %)
         run: |
           # libraries only: the executables (cmd/) and test tools are covered by the smoke tests below
           pkgs=$(go list ./... | grep -v -e /cmd/ -e /test/ -e /tools/ | paste -sd, -)
-          go test -count=1 -coverpkg="$pkgs" -coverprofile=cover.out ./... > /dev/null
+          if ! go test -count=1 -coverpkg="$pkgs" -coverprofile=cover.out ./... > cover.log 2>&1; then
+            grep -E -B2 -A20 "^(--- FAIL|FAIL|panic:)" cover.log | head -200   # which test failed (a flake shows here)
+            exit 1
+          fi
           total=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
           echo "total coverage $total %"
           awk -v t="$total" 'BEGIN { exit (t < 80) }'
@@ -68,6 +71,7 @@ jobs:
           go build -o vbgw-media ./cmd/vbgw-media
           go build -o sipproxy ./cmd/sipproxy
           python3 test/smoke/vbgw_config.py
+          python3 test/smoke/vbgw_register.py
       - name: sipproxy smoke (parallel and serial forking, CANCEL, Record-Route, loop, stateless mode)
         run: |
           go build -o sipproxy ./cmd/sipproxy

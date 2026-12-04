@@ -1,0 +1,6 @@
+{
+  "registrations": [
+    {"name": "pbx", "registrar": "sip:172.29.77.10", "aor": "sip:echobot@172.29.77.10",
+     "next_hop": "172.29.77.10:5060", "expires": 60, "outbound": true}
+  ]
+}

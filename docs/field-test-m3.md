@@ -592,3 +592,46 @@ docker exec fieldlab-asterisk asterisk -rx "core show channels verbose" | head
 - Asterisk 로그에 `res_srtp` 나 `SRTP` 를 못 찾는다는 줄이 있으면 이미지에 SRTP 모듈이 없다. `docker exec fieldlab-asterisk asterisk -rx "module show like srtp"` 로 확인하고 결과를 공유한다(이미지를 바꿔야 한다).
 - `transport-tls` 가 올라오지 않으면 `docker exec fieldlab-asterisk asterisk -rx "pjsip show transports"` 와 `docker logs fieldlab-asterisk | grep -i tls` 를 본다. 인증서 경로는 `/etc/asterisk/certs/pbx.pem` 이다.
 - vbgw 가 TLS 상대를 거부하면 `docker logs fieldlab-vbgw 2>&1 | grep -i tls`. 인증서 SAN 에 `172.29.77.10`(PBX)과 `172.29.77.20`(vbgw)이 들어 있어야 한다.
+
+## 19. M5 S5: 등록·Outbound, 트렁크 프로파일, 토폴로지 은닉 (랩, OUT-009, CMP-008, SBC-028)
+
+M5 게이트 전 랩 종합(G-00)에서 18장(TLS, SDES)과 함께 돌린다. 두 번 올린다.
+
+### 19-1. 등록과 프로파일 (`LAB_M5=1`)
+
+LAB_VBGW=1(12장) 위에서 vbgw 가 Asterisk 에 등록하고(`test/field/lab/m5/regs.json`: aor `echobot`, Expires 60, Outbound), Asterisk 는 트렁크 호를 고정 주소 대신 등록된 Contact 로 보낸다. 트렁크 프로파일은 `asterisk`(`m5/sbc.json`)다.
+
+```bash
+cd sipstack && git pull
+cd test/field/lab
+LAB_M5=1 ./up.sh
+docker exec fieldlab-asterisk asterisk -rx "pjsip show contacts"   # echobot aor 에 sip:vbgw@172.29.77.20:5090 이 보여야 한다
+```
+
+| 순서 | 할 일 | 보는 것 |
+| --- | --- | --- |
+| 1 | 1001 에서 7090 | 에코. 호가 등록된 Contact 로 왔다 |
+| 2 | 1001 에서 7000 | 1002 가 받고 서로 들린다. B 레그에 100rel, Session-Expires 1800, Remote-Party-ID 가 붙는다(요약이 센다). 1002 화면의 발신번호가 1001 이다 |
+| 3 | 1001 에서 7100 | 봇 에코 |
+| 4 | `./m5/flap.sh` | vbgw 를 90초 망에서 뗐다 붙인다. 끝에 "다시 등록됨" |
+| 5 | 다시 1001 에서 7090 | 에코 |
+
+`./down.sh` 의 `summary.txt` 가 REGISTER·200 수, Outbound 표시, 등록 Contact 로 온 INVITE, B 레그 프로파일 표시, 재등록 여부를 판정한다.
+
+- Asterisk(pjsip)는 RFC 5626 Outbound 를 광고하지 않을 수 있다. 그러면 vbgw 는 Outbound 없이 등록하고(`vbgw_registration_outbound 0`) keepalive 를 보내지 않는다. 그래도 재등록은 갱신 실패 → 대기 → 재시도로 일어난다. 결과를 그대로 공유한다.
+- Asterisk 는 이 랩에서 등록에 비밀번호를 묻지 않는다(트렁크 endpoint 가 IP 로 식별되기 때문). 401 응답 경로는 CI 스모크 `vbgw_register.py` 가 본다.
+
+### 19-2. 토폴로지 은닉 (`LAB_PROXY=1 LAB_HIDE=1`)
+
+15장의 proxy 랩에서 sipproxy 를 은닉 모드(`-hide-topology`, 키 `m5/hide.key` 는 up.sh 가 처음 한 번 만든다)와 PBX 트렁크 동시 INVITE 상한 1(`m5/hide-sbc.json`)로 띄운다.
+
+```bash
+LAB_PROXY=1 LAB_HIDE=1 ./up.sh
+```
+
+| 순서 | 할 일 | 보는 것 |
+| --- | --- | --- |
+| 1 | 1001 에서 7000, 몇 초 뒤 끊음 | 에코가 들리고 정상 종료 |
+| 2 | 1001 에서 7203(Timer C 동안 울림)을 걸어 둔 채, 두 번째 줄(또는 1002)에서 7000 | 두 번째 호가 바로 실패한다(503) |
+
+`summary.txt` 판정: proxy → echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개, 503 이 1건 이상. From, To, Contact 와 SDP 는 proxy 가 바꾸지 않는다(그것까지 가리는 것은 B2BUA 다).

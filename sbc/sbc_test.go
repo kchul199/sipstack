@@ -363,3 +363,112 @@ func TestSealer(t *testing.T) {
 		t.Fatal("token opened after a restart")
 	}
 }
+
+// A key file the nodes share: two sealers on it open each other's tokens
+// (a restart, another node); a token sealed before the key was replaced
+// opens while the old key is the second line; a file readable by others,
+// or a bad line, is refused and a failed reload keeps the keys.
+// req: SBC-018
+func TestSealerKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	k1, k2 := strings.Repeat("11", 32), strings.Repeat("22", 32)
+	path := filepath.Join(dir, "hide.key")
+	write := func(body string, mode os.FileMode) {
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(path, mode)
+	}
+	write("# topology key\n"+k1+"\n", 0o600)
+	a, err := LoadSealer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := LoadSealer(path)
+	tok := a.Seal([]string{"<sip:10.0.0.1;lr>"})
+	if v, err := b.Open(tok); err != nil || v[0] != "<sip:10.0.0.1;lr>" {
+		t.Fatalf("other node: %v %v", v, err)
+	}
+	write(k2+"\n"+k1+"\n", 0o600) // a new key; the old one still opens
+	if err := b.Reload(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Open(tok); err != nil {
+		t.Fatalf("old token after the replacement: %v", err)
+	}
+	if _, err := a.Open(b.Seal([]string{"x"})); err == nil {
+		t.Fatal("a node without the new key opened a new token")
+	}
+	write(k2+"\n", 0o600) // the old key retired
+	_ = b.Reload(path)
+	if _, err := b.Open(tok); err == nil {
+		t.Fatal("token of a retired key opened")
+	}
+	write(k1+"\n", 0o644)
+	if _, err := LoadSealer(path); err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("readable key file: %v", err)
+	}
+	write("zz\n", 0o600)
+	if err := b.Reload(path); err == nil {
+		t.Fatal("bad line accepted")
+	}
+	if _, err := b.Open(b.Seal([]string{"x"})); err != nil {
+		t.Fatal("keys lost on a failed reload")
+	}
+	write(k1+"\n"+k2+"\n"+k1+"\n", 0o600)
+	if _, err := LoadSealer(path); err == nil {
+		t.Fatal("three keys accepted")
+	}
+}
+
+// In a proxy the slot gauge says what it counts: INVITEs in progress.
+// req: SBC-002
+func TestPendingGaugeName(t *testing.T) {
+	r, _ := Parse([]byte(`{"trunks":[{"name":"a","sources":["10.0.0.0/8"],"max_calls":1}]}`))
+	for _, c := range []struct {
+		pending bool
+		name    string
+	}{{false, "sbc_calls"}, {true, "sbc_pending_invites"}} {
+		e := New(r)
+		e.Pending = c.pending
+		e.Admit(netip.MustParseAddr("10.0.0.1"), "", "u", time.Now())
+		seen := false
+		e.Collect(func(name, _, _ string, v float64, _ ...string) {
+			if name == c.name && v == 1 {
+				seen = true
+			}
+		})
+		if !seen {
+			t.Fatalf("no %s", c.name)
+		}
+	}
+}
+
+// Profiles: built-in generic (the default) and asterisk, file profiles on a
+// base, refused values and names; the codec order puts listed ones first.
+// req: CMP-002, CMP-007
+func TestProfiles(t *testing.T) {
+	r, err := Parse([]byte(`{"profiles": {"a": {"base": "asterisk", "dtmf": "info"}, "b": {"base": "a", "codec_order": ["PCMA"]}},
+	  "trunks": [{"name": "x", "sources": ["10.0.0.0/8"], "profile": "b"}, {"name": "y", "sources": ["10.1.0.0/16"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := r.Trunk("x").Prof, r.Trunk("y").Prof
+	if x.DTMF != "info" || x.CallerID != "pai+rpid" || x.SessionExpires != 1800 || x.CodecOrder[0] != "PCMA" || y != Generic || ProfileOf(nil) != Generic {
+		t.Fatalf("x %+v y %+v", x, y)
+	}
+	if got := x.OrderCodecs([]string{"PCMU", "G729", "PCMA"}); strings.Join(got, ",") != "PCMA,PCMU,G729" {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{
+		`{"trunks": [{"name": "x", "sources": ["10.0.0.0/8"], "profile": "nope"}]}`,
+		`{"profiles": {"a": {"dtmf": "inband"}}, "trunks": []}`,
+		`{"profiles": {"a": {"session_expires": 30}}, "trunks": []}`,
+		`{"profiles": {"a": {"base": "b"}, "b": {"base": "a"}}, "trunks": []}`,
+		`{"profiles": {"a": {"refresher": "both"}}, "trunks": []}`,
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

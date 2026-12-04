@@ -102,7 +102,10 @@ type InviteOpts struct {
 	// SessionExpires asks for a session timer of this length (RFC 4028); MinSE
 	// is sent with it. 0: none requested, the peer may still ask for one.
 	SessionExpires, MinSE time.Duration
-	Headers               [][2]string // extra headers
+	// Refresher asks the peer to let "uac" or "uas" refresh (RFC 4028 §7.1);
+	// empty: the peer chooses.
+	Refresher string
+	Headers   [][2]string // extra headers
 	// Identity sets P-Asserted-Identity and Privacy (PAI-005). A PAI, from
 	// here or from Headers, reaches only next hops in UACConfig.TrustedPeers.
 	Identity Identity

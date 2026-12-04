@@ -2,9 +2,9 @@
 
 원래 `docs/requirements.md`의 장 번호를 그대로 둔다. 목차는 [README.md](README.md).
 
-## 10-M5. M5 진행 현황 (2026-12-03, S1~S4)
+## 10-M5. M5 진행 현황 (2026-12-04, S1~S5)
 
-`m5-s3s4` 브랜치 기준이다(S1·S2는 `m5-s1s2`). 진행 기록은 `m5-sprints.md` 11장.
+`m5-s5` 브랜치 기준이다(S1~S4는 main에 merge됨). 진행 기록은 `m5-sprints.md` 11장.
 
 | 묶음 | 상태 |
 | --- | --- |
@@ -17,7 +17,9 @@
 | F6 ADM (10건) | ADM-001~010 자동 시험과 스모크(`vbgw_config.py`) |
 | F7 WSK (13건) | WSK-001~012 자동 시험과 스모크(`ws.py`). WSK-013(브라우저 교차 확인, `test/webrtc`) 대기 |
 | F9 ICE (17건) | ICE-001~016 자동 시험(RFC 5769 벡터, 퍼저). ICE-017(브라우저·pion 교차 확인) 대기 |
-| `reqcheck -strict` | 776건 중 769 연결, 열린 7건(-skip): TLS-026, BTL-010, SRT-025, SRT-026, SBC-028, WSK-013, ICE-017 |
+| F10 CMP (8건) | CMP-001~007 자동 시험(프로파일, INFO DTMF). CMP-008(랩 19장) 대기 |
+| F11 REG·OUT | REG-001~005·018~020, OUT-001~008 자동 시험과 스모크(`vbgw_register.py`). OUT-009(랩 19장) 대기. 레지스트라 쪽 REG-006~017은 M5 범위 밖(-skip) |
+| `reqcheck -strict` | 813건 중 792 연결. 열린 21건(-skip): 랩·교차 확인 9건(TLS-026, BTL-010, SRT-025, SBC-028, WSK-013, ICE-017, CMP-008, OUT-009), 미룸 1건(SRT-026, D-46), 레지스트라 12건(REG-006~017) |
 
 ## 10-M4. M4 구현 현황 (2026-12-02, 게이트 검수 반영)
 

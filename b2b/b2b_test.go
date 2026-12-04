@@ -1125,3 +1125,6 @@ func TestBridgeRecorded(t *testing.T) {
 	g.connect(t)
 	waitFor(t, "record", func() bool { return g.media.has("record c-5-1 true") == 1 })
 }
+
+func (f *fakeMedia) DTMF(mid, digits string)    { f.add("dtmf " + mid + " " + digits) }
+func (f *fakeMedia) DigitIn(mid, digits string) { f.add("digitin " + mid + " " + digits) }

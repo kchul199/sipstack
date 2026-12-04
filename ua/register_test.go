@@ -1,0 +1,243 @@
+package ua
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"sipstack/auth"
+	"sipstack/syntax"
+	"sipstack/transaction"
+	"sipstack/transport"
+)
+
+type regClient struct{ sent []*syntax.Message }
+
+func (c *regClient) Send(req *syntax.Message, dst netip.AddrPort, tu transaction.TU) error {
+	_, err := c.SendRef(req, dst, tu)
+	return err
+}
+func (c *regClient) SendRef(req *syntax.Message, _ netip.AddrPort, _ transaction.TU) (transaction.Ref, error) {
+	c.sent = append(c.sent, req.Clone())
+	return transaction.Ref{}, nil
+}
+func (c *regClient) Cancel(transaction.Ref, transaction.TU, func(error)) error { return nil }
+func (c *regClient) SendACK(*syntax.Message, netip.AddrPort) error             { return nil }
+func (c *regClient) last() *syntax.Message                                     { return c.sent[len(c.sent)-1] }
+
+type regRig struct {
+	e     *env
+	cl    *regClient
+	r     *Registration
+	pings []func(bool)
+}
+
+func newRegRig(t *testing.T, mod func(*RegConfig)) *regRig {
+	g := &regRig{e: newEnv(), cl: &regClient{}}
+	cfg := RegConfig{Name: "pbx", Registrar: "sip:pbx.example.com", AOR: "sip:1000@pbx.example.com", Contact: "sip:1000@192.0.2.10:5060",
+		NextHop: transport.Addr{Remote: netip.MustParseAddrPort("192.0.2.1:5060")}, Expires: 600 * time.Second,
+		Rand: func() float64 { return 0 }, Credentials: auth.Static{User: "1000", Secret: "pw"}}
+	cfg.Ping = func(_ transport.Addr, _ time.Duration, fn func(bool)) error {
+		g.pings = append(g.pings, fn)
+		return nil
+	}
+	if mod != nil {
+		mod(&cfg)
+	}
+	g.r = NewRegistration(cfg, g.cl, g.e.wheel, func(fn func()) { fn() })
+	return g
+}
+
+func (g *regRig) answer(code int, hdrs ...string) {
+	r := syntax.NewResponse(g.cl.last(), code, "")
+	for i := 0; i+1 < len(hdrs); i += 2 {
+		r.Headers.Add(hdrs[i], hdrs[i+1])
+	}
+	g.r.OnResponse(nil, r)
+}
+
+// The REGISTER: To and From the AOR, the registrar as Request-URI, our
+// Contact and Expires; the granted time sets the refresh at 80 %; a 401
+// is answered with credentials and CSeq + 1; 423 asks again with
+// Min-Expires; Expires 0 removes the binding.
+// req: REG-001, REG-002, REG-003, REG-004, REG-005
+func TestRegister(t *testing.T) {
+	g := newRegRig(t, nil)
+	g.r.Start()
+	m := g.cl.last()
+	to, _ := m.To()
+	from, _ := m.From()
+	if m.Method != "REGISTER" || m.RequestURI.String() != "sip:pbx.example.com" || to.URI.String() != "sip:1000@pbx.example.com" ||
+		from.URI.String() != to.URI.String() || hdr(m, "Expires") != "600" || !strings.Contains(hdr(m, "Contact"), "sip:1000@192.0.2.10:5060") {
+		t.Fatalf("REGISTER:\n%s", m.Bytes())
+	}
+	g.answer(401, "WWW-Authenticate", `Digest realm="pbx", nonce="n1", algorithm=MD5`)
+	m2 := g.cl.last()
+	c1, _ := m.CSeq()
+	c2, _ := m2.CSeq()
+	if !strings.HasPrefix(hdr(m2, "Authorization"), "Digest ") || c2.Num != c1.Num+1 || hdr(m2, "Call-ID") != hdr(m, "Call-ID") {
+		t.Fatalf("after 401:\n%s", m2.Bytes())
+	}
+	g.answer(423, "Min-Expires", "1200")
+	if hdr(g.cl.last(), "Expires") != "1200" {
+		t.Fatal("423 not followed")
+	}
+	g.answer(200, "Contact", "<sip:1000@192.0.2.10:5060>;expires=1000")
+	if g.r.State() != RegRegistered {
+		t.Fatal(g.r.State())
+	}
+	n := len(g.cl.sent)
+	g.e.run(790 * time.Second)
+	if len(g.cl.sent) != n {
+		t.Fatal("refreshed too early")
+	}
+	g.e.run(20 * time.Second) // 80 % of 1000 s
+	if len(g.cl.sent) != n+1 {
+		t.Fatal("no refresh at 800 s")
+	}
+	g.answer(200, "Expires", "1000")
+	done := false
+	g.r.Stop(func() { done = true })
+	if hdr(g.cl.last(), "Expires") != "0" || done {
+		t.Fatal("unregister")
+	}
+	g.answer(200)
+	if !done || g.r.State() != RegStopped {
+		t.Fatal("stop not done")
+	}
+}
+
+// Failures wait 30 s, then twice as long each time (with jitter), at most
+// 30 min; 503 with Retry-After waits that long.
+// req: REG-018
+func TestRegisterBackoff(t *testing.T) {
+	if Backoff(30*time.Second, 30*time.Minute, 1, 0) != 15*time.Second || Backoff(30*time.Second, 30*time.Minute, 3, 0.999) < 119*time.Second ||
+		Backoff(30*time.Second, 30*time.Minute, 30, 0.999) > 30*time.Minute {
+		t.Fatal("backoff")
+	}
+	g := newRegRig(t, nil)
+	g.r.Start()
+	g.answer(503, "Retry-After", "120")
+	n := len(g.cl.sent)
+	g.e.run(119 * time.Second)
+	if len(g.cl.sent) != n || g.r.State() != RegFailed {
+		t.Fatal("too early after Retry-After")
+	}
+	g.e.run(2 * time.Second)
+	if len(g.cl.sent) != n+1 {
+		t.Fatal("no retry after Retry-After")
+	}
+	g.answer(500) // second failure: 30 s * 2 * 0.5 (rand 0)
+	n = len(g.cl.sent)
+	g.e.run(29 * time.Second)
+	if len(g.cl.sent) != n {
+		t.Fatal("backoff too short")
+	}
+	g.e.run(2 * time.Second)
+	if len(g.cl.sent) != n+1 {
+		t.Fatal("no retry after the backoff")
+	}
+	g.r.OnTimeout(nil) // no answer counts as a failure
+	if g.r.State() != RegFailed {
+		t.Fatal("timeout")
+	}
+}
+
+// Outbound: the instance (kept in a file across restarts) and reg-id on
+// the Contact, Supported: outbound, path; the registrar's support turns on
+// keepalives at 80..100 % of Flow-Timer and ;ob on dialog Contacts; a
+// failed keepalive registers again.
+// req: OUT-001, OUT-002, OUT-003, OUT-006, OUT-007
+func TestOutbound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "instance")
+	id, err := LoadInstanceID(path)
+	if err != nil || !strings.HasPrefix(id, "urn:uuid:") {
+		t.Fatal(id, err)
+	}
+	if again, _ := LoadInstanceID(path); again != id {
+		t.Fatal("instance changed over a restart")
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatal(fi.Mode())
+	}
+	g := newRegRig(t, func(c *RegConfig) { c.Outbound, c.InstanceID, c.RegID = true, id, 2 })
+	g.r.Start()
+	m := g.cl.last()
+	if c := hdr(m, "Contact"); !strings.Contains(c, `+sip.instance="<`+id+`>"`) || !strings.Contains(c, "reg-id=2") || hdr(m, "Supported") != "outbound, path" {
+		t.Fatalf("REGISTER:\n%s", m.Bytes())
+	}
+	g.answer(200, "Require", "outbound", "Flow-Timer", "50", "Expires", "600")
+	if !g.r.Outbound() || !strings.HasSuffix(g.r.DialogContact(), ";ob") {
+		t.Fatal("outbound not on")
+	}
+	g.e.run(39 * time.Second)
+	if len(g.pings) != 0 {
+		t.Fatal("keepalive before 80 % of Flow-Timer")
+	}
+	g.e.run(2 * time.Second)
+	if len(g.pings) != 1 {
+		t.Fatal("no keepalive at 40 s")
+	}
+	g.pings[0](true)
+	n := len(g.cl.sent)
+	g.e.run(41 * time.Second)
+	g.pings[1](false) // the flow is gone
+	if len(g.cl.sent) != n+1 || g.r.Outbound() || g.r.Stats.FlowFailed.Load() != 1 {
+		t.Fatal("no re-REGISTER after a failed flow")
+	}
+	// a registrar without outbound: no keepalives, no ;ob
+	h := newRegRig(t, func(c *RegConfig) { c.Outbound, c.InstanceID = true, id })
+	h.r.Start()
+	h.answer(200, "Expires", "600")
+	h.e.run(60 * time.Second)
+	if h.r.Outbound() || len(h.pings) != 0 || strings.Contains(h.r.DialogContact(), ";ob") {
+		t.Fatal("outbound without the registrar")
+	}
+}
+
+// Two registrars (reg-id 1 and 2): one flow failing leaves the other
+// registered.
+// req: OUT-008, REG-020
+func TestTwoFlows(t *testing.T) {
+	a := newRegRig(t, func(c *RegConfig) {
+		c.Outbound, c.InstanceID, c.RegID = true, "urn:uuid:00000000-0000-4000-8000-000000000000", 1
+	})
+	b := newRegRig(t, func(c *RegConfig) {
+		c.Outbound, c.InstanceID, c.RegID = true, "urn:uuid:00000000-0000-4000-8000-000000000000", 2
+		c.NextHop.Remote = netip.MustParseAddrPort("192.0.2.2:5060")
+	})
+	for _, g := range []*regRig{a, b} {
+		g.r.Start()
+		g.answer(200, "Supported", "outbound", "Expires", "600")
+	}
+	a.e.run(30 * time.Second)
+	b.e.run(30 * time.Second)
+	a.pings[0](false)
+	b.pings[0](true)
+	if a.r.State() == RegRegistered || b.r.State() != RegRegistered || !b.r.Outbound() {
+		t.Fatal(a.r.State(), b.r.State())
+	}
+	stopped := 0
+	b.r.Stop(func() { stopped++ })
+	b.answer(200)
+	a.r.Stop(func() { stopped++ }) // not registered: done at once, nothing sent
+	if stopped != 2 || hdr(b.cl.last(), "Expires") != "0" {
+		t.Fatal("stop")
+	}
+}
+
+// A REGISTER for a trunk with a registration reaches the registrar's
+// domain; Serves tells which B legs go through it.
+// req: OUT-003
+func TestServes(t *testing.T) {
+	g := newRegRig(t, nil)
+	if !g.r.Serves("pbx.example.com") || !g.r.Serves("192.0.2.1") || g.r.Serves("other.example.com") {
+		t.Fatal("serves")
+	}
+	if g.r.State() != RegIdle || g.r.State().String() != "idle" {
+		t.Fatal(g.r.State())
+	}
+}

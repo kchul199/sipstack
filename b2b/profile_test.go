@@ -1,0 +1,97 @@
+package b2b
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"sipstack/mctl"
+)
+
+func infoReq(g *rig, cseq int, tag, ct, body string) string {
+	sp := g.caller.LocalAddr().String()
+	return fmt.Sprintf("INFO sip:bot@127.0.0.1:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bKi%d\r\nMax-Forwards: 70\r\n"+
+		"From: <sip:caller@x>;tag=f1\r\nTo: <sip:bot@x>%s\r\nCall-ID: call-1@x\r\nCSeq: %d INFO\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s",
+		g.port, sp, cseq, tag, cseq, ct, len(body), body)
+}
+
+// The asterisk profile on the B leg's trunk: 100rel offered, a session
+// timer with our refresher, Remote-Party-ID beside PAI, ulaw first. A
+// profile of the rules file changes its base: 100rel required, the From
+// alone, no timer, alaw first.
+// req: CMP-002, CMP-003, CMP-005, CMP-006, CMP-007
+func TestProfileOnBLeg(t *testing.T) {
+	g := newB2BWith(t, true, 0, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "asterisk"}]}`)
+	})
+	_, bInv, _, _ := g.connect(t)
+	for _, want := range []string{"Supported: 100rel", "Session-Expires: 1800;refresher=uac", "Min-SE: 90",
+		"Remote-Party-ID: <tel:+15550100>;party=calling;screen=yes;privacy=off", "P-Asserted-Identity: <tel:+15550100>"} {
+		if !strings.Contains(bInv, want) {
+			t.Fatalf("asterisk B leg without %q:\n%s", want, bInv)
+		}
+	}
+	if strings.Index(bInv, "a=rtpmap:0 PCMU") > strings.Index(bInv, "a=rtpmap:8 PCMA") {
+		t.Fatalf("codec order:\n%s", bInv)
+	}
+	g2 := newB2BWith(t, true, 0, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"profiles": {"old-pbx": {"base": "asterisk", "rel100": "require", "caller_id": "from",
+		  "session_expires": 0, "codec_order": ["PCMA"]}},
+		  "trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "old-pbx"}]}`)
+	})
+	_, bInv2, _, _ := g2.connect(t)
+	if !strings.Contains(bInv2, "Require: 100rel") || strings.Contains(bInv2, "P-Asserted-Identity") || strings.Contains(bInv2, "Remote-Party-ID") ||
+		strings.Contains(bInv2, "Session-Expires") || strings.Index(bInv2, "a=rtpmap:8 PCMA") > strings.Index(bInv2, "a=rtpmap:0 PCMU") {
+		t.Fatalf("custom profile:\n%s", bInv2)
+	}
+	// no rules: the B leg as before profiles
+	g3 := newB2B(t, true)
+	_, bInv3, _, _ := g3.connect(t)
+	if strings.Contains(bInv3, "100rel") || strings.Contains(bInv3, "Session-Expires") || strings.Contains(bInv3, "Remote-Party-ID") {
+		t.Fatalf("no profile:\n%s", bInv3)
+	}
+}
+
+// DTMF in INFO: to the bot from the caller; across a bridge as INFO to a
+// trunk whose profile says info, else as RFC 4733 from the media process;
+// an RFC 4733 digit heard on the caller's leg goes on as INFO to such a
+// trunk; a body that is not dtmf-relay gets 415.
+// req: CMP-004
+func TestInfoDTMF(t *testing.T) {
+	g := newB2BWith(t, false, 0, func(c *Config) { c.Bot = true })
+	ok := g.connectBot(t)
+	addr := fmt.Sprintf("127.0.0.1:%d", g.port)
+	g.send(g.caller, addr, infoReq(g, 5, toTag(ok), "application/dtmf-relay", "Signal=5\r\nDuration=160\r\n"))
+	recv(t, g.caller, "SIP/2.0 200")
+	waitFor(t, "digit to the bot", func() bool { return g.media.has("digitin c-5-1 5") == 1 })
+	g.send(g.caller, addr, infoReq(g, 6, toTag(ok), "text/plain", "hi"))
+	if r, _ := recv(t, g.caller, "SIP/2.0 415"); !strings.Contains(r, "Accept: application/dtmf-relay") {
+		t.Fatal(r)
+	}
+
+	for _, c := range []struct {
+		dtmf string
+		info bool
+	}{{"info", true}, {"rfc4733", false}} {
+		g := newB2BWith(t, true, 0, func(cf *Config) {
+			cf.SBC = sbcEngine(t, `{"profiles": {"p": {"dtmf": "`+c.dtmf+`"}}, "trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "p"}]}`)
+		})
+		_, _, ok, _ := g.connect(t)
+		g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), infoReq(g, 5, toTag(ok), "application/dtmf-relay", "Signal=11\r\n"))
+		recv(t, g.caller, "SIP/2.0 200")
+		if c.info {
+			in, _ := recv(t, g.agent, "INFO")
+			if !strings.Contains(in, "Signal=#") || hdr(in, "Content-Type") != "application/dtmf-relay" {
+				t.Fatalf("INFO to the agent:\n%s", in)
+			}
+			// a digit the media process heard as RFC 4733 on the caller's leg
+			_ = g.st.Post("call-1@x", func() { g.b2bOf("call-1@x").OnMediaEvent("call-1@x", "c-5-1", mctl.EvDTMF, []byte(`{"digit":"7"}`)) })
+			in2, _ := recv(t, g.agent, "INFO")
+			if !strings.Contains(in2, "Signal=7") {
+				t.Fatalf("RFC 4733 to INFO:\n%s", in2)
+			}
+		} else {
+			waitFor(t, "RFC 4733 out of B", func() bool { return g.media.has("dtmf c-5-2 #") == 1 })
+		}
+	}
+}

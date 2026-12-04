@@ -110,6 +110,9 @@ func NewServer(cfg ServerConfig, uas *UAS, app Handler) *Server {
 		if _, ref := app.(ReferHandler); ref {
 			cfg.Allow = append(cfg.Allow, "REFER")
 		}
+		if _, info := app.(InfoHandler); info { // RFC 6086 (CMP-004)
+			cfg.Allow = append(cfg.Allow, "INFO")
+		}
 	}
 	// Option tags follow from what is built in, so Supported cannot contradict
 	// the behaviour (RFC review F4): PRACK is always handled, timers when on.
@@ -313,7 +316,7 @@ func (s *Server) reply(tx transaction.ServerTx, req *syntax.Message, code int, h
 // OnRequest implements transaction.TU.
 func (s *Server) OnRequest(tx transaction.ServerTx, req *syntax.Message) {
 	switch req.Method {
-	case "INVITE", "BYE", "PRACK", "UPDATE", "OPTIONS", "REFER", "NOTIFY":
+	case "INVITE", "BYE", "PRACK", "UPDATE", "OPTIONS", "REFER", "NOTIFY", "INFO":
 		// Require applies to every request but ACK and CANCEL, in or out of a
 		// dialog (RFC 3261 §8.2.2.3, UAS-011, UAS-020). Methods we do not
 		// handle get 405/501 from onOther first (§8.2.1).
@@ -338,6 +341,8 @@ func (s *Server) OnRequest(tx transaction.ServerTx, req *syntax.Message) {
 		s.onRefer(tx, req)
 	case "NOTIFY":
 		s.onNotify(tx, req)
+	case "INFO":
+		s.onInfo(tx, req)
 	case "CANCEL": // reaches here only if the stack was built without CancelHandler support
 		s.OnCancel(tx, nil)
 	default:

@@ -115,6 +115,16 @@ func (m *MctlMedia) Send(mid string, on bool) {
 	m.Conn().DoAsync(mctl.OpSend, mid, mctl.OnArgs{On: on}, m.timeout(), func(json.RawMessage, error) {})
 }
 
+// DTMF plays digits out of the leg as RFC 4733 events.
+func (m *MctlMedia) DTMF(mid, digits string) {
+	m.Conn().DoAsync(mctl.OpDTMF, mid, mctl.DTMFArgs{Digits: digits}, m.timeout(), func(json.RawMessage, error) {})
+}
+
+// DigitIn hands digits that came as SIP INFO to the leg's bot (CMP-004).
+func (m *MctlMedia) DigitIn(mid, digits string) {
+	m.Conn().DoAsync(mctl.OpDigitIn, mid, mctl.DTMFArgs{Digits: digits}, m.timeout(), func(json.RawMessage, error) {})
+}
+
 // Update applies a re-negotiation (hold, new address).
 func (m *MctlMedia) Update(mid string, p Params, hold bool) {
 	dir := "sendrecv"

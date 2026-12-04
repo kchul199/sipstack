@@ -22,6 +22,11 @@ type Engine struct {
 	trunks  map[string]*trunkState
 	count   map[string]uint64 // metric key -> value
 	lastLog map[netip.Addr]time.Time
+
+	// Pending says what a slot is: in a proxy, which keeps no dialogs, a
+	// trunk's max_calls bounds INVITE transactions in progress, and the
+	// gauge is named for that (D-45).
+	Pending bool
 }
 
 type trunkState struct {
@@ -247,8 +252,12 @@ func (e *Engine) Collect(emit func(name, kind, help string, value float64, label
 			emit("sbc_"+f[0]+"_total", "counter", "rule file reloads", v)
 		}
 	}
+	name, help := "sbc_calls", "admitted calls in progress per trunk"
+	if e.Pending {
+		name, help = "sbc_pending_invites", "admitted INVITE transactions in progress per trunk (a proxy's max_calls, D-45)"
+	}
 	for n, c := range calls {
-		emit("sbc_calls", "gauge", "admitted calls in progress per trunk", float64(c), "trunk", n)
+		emit(name, "gauge", help, float64(c), "trunk", n)
 	}
 }
 

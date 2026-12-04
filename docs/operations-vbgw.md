@@ -52,8 +52,29 @@
 | `-ws-listen`, `-wss-listen`, `-ws-origins` | vbgw, echobot | 브라우저용 SIP over WebSocket. wss는 `-tls-cert`를 쓴다. Origin 목록이 비면 Origin 없는 클라이언트만 받는다. 우리는 WebSocket을 걸지 않으므로 그 클라이언트에게 가는 요청은 클라이언트가 연 연결로만 간다 |
 | `-ice` | vbgw | ICE를 제안한 호(브라우저)에 ICE-lite로 답한다. 소리는 DTLS-SRTP(M6) 전까지 브라우저와는 나지 않는다 |
 
+- 트렁크 프로파일(F10): 규칙 파일의 트렁크에 `"profile": "asterisk"`처럼 준다. 내장은 `generic`(기본: 프로파일 전과 같다)과 `asterisk`(B 레그에 100rel, Session-Expires 1800·refresher uac, Remote-Party-ID, ulaw 먼저). 파일의 `"profiles"`에 `base`를 바탕으로 `rel100`(require, supported, off), `dtmf`(rfc4733, info), `caller_id`(pai, pai+rpid, from), `session_expires`, `min_se`, `refresher`, `codec_order`를 바꾼 프로파일을 더한다. `dtmf: info`면 그 트렁크와는 DTMF를 `application/dtmf-relay` INFO로 주고받는다(지표 `vbgw_info_digits_total`, `vbgw_info_digits_sent_total`). 브리지 중에는 미디어 프로세스가 RFC 4733 패킷도 그대로 넘기므로 INFO 트렁크 쪽이 두 방식을 다 받을 수 있다
+- sipproxy `-hide-key file`: 은닉 토큰 키(64자리 16진수 한두 줄, 새 키 먼저, 0600). 노드들이 같은 파일을 쓰면 재시작·다른 노드에서도 대화 안 요청이 통한다. 키를 바꿀 때는 새 키를 첫 줄, 옛 키를 둘째 줄로 두고 SIGHUP(또는 `POST /reload`), 진행 중 대화가 끝난 뒤 옛 줄을 지운다. 없으면 시작 때 무작위 키와 경고 한 줄(D-45). 이 프로세스의 슬롯 지표는 `sbc_pending_invites`다
 - 지표: `sbc_*`(트렁크별 거절 이유, 정리한 헤더, 규칙 적중, 다시 읽기), `sip_proxy_topology_bad_total`, `cdr_*`(쌓임, 씀, 버림, 쓰기 실패, 회전, 훅 성공·실패·버림), `sip_ws_*`·`sip_wss_*`(업그레이드, Origin 거절, 프로토콜 오류, 1009), 미디어 `ice_nominated`, `ice_consent_lost`
 - CDR 원인 값: `caller_bye`, `callee_bye`, `b_failed`, `no_answer`, `cancelled`, `refused`, `transfer`, `bot_hangup`, `bot_lost`, `media_lost`, `drain`, `admin`, `overload`, `timeout`. 미디어 품질(`media`)과 녹취 파일 이름(`record`)은 미디어 프로세스가 레그를 풀 때 준 값이다. 미디어 프로세스가 답하지 않으면 비어 있다.
+
+## 1-4. 트렁크 등록과 SIP Outbound (M5 F11)
+
+`vbgw -register regs.json`으로 켠다. 파일 형식:
+
+```json
+{"registrations": [
+  {"name": "pbx", "registrar": "sip:pbx.example.com", "aor": "sip:1000@pbx.example.com",
+   "next_hop": "pbx.example.com:5060", "transport": "udp", "user": "1000", "password_env": "PBX_PASSWORD",
+   "expires": 3600, "outbound": true}
+]}
+```
+
+- 비밀번호는 파일에 두지 않는다. `password_env`가 가리키는 환경 변수에서 읽고, 비어 있으면 시작을 거부한다(종료 코드 2). `next_hop`의 이름은 시작할 때 한 번 찾는다.
+- 갱신은 허가된 시간의 80 %에서 한다. 실패하면 30초부터 두 배씩 최대 30분까지(흔들림 포함) 기다리고, 503의 Retry-After는 그대로 따른다.
+- 등록이 하나라도 안 된 동안 `/readyz`는 503 `registration`이다. SIGTERM(드레인 뒤)에 모든 바인딩을 Expires 0으로 지운다(최대 5초).
+- `outbound: true`: Contact에 `+sip.instance`(`-instance-file`, 기본 `vbgw.instance`에 저장해 재시작해도 같다)와 `reg-id`, REGISTER에 `Supported: outbound, path`. 레지스트라가 outbound를 받으면 그 흐름으로 가는 B 레그 Contact에 `;ob`를 붙이고, Flow-Timer(없으면 UDP 25초, 연결 120초)의 80~100 % 간격으로 keepalive(UDP는 SIP 소켓에서 STUN Binding, TCP·TLS는 CRLF)를 보낸다. 10초 안에 답이 없으면 흐름이 끊긴 것으로 보고 다시 등록한다.
+- 지표: `vbgw_registered{trunk}`, `vbgw_registration_outbound{trunk}`, `vbgw_registration_failures_total{trunk}`, `vbgw_registration_flow_failures_total{trunk}`, `sip_udp_pings_total`, `sip_udp_pings_lost_total`, `sip_tcp_pings_total`, `sip_tcp_pings_lost_total`.
+- 레지스트라 역할(REG-006~017)은 아직 없다. 우리는 등록하는 쪽만 한다.
 
 ## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37, D-38)
 

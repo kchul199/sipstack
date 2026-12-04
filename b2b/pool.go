@@ -437,6 +437,20 @@ func (p *MediaPool) Send(mid string, on bool) {
 	}
 }
 
+// DTMF plays digits out of the leg as RFC 4733.
+func (p *MediaPool) DTMF(mid, digits string) {
+	if n := p.node(mid); n != nil {
+		n.mm.DTMF(mid, digits)
+	}
+}
+
+// DigitIn hands digits that came as SIP INFO to the leg's bot.
+func (p *MediaPool) DigitIn(mid, digits string) {
+	if n := p.node(mid); n != nil {
+		n.mm.DigitIn(mid, digits)
+	}
+}
+
 // Update applies a re-negotiation.
 func (p *MediaPool) Update(mid string, prm Params, hold bool) {
 	if n := p.node(mid); n != nil {

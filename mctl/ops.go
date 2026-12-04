@@ -11,6 +11,7 @@ const (
 	OpSend           = "send"
 	OpUpdate         = "update"
 	OpDTMF           = "dtmf"
+	OpDigitIn        = "digit_in" // digits that came as SIP INFO, to the leg's bot (CMP-004)
 	OpBridge         = "bridge"
 	OpUnbridge       = "unbridge"
 	OpRelease        = "release"

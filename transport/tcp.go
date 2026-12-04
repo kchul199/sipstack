@@ -97,6 +97,7 @@ type TCPStats struct {
 	ParseErrors                  atomic.Uint64
 	ErrorResponses               atomic.Uint64
 	Keepalives                   atomic.Uint64 // CRLFCRLF answered with CRLF
+	Pings, PingsLost             atomic.Uint64 // our Outbound keepalives, and those without an answer
 	QueueFull                    atomic.Uint64 // Sends refused: write queue full
 	WriteErrors                  atomic.Uint64
 	Paused                       atomic.Uint64 // times a reader waited for a full shard queue (TCP-011)
@@ -326,6 +327,7 @@ type tconn struct {
 	once     sync.Once
 	ready    chan struct{} // outbound: closed when the dial finished
 	last     atomic.Int64  // unix nanos of the last traffic
+	lastCRLF atomic.Int64  // unix nanos of the last CRLF between messages (a keepalive pong, OUT-004)
 }
 
 func (c *tconn) touch() { c.last.Store(time.Now().UnixNano()) }
@@ -560,6 +562,8 @@ func (t *TCP) Collect(emit func(name, kind, help string, value float64, labels .
 	emit("sip_tcp_parse_errors_total", "counter", "Messages that did not parse.", float64(s.ParseErrors.Load()))
 	emit("sip_tcp_error_responses_total", "counter", "4xx answers sent for unparsable requests.", float64(s.ErrorResponses.Load()))
 	emit("sip_tcp_keepalives_total", "counter", "CRLFCRLF keep-alives answered.", float64(s.Keepalives.Load()))
+	emit("sip_tcp_pings_total", "counter", "Outbound CRLF keepalives sent.", float64(s.Pings.Load()))
+	emit("sip_tcp_pings_lost_total", "counter", "Outbound CRLF keepalives without an answer.", float64(s.PingsLost.Load()))
 	emit("sip_tcp_write_queue_full_total", "counter", "Sends refused: write queue full.", float64(s.QueueFull.Load()))
 	emit("sip_tcp_write_errors_total", "counter", "Failed socket writes.", float64(s.WriteErrors.Load()))
 	emit("sip_tcp_read_paused_total", "counter", "Times a reader waited for a full shard queue.", float64(s.Paused.Load()))
@@ -629,6 +633,7 @@ func (c *tconn) readMessage(br *bufio.Reader, lim syntax.Limits) (*syntax.Messag
 			continue
 		case b == '\n' && pendingCR:
 			pendingCR = false
+			c.lastCRLF.Store(time.Now().UnixNano())
 			pairs++
 			if pairs == 2 {
 				pairs = 0

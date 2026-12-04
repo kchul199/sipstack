@@ -107,7 +107,11 @@ func (u *UAC) startSess(c *OutCall, d *Dialog, resp *syntax.Message) {
 func (o *InviteOpts) sessionHeaders(r *syntax.Message) {
 	r.Headers.Add("Supported", "timer")
 	if o.SessionExpires > 0 {
-		r.Headers.Add("Session-Expires", seconds(o.SessionExpires))
+		v := seconds(o.SessionExpires)
+		if o.Refresher == "uac" || o.Refresher == "uas" {
+			v += ";refresher=" + o.Refresher
+		}
+		r.Headers.Add("Session-Expires", v)
 		if o.MinSE > 0 {
 			r.Headers.Add("Min-SE", seconds(o.MinSE))
 		}

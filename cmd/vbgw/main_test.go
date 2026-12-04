@@ -126,3 +126,27 @@ func TestDNSServers(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// /readyz waits for every registration (reason "registration"); the
+// registration file is checked at start.
+// req: REG-019
+func TestRegistrationReadiness(t *testing.T) {
+	mm := &b2b.MediaPool{}
+	ready := readiness(mm, false, func() int { return 0 }, 100, func() string { return "registration" })
+	if got := ready(); got != "registration" {
+		t.Fatalf("%q", got)
+	}
+	if (&regSet{}).notReady() != "" {
+		t.Fatal("no registrations: ready")
+	}
+	if _, err := regConfig(regEntry{Registrar: "sip:pbx", AOR: "sip:1@pbx", NextHop: "127.0.0.1:5060", Transport: "sctp"}, 0, "sip:x@1.2.3.4"); err == nil {
+		t.Fatal("bad transport accepted")
+	}
+	if _, err := regConfig(regEntry{Registrar: "sip:pbx", AOR: "sip:1@pbx", NextHop: "127.0.0.1:5060", PasswordEnv: "NO_SUCH_VAR_X"}, 0, "sip:x@1.2.3.4"); err == nil {
+		t.Fatal("empty password accepted")
+	}
+	c, err := regConfig(regEntry{Registrar: "sip:pbx", AOR: "sip:1@pbx", NextHop: "127.0.0.1:5060", Transport: "tcp"}, 1, "sip:x@1.2.3.4")
+	if err != nil || c.RegID != 2 || c.Name != "reg2" || c.NextHop.Remote.String() != "127.0.0.1:5060" {
+		t.Fatal(c, err)
+	}
+}

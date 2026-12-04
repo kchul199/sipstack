@@ -1,0 +1,5 @@
+{
+  "trunks": [
+    {"name": "pbx", "sources": ["172.29.77.10/32"], "profile": "asterisk"}
+  ]
+}
