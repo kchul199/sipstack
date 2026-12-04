@@ -14,6 +14,7 @@ import (
 
 	"sipstack/internal/clock"
 	"sipstack/obs"
+	"sipstack/stun"
 	"sipstack/syntax"
 )
 
@@ -45,6 +46,7 @@ type UDPStats struct {
 	Panics                                 atomic.Uint64 // a datagram whose handling panicked; the reader went on
 	TxErrors                               atomic.Uint64 // writes that failed (every sender, quality review P0-5)
 	ReadErrors                             atomic.Uint64 // socket read errors other than close
+	Pings, PingsLost                       atomic.Uint64 // Outbound STUN keepalives, and those without an answer
 }
 
 // UDP is the datagram transport.
@@ -56,6 +58,7 @@ type UDP struct {
 	Stats UDPStats
 	clk   clock.Clock
 	log   *slog.Logger // module "transport"; never nil
+	pings stunPings    // Outbound keepalives in flight (keepalive.go)
 }
 
 // NewUDP creates a UDP transport; call Start to open the socket.
@@ -158,6 +161,10 @@ func (u *UDP) packet(h Handler, lim syntax.Limits, buf []byte, n int, src netip.
 		return
 	}
 	src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
+	if stun.IsSTUN(buf[:n]) { // a keepalive answer on the SIP socket (RFC 5626 §8, OUT-005)
+		u.stunIn(buf[:n])
+		return
+	}
 	msg, perr := syntax.ParseMessage(buf[:n], lim) // copies its input
 	if perr != nil {
 		if k := u.Stats.ParseErrors.Add(1); obs.Every(k) {
@@ -203,6 +210,8 @@ func (u *UDP) Collect(emit func(name, kind, help string, value float64, labels .
 	emit("sip_udp_dropped_total", "counter", "Datagrams not handed to the stack.", float64(s.Dropped.Load()))
 	emit("sip_udp_panics_total", "counter", "Datagrams whose handling panicked.", float64(s.Panics.Load()))
 	emit("sip_udp_read_errors_total", "counter", "Socket read errors.", float64(s.ReadErrors.Load()))
+	emit("sip_udp_pings_total", "counter", "Outbound STUN keepalives sent.", float64(s.Pings.Load()))
+	emit("sip_udp_pings_lost_total", "counter", "Outbound STUN keepalives without an answer.", float64(s.PingsLost.Load()))
 	emit("sip_udp_recv_buffer_bytes", "gauge", "Granted receive buffer size (0 = unknown).", float64(u.RecvBufferGranted()))
 }
 

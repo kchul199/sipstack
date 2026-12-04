@@ -59,6 +59,10 @@ type Config struct {
 	SBC *sbc.Engine
 	// CDR receives one record per call (M5 F5); nil: none.
 	CDR *cdr.Writer
+	// ContactFor, when set, gives the Contact of a B leg's INVITE to target
+	// (SIP Outbound: ;ob through a registrar that keeps our flow, OUT-003).
+	// Empty: the UAC's own.
+	ContactFor func(target string) string
 	// BotEngine names the bot engine in records (the -bot address's kind).
 	BotEngine   string
 	Log         *slog.Logger

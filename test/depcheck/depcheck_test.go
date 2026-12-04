@@ -20,7 +20,7 @@ var allowed = map[string][]string{
 	"sipstack/media":          {"sipstack/srtp", "sipstack/stun"},
 	"sipstack/srtp":           {},
 	"sipstack/internal/shard": {"sipstack/internal/clock"},
-	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs", "sipstack/internal/certs", "sipstack/internal/wsframe"},
+	"sipstack/transport":      {"sipstack/syntax", "sipstack/internal/clock", "sipstack/obs", "sipstack/internal/certs", "sipstack/internal/wsframe", "sipstack/stun"},
 	// TLS certificates: standard library only, so the media process may use it (D-24)
 	"sipstack/internal/certs":          {},
 	"sipstack/internal/certs/certtest": {},

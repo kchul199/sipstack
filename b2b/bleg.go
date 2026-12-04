@@ -36,6 +36,9 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 			st.capsB = b.caps(bt, addr, port)
 			st.negB = sdp.NewNegotiator(uint64(len(bID)) + 7)
 			o := ua.InviteOpts{Target: target, From: from, To: target, CallID: bID}
+			if b.cfg.ContactFor != nil {
+				o.Contact = b.cfg.ContactFor(target) // OUT-003
+			}
 			// the B leg inherits A's Max-Forwards less one: a PBX that routes
 			// the agent call back to us cannot loop for ever (RFC 7332 §3; rfc review R12)
 			if mf, err := st.a.Req.MaxForwards(); err == nil {
