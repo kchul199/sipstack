@@ -105,8 +105,8 @@ func TestInfoDTMF(t *testing.T) {
 // req: CMP-005
 func TestRPIDOnlyAsserted(t *testing.T) {
 	inv := func(extra string) *syntax.Message {
-		m, err := syntax.ParseMessage([]byte("INVITE sip:bot@x SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.9;branch=z9hG4bKr\r\nMax-Forwards: 70\r\n" +
-			"From: <sip:+82212345678@evil.example>;tag=f\r\nTo: <sip:bot@x>\r\nCall-ID: r@x\r\nCSeq: 1 INVITE\r\n" + extra + "Content-Length: 0\r\n\r\n"), syntax.DefaultLimits())
+		m, err := syntax.ParseMessage([]byte("INVITE sip:bot@x SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.9;branch=z9hG4bKr\r\nMax-Forwards: 70\r\n"+
+			"From: <sip:+82212345678@evil.example>;tag=f\r\nTo: <sip:bot@x>\r\nCall-ID: r@x\r\nCSeq: 1 INVITE\r\n"+extra+"Content-Length: 0\r\n\r\n"), syntax.DefaultLimits())
 		if err != nil {
 			t.Fatal(err)
 		}
