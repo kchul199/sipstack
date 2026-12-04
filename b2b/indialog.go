@@ -43,6 +43,9 @@ func (b *B2B) OnUpdate(u *ua.Update) {
 		sd, ok = side{x.neg, x.caps, x.midA}, true
 	} else if p, _ := b.Table.Find(d.ID.CallID); p != nil {
 		if st := b.st[p]; st != nil && !st.ended {
+			if off, _ := u.Offer(); d == st.aDlg {
+				st.renewICE(off) // an ICE restart (ICE-014)
+			}
 			sd, ok = st.sideOf(d)
 		}
 	}
@@ -79,6 +82,9 @@ func (b *B2B) OnReinvite(r *ua.Reinvite) {
 	p, _ := b.Table.Find(r.Dialog.ID.CallID)
 	st := b.st[p]
 	off, _ := r.Offer()
+	if st != nil && r.Dialog == st.aDlg {
+		st.renewICE(off) // an ICE restart (ICE-014)
+	}
 	if st == nil || st.ended || st.echo || st.aDlg == nil || st.bDlg == nil || off == nil {
 		b.answerOwn(r, st)
 		return

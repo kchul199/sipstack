@@ -32,3 +32,25 @@ func audioOf(s *sdp.Session) *sdp.Media {
 	}
 	return nil
 }
+
+// renewICE gives the caller's leg new ICE credentials when its new offer
+// restarts ICE (new ufrag or password, RFC 8445 §9, ICE-014): both sides
+// change, so our answer carries new ones too. Call it before the answer is
+// built from capsA.
+func (st *state) renewICE(off *sdp.Session) {
+	if st.capsA.ICE == nil || off == nil || st.negA == nil {
+		return
+	}
+	om, pm := audioOf(off), audioOf(st.negA.Remote())
+	if om == nil || pm == nil {
+		return
+	}
+	nc, ok := off.RemoteICE(om)
+	pc, had := st.negA.Remote().RemoteICE(pm)
+	if !ok || !had || nc == pc {
+		return
+	}
+	if cr, err := sdp.NewICECreds(); err == nil {
+		st.capsA.ICE = &cr
+	}
+}
