@@ -67,12 +67,3 @@ func without(hs [][2]string, name string) [][2]string {
 	}
 	return out
 }
-
-func has(hs [][2]string, name string) bool {
-	for _, h := range hs {
-		if strings.EqualFold(h[0], name) {
-			return true
-		}
-	}
-	return false
-}
