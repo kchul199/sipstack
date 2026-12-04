@@ -13,7 +13,11 @@ fi
 export LAB_EXTERNAL_IP=${LAB_EXTERNAL_IP:-127.0.0.1}
 # LAB_SBC=1: Asterisk 와 echobot 사이에 SBC(Kamailio + rtpengine)를 둔다 (docker-compose.sbc.yml)
 TRUNK_TRANSPORT=transport-udp; TRUNK_MEDIA_ENC=no
-if [ "${LAB_SECURE:-0}" = 1 ]; then
+if [ "${LAB_M5:-0}" = 1 ]; then
+  # LAB_M5=1: LAB_VBGW=1 에 등록(Outbound)과 asterisk 프로파일을 켠다 (M5 S5, docker-compose.m5.yml, field-test-m3.md 19장)
+  MODE=m5; ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.m5.yml)
+  TRUNK_IP=172.29.77.20; TRUNK_ADDR=172.29.77.20:5090
+elif [ "${LAB_SECURE:-0}" = 1 ]; then
   # LAB_SECURE=1: LAB_VBGW=1 에 TLS(Asterisk 5061 <-> vbgw 5091)와 SDES-SRTP 를 켠다 (M5, docker-compose.secure.yml)
   MODE=secure; ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.secure.yml)
   TRUNK_IP=172.29.77.20; TRUNK_ADDR='172.29.77.20:5091\;transport=tls'
@@ -30,6 +34,13 @@ elif [ "${LAB_PROXY:-0}" = 1 ]; then
   # LAB_PROXY=1: echobot 자리에 우리 sipproxy, 그 뒤에 echobot 두 대 (M4 S5-06, docker-compose.proxy.yml). 72XX, 7000 으로 포킹 시험
   MODE=proxy; ENVF=lab-proxy.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.proxy.yml)
   TRUNK_IP=172.29.77.20; TRUNK_ADDR=172.29.77.20:5090
+  if [ "${LAB_HIDE:-0}" = 1 ]; then
+    # LAB_HIDE=1: sipproxy 를 은닉 모드와 PBX 트렁크 상한 1 로 (SBC-028, docker-compose.hide.yml, field-test-m3.md 19장)
+    MODE=hide; COMPOSE+=(-f docker-compose.hide.yml)
+    if [ ! -f m5/hide.key ]; then
+      (umask 077; od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > m5/hide.key; echo >> m5/hide.key)
+    fi
+  fi
 elif [ "${LAB_HA:-0}" = 1 ]; then
   # LAB_HA=1: echobot 자리에 Kamailio dispatcher, 그 뒤에 VBGW 두 쌍 (M4 S5-06, HAA-007, docker-compose.ha.yml)
   MODE=ha; ENVF=lab-ha.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.ha.yml)
@@ -49,6 +60,17 @@ sed -e "s|__EXTERNAL_IP__|$LAB_EXTERNAL_IP|g" -e "s|__TRUNK_IP__|$TRUNK_IP|g" -e
   -e "s|__TRUNK_MATCH__|${TRUNK_MATCH:-$TRUNK_IP}|g" \
   -e "s|__TRUNK_TRANSPORT__|$TRUNK_TRANSPORT|g" -e "s|__TRUNK_MEDIA_ENC__|$TRUNK_MEDIA_ENC|g" \
   asterisk/pjsip.conf.tpl > asterisk/pjsip.conf
+if [ "$MODE" = m5 ]; then
+  # 트렁크 aor 를 등록형으로: vbgw 가 REGISTER 한 Contact 로 호를 보낸다 (OUT-009)
+  python3 - asterisk/pjsip.conf <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("[echobot]\ntype=aor\ncontact=sip:172.29.77.20:5090\n", "[echobot]\ntype=aor\nmax_contacts=1\nremove_existing=yes\nqualify_frequency=0\n")
+open(p, "w").write(s)
+PY
+  grep -q "max_contacts=1" asterisk/pjsip.conf || { echo "pjsip.conf 의 echobot aor 를 바꾸지 못했다"; exit 1; }
+fi
 if [ "$MODE" = secure ]; then
   cat >> asterisk/pjsip.conf <<'TLS'
 
@@ -94,10 +116,16 @@ done
   if [ "$MODE" = secure ]; then
     echo "secure: TLS asterisk:5061 <-> vbgw:5091, SRTP=required(SDES), 상담사=$LAB_SECURE_AGENT"
   fi
-  if [ "$MODE" = vbgw ] || [ "$MODE" = secure ]; then
+ if [ "$MODE" = m5 ]; then
+    echo "m5: vbgw 가 Asterisk 에 등록(aor echobot, Expires 60, Outbound), 트렁크 프로파일 asterisk"
+  fi
+  if [ "$MODE" = hide ]; then
+    echo "hide: sipproxy -hide-topology, PBX 트렁크 동시 INVITE 상한 1"
+  fi
+  if [ "$MODE" = vbgw ] || [ "$MODE" = secure ] || [ "$MODE" = m5 ]; then
     echo "vbgw: 시그널링=$OUR_IP:$SIP_PORT 미디어=$MEDIA_IP RTP $RTP_MIN-$RTP_MAX 상담사=${LAB_VBGW_AGENT:-(없음: 에코 모드)} 봇엔진=${LAB_BOT_URL}"
   fi
-  if [ "$MODE" = proxy ]; then
+  if [ "$MODE" = proxy ] || [ "$MODE" = hide ]; then
     echo "proxy: sipproxy=$OUR_IP:$SIP_PORT echobot1=$ECHO1_IP echobot2=$ECHO2_IP Timer C=$TIMER_C"
   fi
   if [ "$MODE" = ha ]; then
@@ -127,6 +155,8 @@ cat <<MSG
 통화 중에 우리 쪽에서 끊는 시험: docker stop fieldlab-echobot
 PROXY 모드면: 7000(echobot 두 대 병렬), 7201(병렬, 한쪽 CANCEL), 7202(직렬: 486 뒤 다음), 7203(Timer C) (docs/field-test-m3.md 15장)
 HA 모드면: 7100/7090 을 여러 번 건 뒤 docker kill -s TERM fieldlab-vbgw1, 다시 여러 번 (docs/field-test-m3.md 16장)
+M5 모드(LAB_M5=1)면: 먼저 docker exec fieldlab-asterisk asterisk -rx "pjsip show contacts" 로 vbgw 등록을 보고, 7090·7000·7100 을 건 뒤 ./m5/flap.sh (field-test-m3.md 19장)
+HIDE 모드(LAB_PROXY=1 LAB_HIDE=1)면: 7000 을 건다. 7203 을 거는 동안 7000 을 하나 더 걸면 거부된다 (19장)
 SECURE 모드면: VBGW 모드와 같은 번호를 건다. Asterisk <-> VBGW 구간이 TLS 와 SRTP 다 (docs/field-test-m3.md 18장)
 VBGW 모드면: 1001 에서 7090(에코 상담사) 7091(상담사가 끊음) 7092(통화 중) 7093(무응답)을 건다. 7000 은 상담사 1002 (docs/field-test-m3.md 12장)
   봇: 1001 에서 7100 을 건다(봇이 받는다). 통화 중 9=브리지 전환, 8=주의 깊은 전환, 7=REFER, #=봇이 끊음 (13장)

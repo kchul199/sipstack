@@ -1,0 +1,22 @@
+# LAB_PROXY=1 LAB_HIDE=1 ./up.sh: 우리 sipproxy 를 은닉 모드로 (SBC-028).
+#   -hide-topology: echobot 쪽으로 나가는 요청에 Asterisk 의 Via·Record-Route·User-Agent 가 없어야 한다.
+#   -sbc-rules: PBX 트렁크의 동시 INVITE 상한 1(진행 중인 첫 INVITE 수, D-45). 7203(Timer C 동안 울림)을
+#   거는 동안 7000 을 하나 더 걸면 503 이 와야 한다.
+services:
+  echobot:
+    volumes:
+      - ./m5:/lab:ro
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -trusted-peers=${PBX_IP}/32
+      - -route=echo=sip:echo@${ECHO1_IP}:${SIP_PORT},sip:echo@${ECHO2_IP}:${SIP_PORT}
+      - -route=7201=sip:echo@${ECHO1_IP}:${SIP_PORT},sip:7093@${PBX_IP}:5060
+      - -route=7202=sip:7092@${PBX_IP}:5060|1,sip:echo@${ECHO2_IP}:${SIP_PORT}|0.5
+      - -route=7203=sip:7093@${PBX_IP}:5060
+      - -timer-c=${TIMER_C}
+      - -log=debug
+      - -admin=${OUR_IP}:9100
+      - -drain=2s
+      - -hide-topology
+      - -hide-key=/lab/hide.key
+      - -sbc-rules=/lab/hide-sbc.json
