@@ -222,3 +222,20 @@ func TestAdminCalls(t *testing.T) {
 		t.Fatalf("record %v", r)
 	}
 }
+
+// Inbound number rules change what the B leg sees, not the caller's dialog:
+// A's answer keeps the From the caller sent (RFC 3261 §8.2.6.2; review F2).
+// req: SBC-010
+func TestNumbersInKeepCallerDialog(t *testing.T) {
+	g, _ := cdrRig(t, true, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"trunks": [{"name": "lo", "sources": ["127.0.0.0/8"],
+		  "numbers_in": [{"field": "from", "match": "^caller$", "replace": "+8210"}]}]}`)
+	})
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 486, "", ""))
+	resp, _ := recv(t, g.caller, "SIP/2.0 486")
+	if f := hdr(resp, "From"); strings.Contains(f, "+8210") || !strings.Contains(f, "caller") {
+		t.Fatalf("A's answer From: %s", f)
+	}
+}

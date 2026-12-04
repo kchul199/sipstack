@@ -111,7 +111,7 @@ func (s *Stateless) request(in *syntax.Message, from transport.Addr) {
 	// hop changes; Max-Forwards (483) ends a loop (§16.11 makes it optional).
 	branch := statelessBranch(in)
 	req := in.Clone()
-	p.preprocess(req)
+	_, _ = p.preprocess(req)
 	if req.Method == "OPTIONS" && req.RequestURI.User == "" && p.self(req.RequestURI) && req.Headers.Count("Route") == 0 {
 		p.cfg.Stats.Local.Add(1)
 		s.answer(in, 200)

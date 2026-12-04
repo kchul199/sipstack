@@ -18,7 +18,7 @@ func (p *Proxy) forwardStateless(in *syntax.Message) {
 		return
 	}
 	req := in.Clone()
-	p.preprocess(req)
+	_, _ = p.preprocess(req)
 	if mf, err := req.MaxForwards(); err == nil {
 		req.Headers.Set("Max-Forwards", strconv.Itoa(mf-1))
 	} else {

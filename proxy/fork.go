@@ -36,6 +36,8 @@ type rctx struct {
 
 	trunk   *sbc.Trunk // the SBC trunk of the request's source
 	release func()     // the admitted INVITE's slot (SBC-002)
+	aFrom   string     // From as the caller sent it, when number rules changed it
+	aTo     string     // To likewise (without a tag)
 }
 
 // final is a candidate final response; made is one we made up for a branch
@@ -176,12 +178,16 @@ func (p *Proxy) sendBranch(b *branch) {
 	req := b.base.Clone()
 	out := p.outIface(dst)
 	tok := ""
+	in := p.inIface(c.inAddr())
 	if p.seal != nil {
-		tok = p.hideOut(req)
+		var inner []string
+		if !in.same(out) {
+			inner = []string{rrValue(in)} // the inner interface is hidden too (review F3)
+		}
+		tok = p.hideOut(req, inner)
 	}
 	if p.cfg.RecordRoute && recordRoutes(req) {
-		in := p.inIface(c.inAddr())
-		if !in.same(out) { // PRX-016: one for each side, the outbound one on top
+		if !in.same(out) && p.seal == nil { // PRX-016: one for each side, the outbound one on top
 			req.Headers.Prepend("Record-Route", rrValue(in))
 		}
 		req.Headers.Prepend("Record-Route", withToken(rrValue(out), tok))
@@ -390,6 +396,10 @@ func (p *Proxy) recurse(c *rctx, resp *syntax.Message) bool {
 // up sends a response through the server transaction; a 2xx after the
 // transaction has ended goes on statelessly by its Via (PRX-013).
 func (p *Proxy) up(c *rctx, resp *syntax.Message) {
+	c.callerParties(resp)
+	if resp.StatusCode >= 200 {
+		c.freeSlot() // the INVITE is answered: its trunk slot goes back now, not after Timer L (review F1)
+	}
 	if err := c.stx.Respond(resp); err != nil {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			p.sendUp(resp)
@@ -608,9 +618,32 @@ func (p *Proxy) gc(c *rctx) {
 	if p.ctxs[c.stx.Key()] == c {
 		delete(p.ctxs, c.stx.Key())
 		p.cfg.Stats.Contexts.Add(-1)
-		if c.release != nil {
-			c.release()
+		c.freeSlot()
+	}
+}
+
+// callerParties puts back the From and To the caller sent on a response
+// going up, when inbound number rules changed them on the way down: the
+// caller matches its transaction and dialog on what it sent (RFC 3261
+// §8.2.6.2; function review F2).
+func (c *rctx) callerParties(resp *syntax.Message) {
+	if c.aFrom != "" {
+		resp.Headers.Set("From", c.aFrom)
+	}
+	if c.aTo != "" {
+		v := c.aTo
+		if to, err := resp.To(); err == nil && to.Tag() != "" {
+			v += ";tag=" + to.Tag()
 		}
+		resp.Headers.Set("To", v)
+	}
+}
+
+// freeSlot gives back the admitted INVITE's trunk slot, once.
+func (c *rctx) freeSlot() {
+	if c.release != nil {
+		c.release()
+		c.release = nil
 	}
 }
 

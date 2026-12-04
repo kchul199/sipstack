@@ -159,7 +159,8 @@ func (s *Server) lookup(req *syntax.Message) *Dialog {
 
 // Call is one incoming INVITE in progress.
 type Call struct {
-	Req    *syntax.Message
+	Req    *syntax.Message // the INVITE as the application sees it (Rewrite may change it)
+	orig   *syntax.Message // the INVITE as it came, once Rewrite ran: our answers and the dialog use it
 	Dialog *Dialog // set by Accept
 	srv    *Server
 	tx     transaction.ServerTx
@@ -198,15 +199,36 @@ func (c *Call) PeerDomain() string {
 // Final reports whether a final response has gone out.
 func (c *Call) Final() bool { return c.final }
 
+// Rewrite lets the application change the INVITE it works from (number
+// translation, header rules) while our answers and the caller's dialog keep
+// the From, To and Request-URI the caller sent (RFC 3261 §8.2.6.2, §12.1.1;
+// function review F2).
+func (c *Call) Rewrite(fn func(m *syntax.Message)) {
+	if c.orig == nil {
+		c.orig = c.Req
+		c.Req = c.Req.Clone()
+	}
+	fn(c.Req)
+}
+
+// sent is the INVITE as the caller sent it.
+func (c *Call) sent() *syntax.Message {
+	if c.orig != nil {
+		return c.orig
+	}
+	return c.Req
+}
+
 func (c *Call) response(code int) *syntax.Message {
-	r := syntax.NewResponse(c.Req, code, "")
+	req := c.sent()
+	r := syntax.NewResponse(req, code, "")
 	if code != 100 {
 		if c.tag == "" {
 			c.tag = transport.RandomTag()
 		}
 		r.EnsureToTag(c.tag)
 		if code < 300 { // RFC 3261 §12.1.1: the UAS copies Record-Route into 1xx and 2xx
-			for _, rr := range c.Req.Headers.Values("Record-Route") {
+			for _, rr := range req.Headers.Values("Record-Route") {
 				r.Headers.Add("Record-Route", rr)
 			}
 		}
@@ -221,7 +243,7 @@ func (c *Call) contact() string {
 	if p, ok := c.tx.(interface{ Peer() transport.Addr }); ok && p.Peer().Proto == transport.ProtoTLS && c.srv.cfg.ContactTLS != "" {
 		ct = c.srv.cfg.ContactTLS
 	}
-	if c.Req.RequestURI.Scheme == "sips" {
+	if c.sent().RequestURI.Scheme == "sips" {
 		ct = sipsContact(ct)
 	}
 	return ct
@@ -250,7 +272,7 @@ func (c *Call) Accept(contentType string, body []byte) (*Dialog, error) {
 	r := c.response(200)
 	r.Headers.Add("Contact", "<"+c.contact()+">")
 	r.Headers.Add("Allow", c.srv.allow)
-	plan := c.srv.sessPlanFor(c.Req)
+	plan := c.srv.sessPlanFor(c.sent())
 	if plan != nil {
 		plan.apply(r)
 	}
@@ -264,7 +286,7 @@ func (c *Call) Accept(contentType string, body []byte) (*Dialog, error) {
 	}
 	c.final, c.Dialog = true, d
 	c.relDone()
-	d.peerUpdate = allowsMethod(c.Req, "UPDATE")
+	d.peerUpdate = allowsMethod(c.sent(), "UPDATE")
 	d.lastCT, d.lastBody = contentType, body
 	if c.upTarget != nil { // an early UPDATE refreshed the target (RFC 3311 §5.2)
 		d.RemoteTarget = *c.upTarget
