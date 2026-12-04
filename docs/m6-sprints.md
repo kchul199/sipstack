@@ -1,0 +1,49 @@
+# M6 스프린트
+
+계획은 `m6-plan.md`, 명세는 `requirements/m6.md`다. 결정 D-48~D-55는 Claude 제안대로 임시 적용했다(2026-12-04, 사용자가 S1~S3 진행을 지시). 공수는 Claude 작업일이다.
+
+## 1. S1 — 운영 신뢰성 기반
+
+**완료 기준**: 13.1~13.3의 U·L 항목이 자동 시험과 연결되고, 성능 측정 결과가 `sizing.md`에 들어간다. 소크 도구로 1시간 짧은 소크를 한 번 돌린다(이 작업 환경, 참고용).
+
+| 번호 | 작업 | 내용 | 파일 | 요구사항 | 공수 |
+| --- | --- | --- | --- | --- | --- |
+| S1-01 | M5 P2 보안 | 인증 안 된 STUN 무응답, 관리 API TLS AEAD만 | `media/ice.go`, `internal/adminapi` | ICE-018, ADM-011 | 0.5 |
+| S1-02 | M5 P2 운영 | 감사 로그 키, 등록 이름 중복, 드레인 시작 때 등록 해제, 다시 읽기 관측, 트렁크 0개 거부, CDR 남은 수와 4xx | `cmd/*`, `sbc`, `cdr` | ADM-012, REG-021·022, SBC-029·030, CDR-014·015 | 1.5 |
+| S1-03 | depcheck 허용 목록 | vbgw를 허용 목록으로 | `test/depcheck` | OPS-014 | 0.5 |
+| S1-04 | 런타임 지표 | 고루틴, 힙, fd, GC | `obs`, `cmd/vbgw-media` | SOK-009 | 0.5 |
+| S1-05 | 부하 도구 | sipsim `-calls`, `-rtp` | `tools/sipsim` | SOK-001 | 1 |
+| S1-06 | 소크 수집·판정 | `tools/soak`: scrape(CSV), analyze(판정, SVG 그래프), sample(프로세스 CPU·RSS) | `tools/soak` | SOK-002~006 도구, PRF-001 | 1.5 |
+| S1-07 | 성능 측정 | echobot·vbgw에 N호를 걸고 호당 값, `sizing.md`, 기본 상한 정리 | `test/perf`, `docs/sizing.md` | PRF-001~003 | 1 |
+| S1-08 | 소크 절차서 | 실행 절차, 판정, 보고서 형식 | `docs/soak.md` | SOK-008 | 0.5 |
+
+## 2. S2 — 상호 운용
+
+**완료 기준**: FreeSWITCH 랩 모드가 준비되고(이 환경에는 Docker가 없어 실행은 사용자 몫), `freeswitch` 프로파일과 상호 운용 표가 있다.
+
+| 번호 | 작업 | 내용 | 파일 | 요구사항 | 공수 |
+| --- | --- | --- | --- | --- | --- |
+| S2-01 | FreeSWITCH 랩 | compose, 설정(직접, 등록, TLS·SRTP), 마무리 스크립트, 분석기 | `test/field/lab`, `test/field/analyze_fs.py` | IOP-001~003 | 2 |
+| S2-02 | SBC 랩 다시 | 절차와 판정을 M6 기준으로 | `field-test-m3.md` | IOP-004 | 0.5 |
+| S2-03 | 상호 운용 표 | 장비 × 기능, 근거 | `docs/interop.md` | IOP-005 | 0.5 |
+| S2-04 | 프로파일 | `freeswitch`, 문서 | `sbc/profile.go`, `operations-vbgw.md` | CMP-009·010 | 0.5 |
+
+## 3. S3 — 연동 기능과 G.722
+
+**완료 기준**: 13.6, 13.7의 U 항목이 자동 시험과 연결된다. 봇 규격 v0.4가 문서에 있다.
+
+| 번호 | 작업 | 내용 | 파일 | 요구사항 | 공수 |
+| --- | --- | --- | --- | --- | --- |
+| S3-01 | 3xx 다시 걸기 | UAC 재시도, 상한, 루프 | `ua/uac_response.go` | UAC-018·019 | 1 |
+| S3-02 | Q.850 원인 | Reason 파서, CDR, 봇 end | `syntax`, `b2b`, `cdr`, `vbg` | RSN-001~003 | 1 |
+| S3-03 | 착신 전환 정보 | History-Info, Diversion → 봇 start | `b2b`, `vbg` | VBG-028 | 0.5 |
+| S3-04 | multipart SDP | 본문에서 SDP 꺼내기, 415 | `ua`, `syntax` | SDP-020·021 | 0.5 |
+| S3-05 | G.722 코덱 | 부호기·복호기, 시험 | `media/g722.go` | COD-007·008 | 1.5 |
+| S3-06 | G.722 통합 | SDP, 세션, 재표본화, 브리지 변환 | `sdp`, `media`, `b2b` | COD-009~011 | 1.5 |
+| S3-07 | 봇 16 kHz | 규격 v0.4, `-bot-rate`, 봇 엔진 시험 도구 | `vbg`, `mediasrv`, `docs/vbgw-protocol.md` | VBG-029·030 | 1 |
+
+## 4. 진행 기록
+
+| 날짜 | 작업 | 내용 | 커밋 |
+| --- | --- | --- | --- |
+| 12/04 | 계획 | `m6-plan.md`, `requirements/m6.md`, 이 문서. D-48~D-55 임시 적용 | |
