@@ -77,3 +77,34 @@ func TestAdminTLS(t *testing.T) {
 		t.Fatal("served a client without a certificate")
 	}
 }
+
+// The admin TLS takes AEAD suites only on TLS 1.2: a client that offers
+// only CBC cannot connect (ADM-011, security review S10).
+// req: ADM-011
+func TestAdminTLSNoCBC(t *testing.T) {
+	dir := t.TempDir()
+	ca := certtest.NewCA(t, "admin CA")
+	leaf := ca.Issue(t, certtest.Leaf{CN: "admin", IPs: []string{"127.0.0.1"}}, dir)
+	tc, err := Flags{Cert: leaf.CertFile, Key: leaf.KeyFile}.TLSConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.TLS = tc
+	srv.StartTLS()
+	defer srv.Close()
+	get := func(suites ...uint16) error {
+		cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12, CipherSuites: suites}}}
+		resp, err := cl.Get(srv.URL)
+		if err == nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	if get(tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA) == nil {
+		t.Fatal("CBC accepted")
+	}
+	if err := get(tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); err != nil {
+		t.Fatalf("GCM refused: %v", err)
+	}
+}

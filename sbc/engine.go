@@ -1,6 +1,7 @@
 package sbc
 
 import (
+	"log/slog"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -195,6 +196,12 @@ func (e *Engine) Calls(trunk string) int {
 
 func (e *Engine) inc(key string) { e.add(key, 1) }
 
+func (e *Engine) get(key string) uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.count[key]
+}
+
 func (e *Engine) add(key string, n uint64) {
 	if e == nil || n == 0 {
 		return
@@ -248,10 +255,11 @@ func (e *Engine) Collect(emit func(name, kind, help string, value float64, label
 			emit("sbc_rule_hits_total", "counter", "number rule hits (SBC-026)", v, "trunk", f[1], "dir", f[2], "rule", f[3])
 		case "number_refused":
 			emit("sbc_numbers_refused_total", "counter", "translations refused as unsafe (SBC-012)", v, "trunk", f[1])
-		case "reloads", "reload_failed":
-			emit("sbc_"+f[0]+"_total", "counter", "rule file reloads", v)
 		}
 	}
+	// from the start, so an alert on increase() sees the first failure (SBC-029)
+	emit("sbc_reloads_total", "counter", "rule file reloads by result", float64(e.get("reloads")), "result", "ok")
+	emit("sbc_reloads_total", "counter", "rule file reloads by result", float64(e.get("reload_failed")), "result", "failed")
 	name, help := "sbc_calls", "admitted calls in progress per trunk"
 	if e.Pending {
 		name, help = "sbc_pending_invites", "admitted INVITE transactions in progress per trunk (a proxy's max_calls, D-45)"
@@ -295,8 +303,9 @@ func LoadFlag(path string) (*Engine, error) {
 	return New(r), nil
 }
 
-// WatchHUP reloads path on SIGHUP for ever (SBC-024); say reports the result.
-func (e *Engine) WatchHUP(path string, say func(string)) {
+// WatchHUP reloads path on SIGHUP for ever (SBC-024). A failure is a Warn
+// line, a success an Info line (SBC-029).
+func (e *Engine) WatchHUP(path string, lg *slog.Logger) {
 	if path == "" {
 		return
 	}
@@ -304,9 +313,9 @@ func (e *Engine) WatchHUP(path string, say func(string)) {
 	signal.Notify(hup, syscall.SIGHUP)
 	for range hup {
 		if err := e.Reload(path); err != nil {
-			say("sbc rules: reload failed, old rules kept: " + err.Error())
+			lg.Warn("sbc rules: reload failed, old rules kept: " + err.Error())
 			continue
 		}
-		say("sbc rules: reloaded " + path)
+		lg.Info("sbc rules: reloaded " + path)
 	}
 }

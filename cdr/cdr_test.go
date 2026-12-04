@@ -342,3 +342,44 @@ func TestCheckFlags(t *testing.T) {
 		t.Fatalf("hook error shows the URL: %v", err)
 	}
 }
+
+// A batch the collector refuses with 4xx is dropped and counted, and the
+// next records still go (CDR-015); a batch still retried at Close counts
+// among the records left (CDR-014).
+// req: CDR-014, CDR-015
+func TestHookRefusedAndLeft(t *testing.T) {
+	var calls, got atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			rw.WriteHeader(400)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		got.Add(int32(strings.Count(string(b), "\n")))
+	}))
+	defer srv.Close()
+	w, err := Open(Config{Hook: srv.URL, HookBatch: 2, HookWait: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Emit(rec("a"))
+	w.Emit(rec("b"))
+	time.Sleep(200 * time.Millisecond)
+	w.Emit(rec("c"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if left := w.Close(ctx); left != 0 || got.Load() != 1 || w.HookDropped.Load() != 2 || w.HookSent.Load() != 1 {
+		t.Fatalf("left %d got %d dropped %d sent %d", left, got.Load(), w.HookDropped.Load(), w.HookSent.Load())
+	}
+	dead := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(503) }))
+	defer dead.Close()
+	w, _ = Open(Config{Hook: dead.URL, HookBatch: 3, HookWait: time.Millisecond})
+	w.Emit(rec("x"))
+	w.Emit(rec("y"))
+	time.Sleep(100 * time.Millisecond) // the batch is being retried
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	if left := w.Close(ctx2); left != 2 {
+		t.Fatalf("left %d, want the 2 records of the retried batch", left)
+	}
+}

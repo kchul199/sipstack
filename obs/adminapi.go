@@ -81,7 +81,11 @@ func (a *Admin) guard(fn APIFunc) http.Handler {
 			_ = json.NewEncoder(w).Encode(body)
 		}
 		if a.audit != nil { // never the token or the body (ADM-008)
-			a.audit.Info("admin", "src", src, "method", r.Method, "path", r.URL.Path, "status", code, "ms", time.Since(start).Milliseconds())
+			lvl := slog.LevelInfo
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				lvl = slog.LevelWarn // a request that changes state stands out (ADM-012)
+			}
+			a.audit.Log(r.Context(), lvl, "admin", "src", src, "method", r.Method, "path", r.URL.Path, "status", code, "ms", time.Since(start).Milliseconds())
 		}
 	})
 }

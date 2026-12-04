@@ -169,6 +169,9 @@ func Compile(f File) (*Rules, error) {
 		seen[t.Name] = true
 		r.Trunks = append(r.Trunks, t)
 	}
+	if len(r.Trunks) == 0 { // every call would get 403: a mistake, not a policy (SBC-030)
+		return nil, errors.New("sbc rules: no trunk; every call would be refused")
+	}
 	switch f.Default {
 	case "", "reject":
 	default:

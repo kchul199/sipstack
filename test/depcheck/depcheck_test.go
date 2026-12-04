@@ -49,7 +49,7 @@ var allowed = map[string][]string{
 	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl", "sipstack/sbc", "sipstack/cdr", "sipstack/obs"},
 	// records: obs for the masking rules only
 	"sipstack/cdr":               {"sipstack/obs"},
-	"sipstack/internal/adminapi": {"sipstack/obs"},
+	"sipstack/internal/adminapi": {"sipstack/obs", "sipstack/internal/certs"},
 	"sipstack/internal/wsframe":  {},
 	"sipstack/stun":              {},
 	// the proxy is a transaction user of its own: no UA code (design chapter 3)
@@ -103,7 +103,7 @@ func TestPackageDependencies(t *testing.T) {
 // links no RTP or bot code, vbgw-media no SIP code (D-24). vbgw-media is
 // checked against an allow list, so a new dependency cannot slip in
 // (design review D7).
-// req: MCT-001
+// req: MCT-001, OPS-014
 func TestProcessSplit(t *testing.T) {
 	deps := func(bin string) []string {
 		out, err := exec.Command("go", "list", "-deps", bin).Output()
@@ -126,11 +126,17 @@ func TestProcessSplit(t *testing.T) {
 			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg, srtp, stun, internal/certs, internal/wsframe)", d)
 		}
 	}
+	// vbgw is checked against an allow list too, so media code such as srtp
+	// cannot come in through a shared package (OPS-014, design review D9).
+	// stun is here for SIP keepalives (OUT-004), wsframe for SIP over WS.
+	sigOK := map[string]bool{}
+	for _, p := range []string{"auth", "syntax", "obs", "cdr", "internal/clock", "internal/shard", "mctl", "sbc", "sdp", "resolve",
+		"internal/certs", "internal/wsframe", "stun", "transport", "transaction", "ua", "b2b", "internal/adminapi", "internal/tlsflag"} {
+		sigOK["sipstack/"+p] = true
+	}
 	for _, d := range deps("sipstack/cmd/vbgw") {
-		for _, b := range []string{"sipstack/media", "sipstack/mediasrv", "sipstack/vbg", "sipstack/bot"} {
-			if d == b || strings.HasPrefix(d, b+"/") {
-				t.Errorf("sipstack/cmd/vbgw links %s", d)
-			}
+		if !sigOK[d] {
+			t.Errorf("sipstack/cmd/vbgw links %s, which is not on its allow list", d)
 		}
 	}
 }

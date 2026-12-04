@@ -154,7 +154,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
+	go sbcEng.WatchHUP(*sbcRules, lifeLog)
 	badFlag(cdr.CheckFlags(*cdrMaxMB, *cdrMaxAge, *cdrHook))
 	admLn, err := adminapi.Listen(*adminAddr) // opened now: a wrong address is a bad flag (V10)
 	badFlag(err)
@@ -308,7 +308,8 @@ func main() {
 			sig <- s
 		}
 	}()
-	stopCalls(<-sig, *drain, func() { gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent)) }, tus)
+	stopCalls(<-sig, *drain, func() { regs.stop(0) }, func() { gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent)) },
+		func() int { return shutdownAll(tus, 2*time.Second) })
 	shutdown(regs, st, cdrW)
 	if fatal.Load() {
 		os.Exit(3) // non-zero: the supervisor restarts us (operations-faults.md 6)
@@ -324,14 +325,16 @@ func badFlag(err error) {
 }
 
 // stopCalls ends the calls on the stop signal: SIGTERM with a drain time
-// drains; SIGINT or -drain 0 still gives every call BYE and its record
-// (function review F9, service review V15).
-func stopCalls(sg os.Signal, drain time.Duration, graceful func(), tus []*tu) {
+// starts removing the bindings, so the PBX stops sending new calls here, and
+// drains (REG-022); SIGINT or -drain 0 still gives every call BYE and its
+// record (function review F9, service review V15).
+func stopCalls(sg os.Signal, drain time.Duration, unregister, graceful func(), endAll func() int) {
 	if sg == syscall.SIGTERM && drain > 0 {
+		unregister()
 		graceful()
 		return
 	}
-	if n := shutdownAll(tus, 2*time.Second); n > 0 {
+	if n := endAll(); n > 0 {
 		say("stopping without drain: calls ended with BYE: %d", n)
 	}
 }
