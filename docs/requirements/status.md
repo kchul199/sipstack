@@ -2,9 +2,9 @@
 
 원래 `docs/requirements.md`의 장 번호를 그대로 둔다. 목차는 [README.md](README.md).
 
-## 10-M5. M5 진행 현황 (2026-12-04, S1~S5)
+## 10-M5. M5 진행 현황 (2026-12-04, S1~S5, 게이트 검수 반영)
 
-`m5-s5` 브랜치 기준이다(S1~S4는 main에 merge됨). 진행 기록은 `m5-sprints.md` 11장.
+`m5-gate` 브랜치 기준이다(S1~S5는 main에 merge됨). 진행 기록은 `m5-sprints.md` 11장. 게이트 에이전트 검수(G-01)의 P1 23건을 고쳤다(`review-m5.md`). 이때 TLS-019(TLS Contact는 sips, D-47 임시)와 REG-019(readyz는 첫 등록 성공까지)의 문구를 바꿨다.
 
 | 묶음 | 상태 |
 | --- | --- |
