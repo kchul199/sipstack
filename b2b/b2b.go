@@ -294,7 +294,7 @@ func streamOf(s *sdp.Session) (stream, bool) {
 				if out.dtmf == 0 {
 					out.dtmf = uint8(cd.PT)
 				}
-			case out.pt == 255 && (strings.EqualFold(cd.Name, "PCMU") || strings.EqualFold(cd.Name, "PCMA")):
+			case out.pt == 255 && (strings.EqualFold(cd.Name, "PCMU") || strings.EqualFold(cd.Name, "PCMA") || strings.EqualFold(cd.Name, "G722")):
 				out.pt = uint8(cd.PT)
 			}
 		}
@@ -328,7 +328,10 @@ func trunkCodecs(t *sbc.Trunk) []sdp.Codec {
 	}
 	have := map[string]sdp.Codec{}
 	var names []string
-	for _, c := range []sdp.Codec{sdp.PCMU, sdp.PCMA} {
+	for _, c := range []sdp.Codec{sdp.PCMU, sdp.PCMA, sdp.G722} {
+		if c.Name == sdp.G722.Name && !t.CodecListed(c.Name) {
+			continue // G.722 only where the trunk names it (COD-009): 8 kHz stays the default
+		}
 		if t.CodecAllowed(c.Name) {
 			have[c.Name] = c
 			names = append(names, c.Name)

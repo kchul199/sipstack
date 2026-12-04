@@ -7,6 +7,7 @@ import (
 
 	"sipstack/mctl"
 	"sipstack/sbc"
+	"sipstack/sdp"
 	"sipstack/syntax"
 	"sipstack/ua"
 )
@@ -174,6 +175,33 @@ func TestDiversionOf(t *testing.T) {
 	} {
 		if f, w := diversionOf(m(c.h)); f != c.from || w != c.why {
 			t.Errorf("%q: %q %q, want %q %q", c.h, f, w, c.from, c.why)
+		}
+	}
+}
+
+// G.722 is offered only where the trunk lists it, in the profile's order
+// (COD-009, D-54).
+// req: COD-009
+func TestTrunkCodecsG722(t *testing.T) {
+	names := func(cs []sdp.Codec) string {
+		var s []string
+		for _, c := range cs {
+			s = append(s, c.Name)
+		}
+		return strings.Join(s, ",")
+	}
+	for _, c := range []struct {
+		t    *sbc.Trunk
+		want string
+	}{
+		{&sbc.Trunk{}, ""},
+		{&sbc.Trunk{Prof: sbc.FreeSWITCH}, "PCMU,PCMA"},
+		{&sbc.Trunk{Codecs: []string{"G722", "PCMA"}}, "PCMA,G722"},
+		{&sbc.Trunk{Codecs: []string{"G722", "PCMA"}, Prof: sbc.FreeSWITCH}, "PCMA,G722"},
+		{&sbc.Trunk{Codecs: []string{"G722"}}, "G722"},
+	} {
+		if got := names(trunkCodecs(c.t)); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.t.Codecs, got, c.want)
 		}
 	}
 }

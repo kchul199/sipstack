@@ -46,6 +46,9 @@ type Caps struct {
 var (
 	PCMU = Codec{PT: 0, Name: "PCMU", Clock: 8000, Channels: 1}
 	PCMA = Codec{PT: 8, Name: "PCMA", Clock: 8000, Channels: 1}
+	// G722 is offered only when asked for (COD-009); its RTP clock is 8000
+	// although it samples at 16 kHz (RFC 3551 §4.5.2).
+	G722 = Codec{PT: 9, Name: "G722", Clock: 8000, Channels: 1}
 )
 
 func (c *Caps) codecs() []Codec {

@@ -335,6 +335,11 @@ func (r *Rules) Trunk(name string) *Trunk {
 	return nil
 }
 
+// CodecListed reports whether the trunk's list names an encoding.
+func (t *Trunk) CodecListed(name string) bool {
+	return t != nil && len(t.Codecs) > 0 && t.CodecAllowed(name)
+}
+
 // CodecAllowed reports whether the trunk allows an encoding (SBC-021): any
 // with no list.
 func (t *Trunk) CodecAllowed(name string) bool {

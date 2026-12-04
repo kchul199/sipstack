@@ -138,6 +138,17 @@
 | TLS Contact | `sip:vbgw@host:5061` | `sip:vbgw@host:5061;transport=tls`(`-tls-contact sips`면 `sips:vbgw@host:5061`) | 따로 할 일 없음. 상대 BYE가 이제 TLS로 온다 |
 | WebSocket 지표 | 없음 | 보낸 keepalive `sip_ws_pings_total`, 받은 Ping에 답한 수 `sip_ws_pings_answered_total` | 대시보드 이름 확인 |
 
+## 1-6. G.722와 봇 16 kHz (M6 S3, D-54 임시 적용)
+
+기본은 바뀌지 않는다. 8 kHz G.711만 쓰고, 봇에는 8 kHz를 준다. 아래 두 설정을 켤 때만 달라진다.
+
+| 설정 | 하는 일 | 주의 |
+| --- | --- | --- |
+| SBC 규칙 트렁크의 `"codecs": ["PCMU", "PCMA", "G722"]` | 그 트렁크에 G.722(PT 9, `G722/8000`)를 제안하고, 상대 제안에 있으면 받는다. 순서는 트렁크 프로파일의 `codec_order`를 따른다(`asterisk`, `freeswitch`는 PCMU, PCMA, G722) | 목록에 `G722`가 없으면 프로파일에 있어도 쓰지 않는다(COD-009). G.722 레그와 G.711 레그를 브리지하면 미디어 프로세스가 변환한다(COD-011). 그만큼 CPU가 든다(`sizing.md`에 G.722 실측은 아직 없다) |
+| `vbgw-media -bot-rate 16000` | 봇에 16 kHz(20 ms에 640바이트)를 주고 받는다. `start.audio.rate`가 16000이 된다(규격 v0.4) | 봇 엔진이 v0.4를 알아야 한다. 모르는 봇은 640바이트 프레임을 8 kHz로 잘못 읽는다. G.711 레그는 2배로 늘려 준다(광대역이 생기지는 않는다). 8000과 16000 밖의 값은 종료 코드 2 |
+
+종료 안내(`-farewell`)는 8 kHz WAV 그대로 둔다. 16 kHz 봇이면 미디어 프로세스가 늘려서 튼다.
+
 ## 2. 드레인과 종료 (HAA-003, HAA-004, D-36)
 
 `SIGTERM`을 보내거나 관리 포트에 `POST /drain`(`curl -X POST http://127.0.0.1:9100/drain`, 202)을 보내면 새 호를 막고, 남은 호를 상태에 따라 가장 부드러운 방법으로 내보낸다. 호가 0이 되는 순간 종료한다.

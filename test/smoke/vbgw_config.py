@@ -58,6 +58,7 @@ for name, args, words in [
     ("vbgw: -admin bogus", ["./vbgw", "-admin", "bogus", "-media", M], ["-admin"]),
     ("vbgw: -tls-cert-warn -5h", ["./vbgw", "-tls-cert-warn", "-5h", "-media", M], ["-tls-cert-warn"]),
     ("vbgw-media: -admin bogus", ["./vbgw-media", "-listen", M, "-media-ip", "127.0.0.1", "-admin", "bogus"], ["-admin"]),
+    ("vbgw-media: -bot-rate 11025", ["./vbgw-media", "-listen", M, "-media-ip", "127.0.0.1", "-bot-rate", "11025"], ["-bot-rate"]),
     ("sipproxy: -admin bogus", ["./sipproxy", "-admin", "bogus"], ["-admin"]),
 ]:
     good, code, err = refused(args, words)

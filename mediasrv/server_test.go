@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -387,5 +388,37 @@ func TestServerDefaults(t *testing.T) {
 	s := New(Config{})
 	if s.cfg.Lease != 32*time.Second || s.cfg.MaxCalls != 1000 {
 		t.Fatalf("lease %v, max %d", s.cfg.Lease, s.cfg.MaxCalls)
+	}
+}
+
+// -bot-rate 16000: start says 16000, the bot hears and speaks 640-byte
+// frames, on a G.711 leg and on a G.722 leg (VBG-029, VBG-030).
+// req: VBG-029, VBG-030
+func TestBotWide(t *testing.T) {
+	e, url := botEngine(t)
+	g := newRig(t, Config{Bot: vbg.Config{URL: url}, BotRate: 16000})
+	for i, pt := range []uint8{0, media.PTG722} {
+		id := fmt.Sprintf("c-3-%d", i+1)
+		peer, paddr := udp(t)
+		a := g.do(t, "alloc", id, nil)
+		g.do(t, "start", id, map[string]any{"remote": paddr, "pt": pt, "dtmf_pt": 101, "mode": "bot", "bot": map[string]any{"to": "1588"}})
+		waitUntil(t, "start", func() bool { return len(e.Sessions()) == i+1 && e.Sessions()[i].Start != nil })
+		if st := e.Sessions()[i].Start; st.Audio == nil || st.Audio.Rate != 16000 {
+			t.Fatalf("start audio %+v", st.Audio)
+		}
+		g.do(t, "send", id, map[string]any{"on": true})
+		dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(a["rtp"].(float64))}
+		for k := 0; k < 15; k++ {
+			_, _ = peer.WriteToUDP(rtp(uint16(k), pt, make([]byte, 160)), dst)
+			time.Sleep(20 * time.Millisecond)
+		}
+		waitUntil(t, "caller audio at the bot", func() bool { r := e.Sessions()[i]; return r.FramesIn >= 10 })
+		if r := e.Sessions()[i]; r.InBytes != 640 {
+			t.Fatalf("pt %d: frames of %d bytes at the bot", pt, r.InBytes)
+		}
+		if n, pts := count(peer, 300*time.Millisecond); n < 10 || pts[pt] < 10 {
+			t.Fatalf("pt %d: bot audio as RTP: %d %v", pt, n, pts)
+		}
+		g.do(t, "release", id, map[string]any{"reason": "caller_hangup"})
 	}
 }

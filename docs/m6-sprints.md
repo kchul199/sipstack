@@ -50,3 +50,4 @@
 | 12/04 | S1-01~03 | M5 P2 묶음 10건. ICE-018은 "무응답" 대신 "초당 5건 상한"으로 바꿨다(RFC 8489 §9.1.3의 오류 응답을 지키면서 폭주 대비) | |
 | 12/04 | S2 | FreeSWITCH 랩 모드(`LAB_FS=1`: compose, `freeswitch.xml`, 등록·TLS·SRTP 번호, `finish-fs.sh`, `analyze_fs.py`(합성 캡처로 PASS 확인)), `field-test-m3.md` 20장, `docs/interop.md`, `freeswitch` 프로파일. 랩 실행은 사용자 몫 | |
 | 12/04 | S1-04~08 | 런타임 지표(`internal/rtmetrics`), sipsim `-calls`·`-rtp`·`-every`, `tools/soak`(scrape·analyze·sample), 실측(`sizing.md` M6), `vbgw -max-calls` 기본 500(PRF-003), `docs/soak.md`, 짧은 소크 연습 통과 | |
+| 12/04 | S3 | 3xx 다시 걸기(q 순서, 3회, 루프·sips 낮춤 거부), Q.850 원인(Reason 파서 → CDR `q850`, 봇 `end.q850`), 착신 전환 정보(Diversion 마지막, 없으면 History-Info → 봇 `start.diverted_from`·`diversion_reason`), multipart/mixed SDP와 415 `Accept`, G.722 부호기·복호기(왕복 SNR: 1 kHz 30 dB 이상, 6 kHz 20 dB 이상), 2:1 재표본화(63탭), 세션·브리지 G.722, 트렁크가 `G722`를 적을 때만 제안, `vbgw-media -bot-rate 16000`, 봇 규격 v0.4. COD-008(ITU 벡터)은 벡터를 받을 때까지 -skip | |

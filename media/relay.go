@@ -8,7 +8,8 @@ import (
 
 // Media anchoring between two sessions (B2BUA bridge, ANC-001..010). Packets
 // a session receives go to the other session's peer without decoding when
-// both legs use the same G.711 law, and with a PCMU<->PCMA table otherwise.
+// both legs use the same codec, with a PCMU<->PCMA table between the G.711
+// laws, and through 16 kHz between G.722 and G.711 (COD-011).
 // The outgoing leg writes its own SSRC, sequence numbers and timestamps, so
 // its stream stays continuous whatever the source does; a gap in the
 // source's timestamps stays a gap (losses are not hidden).
@@ -47,6 +48,7 @@ type Relay struct {
 	tapA   func(*Packet) bool
 	tapB   func(*Packet) bool
 	bufs   [2][maxPacketSamples]byte // transcode buffers, one per direction (one receive goroutine each)
+	wide   [2]wideXcode              // G.722 <-> G.711, one per direction
 	closed atomic.Bool
 	tap    atomic.Pointer[tapper]
 }
@@ -87,15 +89,11 @@ func (r *Relay) SetTap(fn func(TapFrame)) {
 // tapFrame queues the decoded audio of p for the tap, if one is set.
 func (r *Relay) tapFrame(dir int, p *Packet) {
 	t := r.tap.Load()
-	if t == nil || !g711(p.PT) {
+	if t == nil || !bridgeable(p.PT) {
 		return
 	}
 	pcm := make([]int16, len(p.Payload))
-	if p.PT == 0 {
-		DecodeULawFrame(pcm, p.Payload)
-	} else {
-		DecodeALawFrame(pcm, p.Payload)
-	}
+	r.wide[dir].tap.decode(pcm, p.PT, p.Payload, false) // the recording stays 8 kHz
 	select {
 	case t.ch <- TapFrame{Dir: dir, TS: p.Timestamp, At: time.Now(), PCM: pcm}:
 		r.Stats.Tapped[dir].Add(1)
@@ -106,13 +104,34 @@ func (r *Relay) tapFrame(dir int, p *Packet) {
 
 func g711(pt uint8) bool { return pt == 0 || pt == 8 }
 
+func bridgeable(pt uint8) bool { return g711(pt) || pt == PTG722 }
+
+// wideXcode carries one direction between G.722 and G.711 at 16 kHz, so the
+// G.722 side keeps its band and the G.711 side gets a filtered 8 kHz. Each
+// half keeps the codec state of its stream.
+type wideXcode struct {
+	in, out, tap codecState
+	pcm          [2 * maxPacketSamples]int16
+}
+
+// convert turns src (payload type from) into dst (payload type to).
+func (w *wideXcode) convert(dst []byte, to uint8, src []byte, from uint8) {
+	n := len(src)
+	pcm := w.pcm[:2*n]
+	w.in.decode(pcm, from, src, true)
+	for off := 0; off < n; off += FrameSamples { // the encoder takes 20 ms at a time
+		end := min(off+FrameSamples, n)
+		w.out.encode(dst[off:end], to, pcm[2*off:2*end], true)
+	}
+}
+
 // Bridge joins a and b: from now on what one receives is sent to the
 // other's peer, and neither sends its own audio. Both keep their address
 // filters, latching and receive timeouts (ANC-006, ANC-008).
 func Bridge(a, b *Session) (*Relay, error) {
 	_, pa, _ := a.Params()
 	_, pb, _ := b.Params()
-	if !g711(pa) || !g711(pb) {
+	if !bridgeable(pa) || !bridgeable(pb) {
 		return nil, ErrCodec
 	}
 	r := &Relay{a: a, b: b}
@@ -171,18 +190,8 @@ func (r *Relay) forward(from, to *Session, dir int, p *Packet) bool {
 		r.Stats.DTMF[dir].Add(1)
 	case p.PT == to.pt: // same law: as is (ANC-001)
 		r.Stats.Forwarded[dir].Add(1)
-	case g711(p.PT) && g711(to.pt): // PCMU <-> PCMA (ANC-002)
-		buf := r.bufs[dir][:len(p.Payload)]
-		if p.PT == 0 {
-			for i, c := range p.Payload {
-				buf[i] = EncodeALaw(DecodeULaw(c))
-			}
-		} else {
-			for i, c := range p.Payload {
-				buf[i] = EncodeULaw(DecodeALaw(c))
-			}
-		}
-		out.PT, out.Payload = to.pt, buf
+	case bridgeable(p.PT) && bridgeable(to.pt): // PCMU <-> PCMA (ANC-002), G.722 <-> G.711 (COD-011)
+		out.PT, out.Payload = to.pt, r.transcode(dir, p, to.pt)
 		r.Stats.Transcoded[dir].Add(1)
 	default:
 		r.Stats.Dropped[dir].Add(1)
@@ -191,6 +200,24 @@ func (r *Relay) forward(from, to *Session, dir int, p *Packet) bool {
 	to.relayHeader(&out)
 	to.write(&out)
 	return true
+}
+
+// transcode converts p's payload to payload type to, in dir's buffer.
+func (r *Relay) transcode(dir int, p *Packet, to uint8) []byte {
+	buf := r.bufs[dir][:len(p.Payload)]
+	switch {
+	case p.PT == 0 && to == 8:
+		for i, c := range p.Payload {
+			buf[i] = EncodeALaw(DecodeULaw(c))
+		}
+	case p.PT == 8 && to == 0:
+		for i, c := range p.Payload {
+			buf[i] = EncodeULaw(DecodeALaw(c))
+		}
+	default:
+		r.wide[dir].convert(buf, to, p.Payload, p.PT)
+	}
+	return buf
 }
 
 // relayHeader gives out our stream's SSRC, the next sequence number and a

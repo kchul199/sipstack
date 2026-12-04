@@ -45,8 +45,12 @@ type AudioFormat struct {
 	FrameMs  uint32 `json:"frame_ms"`
 }
 
-// DefaultAudio is the only format of v0.
-var DefaultAudio = AudioFormat{Encoding: "pcm16le", Rate: 8000, Channels: 1, FrameMs: 20}
+// DefaultAudio is the format of v0 and the default of v0.4; WideAudio is
+// the 16 kHz format of v0.4 (VBG-029).
+var (
+	DefaultAudio = AudioFormat{Encoding: "pcm16le", Rate: 8000, Channels: 1, FrameMs: 20}
+	WideAudio    = AudioFormat{Encoding: "pcm16le", Rate: 16000, Channels: 1, FrameMs: 20}
+)
 
 // Msg is one message in either direction. Type says which fields matter;
 // an audio message carries PCM only. The JSON form is the WebSocket text

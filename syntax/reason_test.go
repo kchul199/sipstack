@@ -29,3 +29,17 @@ func TestQ850Cause(t *testing.T) {
 		}
 	}
 }
+
+// Any Reason value gives a cause in range or none, never a panic.
+func FuzzQ850Cause(f *testing.F) {
+	for _, s := range []string{`Q.850;cause=16;text="Normal"`, `SIP;cause=200, Q.850;cause=17`, `Q.850;cause=999`, `"`, ``} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		m := &Message{IsRequest: true, Method: "BYE"}
+		m.Headers.Add("Reason", s)
+		if c := Q850Cause(m); c < 0 || c > 127 {
+			t.Fatalf("cause %d", c)
+		}
+	})
+}
