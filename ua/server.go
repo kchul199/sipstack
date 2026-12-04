@@ -483,6 +483,7 @@ func (s *Server) onBye(tx transaction.ServerTx, req *syntax.Message) {
 		return
 	}
 	s.reply(tx, req, 200)
+	d.PeerQ850 = syntax.Q850Cause(req)
 	if d.uac { // BYE inside a dialog of an outgoing call (UAC-008)
 		s.UAC.remoteBye(d)
 		return

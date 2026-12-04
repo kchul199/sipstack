@@ -339,7 +339,7 @@ var callOps = map[string]func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error
 		if rec {
 			res.Record = x.id + ".wav"
 		}
-		s.release(x, a.Reason, a.SIPCode)
+		s.releaseQ(x, a.Reason, a.SIPCode, a.Q850)
 		return res, nil // the CDR's media quality (CDR-010)
 	},
 	mctl.OpShutdown: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // drain: the bot hears it should finish (vbgw-protocol.md 0.3)
@@ -531,7 +531,7 @@ func (s *Server) openBot(x *call, a *mctl.BotArgs) *mctl.Error {
 		a.Direction = "inbound"
 	}
 	st := &vbg.Msg{SessionID: x.id, Direction: a.Direction, From: a.From, To: a.To, CallerIDSource: a.CallerIDSource,
-		Privacy: a.Privacy, Headers: a.Headers}
+		Privacy: a.Privacy, Headers: a.Headers, DivertedFrom: a.DivertedFrom, DiversionWhy: a.DiversionWhy}
 	b, err := vbg.Open(context.Background(), s.cfg.Bot, st, func(e vbg.Event) { s.botEvent(x, e) })
 	if err != nil {
 		code := mctl.ErrBotUnavailable
@@ -750,7 +750,10 @@ func (s *Server) unbridgeLocked(x *call) {
 	x.relay, x.peer = nil, nil
 }
 
-func (s *Server) release(x *call, reason string, code int) {
+func (s *Server) release(x *call, reason string, code int) { s.releaseQ(x, reason, code, 0) }
+
+// releaseQ is release with the peer's Q.850 cause for the bot's end (RSN-003).
+func (s *Server) releaseQ(x *call, reason string, code, q850 int) {
 	s.mu.Lock()
 	if s.calls[x.id] != x {
 		s.mu.Unlock()
@@ -761,7 +764,7 @@ func (s *Server) release(x *call, reason string, code int) {
 	sess, lease := x.s, x.lease
 	s.mu.Unlock()
 	if b := x.bot.Swap(nil); b != nil {
-		b.End(reason, code) // the bot hears why (VBG-007)
+		b.EndQ(reason, code, q850) // the bot hears why (VBG-007, RSN-003)
 	}
 	close(x.quit)
 	if lease != nil {

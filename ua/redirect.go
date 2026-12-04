@@ -96,3 +96,7 @@ func qOf(na syntax.NameAddr) float64 {
 func uriKey(u syntax.URI) string {
 	return strings.ToLower(u.Scheme) + ":" + u.User + "@" + strings.ToLower(u.Host) + ":" + strconv.Itoa(u.Port)
 }
+
+// Q850 is the Q.850 cause the final failure of the INVITE carried in its
+// Reason header (RFC 3326), 0 without one (RSN-001).
+func (c *OutCall) Q850() int { return c.q850 }

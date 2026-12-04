@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -172,7 +173,17 @@ func (m *MctlMedia) Release(mid, reason string) {
 	m.ids.Delete(mid)
 	var args any
 	if reason != "" {
-		args = mctl.EndArgs{Reason: reason}
+		args = endArgs(reason)
 	}
 	m.Conn().DoAsync(mctl.OpRelease, mid, args, m.timeout(), func(json.RawMessage, error) {})
+}
+
+// endArgs splits a release reason "why;q850=N" (releaseA) into its fields.
+func endArgs(reason string) mctl.EndArgs {
+	why, q, ok := strings.Cut(reason, ";q850=")
+	if !ok {
+		return mctl.EndArgs{Reason: reason}
+	}
+	n, _ := strconv.Atoi(q)
+	return mctl.EndArgs{Reason: why, Q850: n}
 }

@@ -112,6 +112,7 @@ func (u *UAC) onFailure(c *OutCall, resp *syntax.Message) {
 	if c.cancel && code == 487 {
 		u.Stats.Cancelled.Add(1)
 	}
+	c.q850 = syntax.Q850Cause(resp)
 	delete(u.calls, c.ref.Branch) // no 2xx can follow a final 3xx-6xx on this transaction
 	u.fail(c, code, strconv.Itoa(code)+" "+syntax.ReasonPhrase(code))
 }

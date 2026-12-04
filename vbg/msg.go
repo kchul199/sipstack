@@ -32,7 +32,7 @@ const (
 )
 
 // Version is the protocol version in start.
-const Version = "0.3" // 0.2: transfer mode "attended"; 0.3: shutdown notice
+const Version = "0.4" // 0.2: transfer mode "attended"; 0.3: shutdown notice; 0.4: q850, diversion, 16 kHz audio
 
 // FrameBytes is one 20 ms frame of 8 kHz 16-bit PCM (VBG-002).
 const FrameBytes = 320
@@ -73,6 +73,9 @@ type Msg struct {
 	Mode           string            `json:"mode,omitempty"`
 	Digits         string            `json:"digits,omitempty"`
 	DeadlineMs     uint32            `json:"deadline_ms,omitempty"`
+	Q850           uint32            `json:"q850,omitempty"`             // end: the peer's Q.850 cause (v0.4, RSN-003)
+	DivertedFrom   string            `json:"diverted_from,omitempty"`    // start: the number the call was diverted from (v0.4, VBG-028)
+	DiversionWhy   string            `json:"diversion_reason,omitempty"` // start: why (v0.4, VBG-028)
 	PCM            []byte            `json:"-"`
 }
 
@@ -146,6 +149,8 @@ func body(m *Msg, toBot bool) []byte {
 		}
 		b = appendMap(b, 8, m.Headers)
 		b = pb.AppendString(b, 9, m.Version)
+		b = pb.AppendString(b, 10, m.DivertedFrom)
+		b = pb.AppendString(b, 11, m.DiversionWhy)
 	case TAudio:
 		if len(m.PCM) > 0 {
 			b = pb.AppendBytes(b, 1, m.PCM)
@@ -165,6 +170,7 @@ func body(m *Msg, toBot bool) []byte {
 	case TEnd:
 		b = pb.AppendString(b, 1, m.Reason)
 		b = pb.AppendUint(b, 2, uint64(m.SIPCode))
+		b = pb.AppendUint(b, 3, uint64(m.Q850))
 	case TTransfer:
 		b = pb.AppendString(b, 1, m.Target)
 		b = pb.AppendString(b, 2, m.Mode)
@@ -268,6 +274,9 @@ var bodyField = map[string]func(m *Msg) any{
 	"transfer_result:1": func(m *Msg) any { return &m.OK },
 	"transfer_result:2": func(m *Msg) any { return &m.SIPCode },
 	"end:2":             func(m *Msg) any { return &m.SIPCode },
+	"end:3":             func(m *Msg) any { return &m.Q850 },
+	"start:10":          func(m *Msg) any { return &m.DivertedFrom },
+	"start:11":          func(m *Msg) any { return &m.DiversionWhy },
 	"transfer_result:3": func(m *Msg) any { return &m.Reason },
 	"end:1":             func(m *Msg) any { return &m.Reason },
 	"hangup:1":          func(m *Msg) any { return &m.Reason },

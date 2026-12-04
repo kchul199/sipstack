@@ -172,6 +172,7 @@ type OutCall struct {
 	cancelT   timer            // no 487 after CANCEL: give up
 	targets   []resolve.Target // resolved next hops (RSV-010), or nil when NextHop was given
 	redirects int              // 3xx followed (UAC-019)
+	q850      int              // Q.850 cause of the final failure (RSN-001)
 	tried     map[string]bool  // URIs tried, against redirect loops
 	tgt       int              // the one in use
 	hop       transport.Addr   // where the INVITE goes: address, transport, TLS name

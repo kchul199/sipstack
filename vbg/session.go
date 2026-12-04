@@ -248,11 +248,14 @@ func (s *Session) TransferResult(ok bool, code int, reason string) {
 }
 
 // End sends end and closes the link (VBG-007). Safe to call more than once.
-func (s *Session) End(reason string, code int) {
+func (s *Session) End(reason string, code int) { s.EndQ(reason, code, 0) }
+
+// EndQ is End with the peer's Q.850 cause (RSN-003, protocol v0.4).
+func (s *Session) EndQ(reason string, code, q850 int) {
 	s.endOnce.Do(func() {
 		s.ended.Store(true)
 		select {
-		case s.ctl <- &Msg{Type: TEnd, Reason: reason, SIPCode: uint32(code)}:
+		case s.ctl <- &Msg{Type: TEnd, Reason: reason, SIPCode: uint32(code), Q850: uint32(q850)}:
 		case <-time.After(200 * time.Millisecond):
 			close(s.done)
 			s.t.Close(1000)

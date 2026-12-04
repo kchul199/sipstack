@@ -5,6 +5,7 @@ package b2b
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ func (m *MctlMedia) ReleaseQ(mid, reason string, fn func(*cdr.Media, string)) {
 	m.ids.Delete(mid)
 	var args any
 	if reason != "" {
-		args = mctl.EndArgs{Reason: reason}
+		args = endArgs(reason)
 	}
 	m.Conn().DoAsync(mctl.OpRelease, mid, args, m.timeout(), func(raw json.RawMessage, err error) {
 		var r mctl.ReleaseResult
@@ -97,7 +98,7 @@ func (st *state) endCause() string {
 func (b *B2B) record(st *state) *cdr.Record {
 	callID, _ := st.a.Req.CallID()
 	r := &cdr.Record{CallID: callID, Node: b.cfg.Host, Start: cdr.At(st.start), End: cdr.At(time.Now()),
-		Cause: st.endCause(), Reason: st.reason, BAttempts: st.attempts}
+		Cause: st.endCause(), Reason: st.reason, BAttempts: st.attempts, Q850: st.peerQ850()}
 	if !st.answer.IsZero() {
 		r.Answer, r.SIPCode = cdr.At(st.answer), 200
 	} else {
@@ -179,6 +180,9 @@ func (st *state) attemptCode(code int) {
 // releaseA frees the caller's leg and, with records on, writes the call's
 // record once the media process has told the leg's quality.
 func (b *B2B) releaseA(st *state, reason string) {
+	if q := st.peerQ850(); q != 0 && reason != "" {
+		reason += ";q850=" + strconv.Itoa(q) // the bot hears it in end (RSN-003); MctlMedia splits it off
+	}
 	if !b.cfg.CDR.Enabled() {
 		b.cfg.Media.Release(st.midA, reason)
 		return

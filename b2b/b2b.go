@@ -118,6 +118,7 @@ type state struct {
 	aDlg       *ua.Dialog
 	b          *ua.OutCall
 	bDlg       *ua.Dialog
+	q850       int // Q.850 cause of the B leg's failure (RSN-002)
 	midA, midB string
 	negA, negB *sdp.Negotiator
 	capsA      sdp.Caps
@@ -161,6 +162,17 @@ func (st *state) bridging() bool { return st.xfer != xferNone }
 // answered says whether the caller's side is connected: our A dialog, or a
 // new one that replaced it on another shard.
 func (st *state) answered() bool { return st.aDlg != nil || st.aRemote != "" }
+
+// peerQ850 is the Q.850 cause a peer gave for the end (RFC 3326, RSN-002):
+// the caller's BYE, the callee's BYE, or the B leg's failure.
+func (st *state) peerQ850() int {
+	for _, d := range []*ua.Dialog{st.aDlg, st.bDlg} {
+		if d != nil && d.PeerQ850 != 0 {
+			return d.PeerQ850
+		}
+	}
+	return st.q850
+}
 
 // New builds the B2BUA of one shard.
 func New(cfg Config) *B2B {

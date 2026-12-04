@@ -153,3 +153,27 @@ func TestFreeSWITCHProfileOnBLeg(t *testing.T) {
 		t.Fatalf("freeswitch B leg with RPID:\n%s", bInv)
 	}
 }
+
+// Where a diverted call was headed and why: Diversion's last entry, else
+// History-Info's first with the cause of the next (VBG-028).
+// req: VBG-028
+func TestDiversionOf(t *testing.T) {
+	m := func(h string) *syntax.Message {
+		msg, err := syntax.ParseMessage([]byte("INVITE sip:bot@x SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.9;branch=z9hG4bKd\r\nMax-Forwards: 70\r\n"+
+			"From: <sip:a@x>;tag=f\r\nTo: <sip:bot@x>\r\nCall-ID: d@x\r\nCSeq: 1 INVITE\r\n"+h+"Content-Length: 0\r\n\r\n"), syntax.DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	for _, c := range []struct{ h, from, why string }{
+		{"Diversion: <sip:0215551000@pbx>;reason=no-answer, <sip:0215552000@pbx>;reason=unconditional\r\n", "0215552000", "unconditional"},
+		{"History-Info: <sip:0215553000@pbx>;index=1, <sip:bot@x;cause=302>;index=1.1\r\n", "0215553000", "302"},
+		{"History-Info: <sip:bot@x>;index=1\r\n", "", ""},
+		{"", "", ""},
+	} {
+		if f, w := diversionOf(m(c.h)); f != c.from || w != c.why {
+			t.Errorf("%q: %q %q, want %q %q", c.h, f, w, c.from, c.why)
+		}
+	}
+}
