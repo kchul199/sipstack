@@ -51,8 +51,13 @@ type Manager struct {
 	// Shed counts new out-of-dialog requests refused because the shard is
 	// overloaded or the stack is draining.
 	Shed atomic.Uint64
-	// overloaded is set by the Stack: true while new work must be refused.
-	overloaded func() bool
+	// ShedSilent counts refusals left unanswered over the per-source 503 rate (OVL-006).
+	ShedSilent atomic.Uint64
+	// overloaded is set by the Stack: true while new work of that method
+	// must be refused. gate is its state (read only by the shard).
+	overloaded func(method string) bool
+	gate       *shedGate
+	refusals   refuseLimit
 
 	log  *slog.Logger // never nil; module "transaction" is added per line
 	dump *obs.Dumper  // nil: no dumps
@@ -312,7 +317,7 @@ func (m *Manager) HandleInbound(in transport.Inbound) {
 		m.stray(in)
 		return
 	}
-	if m.overloaded != nil && !inDialog(msg) && m.overloaded() {
+	if m.overloaded != nil && !inDialog(msg) && m.overloaded(string(msg.Method)) {
 		if n := m.Shed.Add(1); obs.Every(n) {
 			m.lg(callIDOf(msg), topBranch(msg)).Warn("new request refused: overloaded or draining", "method", string(msg.Method), "count", n)
 		}
@@ -572,6 +577,11 @@ func callIDOf(m *syntax.Message) string {
 
 // refuse answers a request with a stateless 503 and Retry-After (LIM-004).
 func (m *Manager) refuse(in transport.Inbound) {
+	m.refusals.rate = m.cfg.RefuseRate
+	if !m.refusals.allow(in.Src.Remote.Addr(), m.clk.Now()) {
+		m.ShedSilent.Add(1)
+		return
+	}
 	Refuse503(m.tp, in, m.cfg.RetryAfter)
 }
 

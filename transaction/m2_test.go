@@ -146,7 +146,7 @@ func inbound(m *syntax.Message, proto transport.Proto) transport.Inbound {
 	return transport.Inbound{Msg: m, Src: transport.Addr{Proto: proto, Remote: netip.MustParseAddrPort("10.0.0.2:5060"), Conn: 1}, At: time.Now()}
 }
 
-// req: OPS-003
+// req: OPS-003, OVL-001, OVL-004, OVL-005
 func TestStack_ShedAtWatermark(t *testing.T) {
 	tp := &recTP{}
 	tu := &holdTU{gate: make(chan struct{})}

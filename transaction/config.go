@@ -27,6 +27,10 @@ type Config struct {
 	RetransGap time.Duration
 	// RetryAfter is the Retry-After seconds in that 503 (default 5).
 	RetryAfter int
+	// RefuseRate is the most 503s a shard sends one source address in a
+	// second; more refusals of it get no answer (OVL-006). Default 20,
+	// negative: no limit.
+	RefuseRate int
 	// InviteTUTimeout is how long an INVITE server transaction may wait in
 	// Proceeding for the TU's final response; NonInviteTUTimeout is the same for
 	// a non-INVITE one in Trying or Proceeding. On expiry the TU gets OnTimeout
@@ -60,6 +64,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.RetryAfter <= 0 {
 		c.RetryAfter = 5
+	}
+	if c.RefuseRate == 0 {
+		c.RefuseRate = 20
 	}
 	if c.InviteTUTimeout <= 0 {
 		c.InviteTUTimeout = 5 * time.Minute
