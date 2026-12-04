@@ -116,6 +116,14 @@ func New(cfg Config) *Server {
 // Calls is the number of calls held.
 func (s *Server) Calls() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) }
 
+// PortsInUse is the number of RTP ports leased from the pool.
+func (s *Server) PortsInUse() int {
+	if s.cfg.Pool == nil {
+		return 0
+	}
+	return s.cfg.Pool.InUse()
+}
+
 // SetDraining refuses new calls (alloc answers draining, so the signalling
 // process puts them on another media process, MCT-012) or takes them again.
 func (s *Server) SetDraining(on bool) { s.mu.Lock(); s.draining = on; s.mu.Unlock() }

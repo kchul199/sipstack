@@ -68,6 +68,7 @@ type Stats struct {
 	TLSFailed                                                   atomic.Uint64 // connect failures in the TLS handshake (BTL-006)
 	FramesToBot, DroppedToBot, FramesFromBot, PlayedFrames      atomic.Uint64
 	CtlIn, CtlOut, Unknown, Rejected, ProtocolErrors, MarksDone atomic.Uint64
+	Live                                                        atomic.Int64 // sessions open now (SOK-002, SOK-006)
 }
 
 // Global counters of the process.
@@ -184,6 +185,8 @@ func Open(ctx context.Context, cfg Config, start *Msg, onEvent func(Event)) (*Se
 	Counters.Sessions.Add(1)
 	s := &Session{cfg: cfg, t: r.t, onEvent: onEvent, audio: make(chan []byte, cfg.BotFrames),
 		ctl: make(chan *Msg, 64), space: make(chan struct{}, 1), done: make(chan struct{})}
+	Counters.Live.Add(1)
+	go func() { <-s.done; Counters.Live.Add(-1) }()
 	go s.writer()
 	go s.reader()
 	return s, nil

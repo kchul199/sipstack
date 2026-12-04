@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"sipstack/internal/certs"
+	"sipstack/internal/rtmetrics"
 	"sipstack/media"
 	"sipstack/mediasrv"
 	"sipstack/vbg"
@@ -280,7 +281,10 @@ func mediaMetrics(srv *mediasrv.Server) string {
 	put := func(name, kind, help string, val float64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", name, help, name, kind, name, val)
 	}
+	rtmetrics.Collect(func(name, kind, help string, v float64, _ ...string) { put(name, kind, help, v) }) // SOK-009
 	put("vbgw_media_calls", "gauge", "legs held", float64(srv.Calls()))
+	put("vbgw_media_ports_in_use", "gauge", "RTP ports leased (SOK-002)", float64(srv.PortsInUse()))
+	put("vbgw_bot_sessions", "gauge", "bot engine sessions open (SOK-002)", float64(v.Live.Load()))
 	for _, c := range []struct {
 		name, help string
 		v          uint64
