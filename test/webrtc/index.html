@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- Browser check of SIP over WebSocket (M5 F7, WSK-013): JsSIP calls
+     echobot or vbgw over ws:// or wss://. A test tool (D-22), not part of
+     the product. See README.md. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sipstack WebSocket check</title>
+<script src="https://cdn.jsdelivr.net/npm/jssip@3.10.1/dist/jssip.min.js"></script>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 2rem; max-width: 46rem; }
+  label { display: block; margin: .4rem 0; }
+  input { width: 28rem; }
+  pre { background: #f4f4f4; padding: .8rem; height: 20rem; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>SIP over WebSocket check</h1>
+<label>WebSocket URL <input id="url" value="wss://127.0.0.1:5295"></label>
+<label>Call to <input id="target" value="sip:echo@127.0.0.1"></label>
+<label>Our URI <input id="uri" value="sip:web@example.invalid"></label>
+<button id="call">Call</button> <button id="hang" disabled>Hang up</button>
+<audio id="remote" autoplay></audio>
+<pre id="log"></pre>
+<script>
+const log = (...a) => { document.getElementById('log').textContent += a.join(' ') + '\n'; };
+let ua, session;
+document.getElementById('call').onclick = () => {
+  const sock = new JsSIP.WebSocketInterface(document.getElementById('url').value);
+  ua = new JsSIP.UA({ sockets: [sock], uri: document.getElementById('uri').value, register: false });
+  ua.on('connected', () => log('connected'));
+  ua.on('disconnected', () => log('disconnected'));
+  ua.start();
+  session = ua.call(document.getElementById('target').value, {
+    mediaConstraints: { audio: true, video: false },
+    eventHandlers: {
+      progress: e => log('progress', e.response ? e.response.status_code : ''),
+      accepted: e => { log('accepted', e.response.status_code); document.getElementById('hang').disabled = false; },
+      confirmed: () => log('confirmed (ACK sent)'),
+      ended: e => log('ended', e.cause),
+      failed: e => log('failed', e.cause, e.message ? e.message.status_code : ''),
+    },
+  });
+  session.connection.addEventListener('track', e => { document.getElementById('remote').srcObject = e.streams[0]; });
+};
+document.getElementById('hang').onclick = () => { if (session) session.terminate(); };
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@ package b2b
 
 import (
 	"encoding/json"
+	"sipstack/cdr"
 	"sipstack/mctl"
 	"strings"
 )
@@ -33,7 +34,7 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 		if b.lastResort(st, b.cfg.BotLostTarget) {
 			return
 		}
-		st.endReason = "media_error"
+		st.endReason, st.cause = "media_error", cdr.BotLost
 		b.hangupBoth(st, "bot lost")
 	case mctl.EvBotTransfer:
 		b.botTransfer(st, a)
@@ -45,6 +46,7 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 			if st.b != nil {
 				_ = st.b.Cancel()
 			}
+			st.cause = cdr.MediaLost
 			b.fail(st, 503, "media released "+mid)
 			return
 		}

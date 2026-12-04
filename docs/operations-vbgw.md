@@ -4,7 +4,7 @@
 
 ## 1. 상태 확인 (`-admin`)
 
-`vbgw -admin 127.0.0.1:9100`처럼 켠다. 앞단이나 감시 시스템이 닿는 주소로만 연다(인증이 없다).
+`vbgw -admin 127.0.0.1:9100`처럼 켠다. 앞단이나 감시 시스템이 닿는 주소로만 연다. `/healthz`, `/readyz`, `/metrics`는 인증이 없고, 관리 경로(1-2장)는 토큰이 있어야 한다.
 
 | 경로 | 200 | 503 |
 | --- | --- | --- |
@@ -24,6 +24,36 @@
   - 스택과 UDP 전송 지표
 - vbgw-media도 `-admin 127.0.0.1:9101`로 `/healthz`, `/readyz`(드레인 중 503), `/metrics`를 연다. 주요 지표: `vbgw_media_calls`, `vbgw_media_refused_total`, `vbgw_media_lease_expired_total`, `vbgw_media_orphans_total`, `vbgw_media_record_failed_total`, `vbgw_media_record_no_space_total`, `vbgw_media_srtp_calls_total`, `vbgw_media_srtp_auth_failed_total`, `vbgw_media_srtp_replayed_total`, `vbgw_media_srtp_key_warn_total`, `vbgw_bot_connect_failed_total`, `vbgw_bot_tls_failed_total`, `vbgw_bot_auth_failed_total`, `vbgw_bot_lost_total`, `vbgw_bot_frames_dropped_total`
 - 로그: 세 실행 파일 모두 stderr에 JSON 한 줄씩 쓴다. 시작·연결·드레인 줄(`module: main`/`media`)은 `-log off`여도 나온다. 미디어 프로세스를 잃거나 다시 붙으면 vbgw가 Warn 줄(`b2b: media process lost`, `… back`, `… stayed away`)을 남긴다. `-stats`는 stdout의 JSON 줄이다.
+
+## 1-2. 관리 API (M5 F6, ADM-001~010)
+
+`VBGW_ADMIN_TOKEN`(sipproxy는 `SIPPROXY_ADMIN_TOKEN`) 환경 변수를 주면 켜진다. 없으면 관리 경로는 없다(404). `-admin-tls-cert`, `-admin-tls-key`로 HTTPS, `-admin-client-ca`를 더하면 클라이언트 인증서까지 요구한다.
+
+| 경로 | 하는 일 |
+| --- | --- |
+| `GET /calls` | 진행 중인 호(호 ID, 시작, 상태, 트렁크, 레그 수, 봇 여부, 가린 번호). 샤드마다 묻고 1초 안에 못 모으면 `partial: true` |
+| `DELETE /calls/{id}` | 두 레그에 BYE(`Reason: SIP;cause=200;text="admin"`), CDR 원인 `admin`. 없는 호는 404 |
+| `GET /media` | 미디어 프로세스별 연결, 우리가 잡은 레그 수, 마지막 폴링의 호 수·드레인·RTT |
+| `GET /config` | 실행 중인 플래그. 이름에 token, key, pass, secret이 든 값은 `***` |
+| `POST /reload` | SBC 규칙(`sbc`)과 인증서(`tls`)를 다시 읽고 항목별 결과를 준다. 하나라도 실패하면 500이고 그 항목은 옛 값을 쓴다 |
+| `POST /drain` | SIGTERM과 같은 드레인. **M5부터 토큰이 필요하다**(M4에서는 인증 없이 열렸다) |
+
+- 요청: `curl -H "Authorization: Bearer $VBGW_ADMIN_TOKEN" http://127.0.0.1:9100/calls`
+- 제한: 본문 64 KB(413), 출발지마다 초당 10건(429). 요청마다 감사 로그 한 줄(`module: admin`, 출발지, 메서드, 경로, 상태). 토큰과 본문은 남기지 않는다.
+
+## 1-3. SBC 규칙, CDR, WebSocket, ICE-lite (M5 F4, F5, F7, F9)
+
+| 플래그 | 프로세스 | 뜻 |
+| --- | --- | --- |
+| `-sbc-rules file.json` | vbgw, sipproxy | 트렁크(출발지 CIDR 또는 TLS 도메인), 동시 호·CPS 상한, 차단 목록, 헤더 정리, 번호 변환, 코덱·SRTP 정책. SIGHUP이나 `POST /reload`로 다시 읽고, 틀린 파일이면 옛 규칙을 쓴다. 상한을 넘으면 503 + `Retry-After: 5`, 트렁크가 없거나 차단이면 403 |
+| `-hide-topology` | sipproxy(stateful만) | 다음 구간에 우리 Via 하나와 우리 Record-Route 하나만 보인다. 안쪽 Record-Route는 키가 프로세스마다 다른 토큰에 담기므로 재시작하면 이전 대화의 대화 안 요청은 403이다(D-45) |
+| `-cdr-dir dir` | vbgw | 호마다 JSON 한 줄(`cdr.jsonl`). `-cdr-max-mb`(기본 100), `-cdr-max-age`(기본 1h)로 `cdr-<끝 시각>.jsonl`로 바꾼다. 번호는 가린다(`-cdr-raw-numbers`로 원문, 개인정보) |
+| `-cdr-hook URL` | vbgw | 레코드를 100개 또는 1초씩 묶어 POST(JSON lines). 토큰은 `VBGW_CDR_TOKEN`. 실패하면 1초부터 두 배씩 최대 60초 간격으로 다시 보내고, 큐(1만 건)가 넘치면 버리고 센다 |
+| `-ws-listen`, `-wss-listen`, `-ws-origins` | vbgw, echobot | 브라우저용 SIP over WebSocket. wss는 `-tls-cert`를 쓴다. Origin 목록이 비면 Origin 없는 클라이언트만 받는다. 우리는 WebSocket을 걸지 않으므로 그 클라이언트에게 가는 요청은 클라이언트가 연 연결로만 간다 |
+| `-ice` | vbgw | ICE를 제안한 호(브라우저)에 ICE-lite로 답한다. 소리는 DTLS-SRTP(M6) 전까지 브라우저와는 나지 않는다 |
+
+- 지표: `sbc_*`(트렁크별 거절 이유, 정리한 헤더, 규칙 적중, 다시 읽기), `sip_proxy_topology_bad_total`, `cdr_*`(쌓임, 씀, 버림, 쓰기 실패, 회전, 훅 성공·실패·버림), `sip_ws_*`·`sip_wss_*`(업그레이드, Origin 거절, 프로토콜 오류, 1009), 미디어 `ice_nominated`, `ice_consent_lost`
+- CDR 원인 값: `caller_bye`, `callee_bye`, `b_failed`, `no_answer`, `cancelled`, `refused`, `transfer`, `bot_hangup`, `bot_lost`, `media_lost`, `drain`, `admin`, `overload`, `timeout`. 미디어 품질(`media`)과 녹취 파일 이름(`record`)은 미디어 프로세스가 레그를 풀 때 준 값이다. 미디어 프로세스가 답하지 않으면 비어 있다.
 
 ## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37, D-38)
 

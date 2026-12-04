@@ -36,6 +36,10 @@ type Caps struct {
 	// SRTPRequired we offer RTP/SAVP with that key for every suite.
 	SRTP    SRTPPolicy
 	SRTPKey []byte
+	// ICE, when set, makes us an ICE-lite agent on this leg (F9): a=ice-lite,
+	// our credentials, one host candidate and a=rtcp-mux in an offer; in an
+	// answer only when the offer does ICE (and rtcp-mux when it asked).
+	ICE *ICECreds
 }
 
 // PCMU and PCMA are the static G.711 payload types.
@@ -138,7 +142,12 @@ func (c *Caps) offerCrypto() []Crypto {
 // telephone-event (OAN-001). id and version go into the o= line.
 func NewOffer(c Caps, id, version uint64) *Session {
 	s := c.base(id, version)
-	s.Media = []Media{c.audioMedia(c.codecs(), c.TelephoneEvent, c.Dir, c.offerCrypto()...)}
+	m := c.audioMedia(c.codecs(), c.TelephoneEvent, c.Dir, c.offerCrypto()...)
+	if c.ICE != nil {
+		liteAttr(s)
+		c.iceAttrs(&m, true)
+	}
+	s.Media = []Media{m}
 	return s
 }
 
@@ -238,6 +247,12 @@ func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 		}
 		_ = dtmfClock
 		m := c.audioMedia(common, dtmf, AnswerDirection(offer.Direction(om), c.Dir), crypto...)
+		if _, ice := offer.RemoteICE(om); ice && c.ICE != nil {
+			c.iceAttrs(&m, om.RTCPMux())
+			if len(ans.Attrs) == 0 {
+				liteAttr(ans)
+			}
+		}
 		ans.Media = append(ans.Media, m)
 		accepted++
 	}

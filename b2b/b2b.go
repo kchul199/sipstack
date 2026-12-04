@@ -4,14 +4,18 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"sipstack/cdr"
 	"sipstack/internal/shard"
 	"sipstack/mctl"
+	"sipstack/sbc"
 
 	"sipstack/sdp"
+	"sipstack/syntax"
 	"sipstack/ua"
 )
 
@@ -45,7 +49,18 @@ type Config struct {
 	TelephoneEvent int    // our telephone-event payload type (default 101)
 	// SRTP is the SDES policy of both legs (SRT-013, SRT-014): off (the
 	// default), optional or required. Each leg gets its own random key.
-	SRTP        sdp.SRTPPolicy
+	SRTP sdp.SRTPPolicy
+	// ICE makes the caller's leg an ICE-lite agent when its offer does ICE
+	// (WebRTC clients over WebSocket, F9): our credentials and one host
+	// candidate in the answer, checks answered on the RTP port.
+	ICE bool
+	// SBC is the trust-boundary policy (M5 F4): admission, header and number
+	// rules, and per-trunk codecs and SRTP. Nil or without rules: none.
+	SBC *sbc.Engine
+	// CDR receives one record per call (M5 F5); nil: none.
+	CDR *cdr.Writer
+	// BotEngine names the bot engine in records (the -bot address's kind).
+	BotEngine   string
 	Log         *slog.Logger
 	Renew       time.Duration // media lease renewal while A rings (default 10 s, <0 off)
 	RingTimeout time.Duration // B leg attempt at most this long (default 60 s, B2B-015)
@@ -93,23 +108,28 @@ type LegStats struct {
 
 // state is what one pair needs beyond the leg table.
 type state struct {
-	p           *Pair
-	a           *ua.Call
-	aDlg        *ua.Dialog
-	b           *ua.OutCall
-	bDlg        *ua.Dialog
-	midA, midB  string
-	negA, negB  *sdp.Negotiator
-	capsA       sdp.Caps
-	capsB       sdp.Caps
-	offerA      *sdp.Session
-	rang        bool
-	echo        bool
-	bot         bool     // the bot answers A
-	xfer        xferKind // a B leg placed for a transfer the bot asked for (design review D5: one value, not two flags)
-	referred    bool     // that REFER was accepted (202)
-	endReason   string   // for the bot's end (vbgw-protocol.md 7장)
-	ended       bool
+	p          *Pair
+	a          *ua.Call
+	aDlg       *ua.Dialog
+	b          *ua.OutCall
+	bDlg       *ua.Dialog
+	midA, midB string
+	negA, negB *sdp.Negotiator
+	capsA      sdp.Caps
+	capsB      sdp.Caps
+	offerA     *sdp.Session
+	rang       bool
+	echo       bool
+	bot        bool     // the bot answers A
+	xfer       xferKind // a B leg placed for a transfer the bot asked for (design review D5: one value, not two flags)
+	referred   bool     // that REFER was accepted (202)
+	endReason  string   // for the bot's end (vbgw-protocol.md 7장)
+	ended      bool
+	// the call's trunk under the SBC rules at admission (kept for the whole
+	// call, SBC-025), its slot's release, and the numbers it translated
+	trunk       *sbc.Trunk
+	release     func()
+	numbers     []sbc.Change
 	aRemote     string    // A was replaced (RFC 3891): the new A leg lives on the shard of this Call-ID
 	moving      bool      // a Replaces INVITE is taking A over
 	ringOut     bool      // the B leg rang too long: we cancelled it (B2B-015)
@@ -117,6 +137,7 @@ type state struct {
 	handoff     int       // drain: 1 the agent call is being handed to the caller's side, 2 that failed
 	botLost     bool      // the bot engine is gone; a bridge to BotLostTarget is the call's last chance
 	farewell    bool      // drain: the farewell is playing, BYE follows
+	callFacts             // for the call's record (M5 F5)
 }
 
 // xferKind is the transfer a B leg was placed for.
@@ -181,14 +202,21 @@ type stream struct {
 	dtmf   uint8
 	dir    sdp.Direction
 	srtp   *mctl.SRTPArgs // the SDES keys, when the stream is SRTP
+	ice    *mctl.ICEArgs  // ICE-lite credentials, when both SDPs do ICE (F9)
 }
 
 // caps are a leg's offer and answer capabilities on its media port: our
 // telephone-event and, unless SRTP is off, a fresh key for this leg
 // (SRT-015).
-func (b *B2B) caps(addr netip.Addr, port int) sdp.Caps {
+func (b *B2B) caps(t *sbc.Trunk, addr netip.Addr, port int) sdp.Caps {
 	c := sdp.Caps{Addr: addr.String(), Port: port, TelephoneEvent: b.cfg.TelephoneEvent, SRTP: b.cfg.SRTP}
-	if b.cfg.SRTP != sdp.SRTPOff {
+	if t != nil { // the trunk's media policy (SBC-021, SBC-022)
+		if p, ok := sdp.ParseSRTPPolicy(t.SRTP); ok && t.SRTP != "" {
+			c.SRTP = p
+		}
+		c.Codec = trunkCodecs(t)
+	}
+	if c.SRTP != sdp.SRTPOff {
 		c.SRTPKey = make([]byte, sdp.SRTPKeyLen)
 		_, _ = rand.Read(c.SRTPKey) // crypto/rand does not fail (Go 1.24)
 	}
@@ -197,7 +225,7 @@ func (b *B2B) caps(addr netip.Addr, port int) sdp.Caps {
 
 // params are the media parameters of s for Media.Start and Update.
 func (s stream) params() Params {
-	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp}
+	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp, ICE: s.ice}
 }
 
 // legOf is the stream of remote with the SDES keys local and remote agree
@@ -216,6 +244,7 @@ func legOf(local, remote *sdp.Session) (stream, bool) {
 	if on {
 		s.srtp = &mctl.SRTPArgs{Suite: k.Suite, Tx: k.Tx, Rx: k.Rx}
 	}
+	s.ice = iceOf(local, remote)
 	return s, true
 }
 
@@ -268,4 +297,73 @@ func (b *B2B) lg(st *state) *slog.Logger {
 	cid, _ := st.a.Req.CallID()
 	// the field names of obs.For (b2b does not import obs, design chapter 3)
 	return b.cfg.Log.With("module", "b2b", "call_id", cid, "branch", "-", "shard", b.cfg.Shard, "mid", st.midA)
+}
+
+// trunkCodecs are our codecs the trunk allows, in our order (SBC-021); nil
+// when it has no list (the default set).
+func trunkCodecs(t *sbc.Trunk) []sdp.Codec {
+	if t == nil || len(t.Codecs) == 0 {
+		return nil
+	}
+	out := []sdp.Codec{}
+	for _, c := range []sdp.Codec{sdp.PCMU, sdp.PCMA} {
+		if t.CodecAllowed(c.Name) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// outTrunk is the trunk of the B leg's target: the trunk whose sources hold
+// the target host, else the call's own trunk.
+func (b *B2B) outTrunk(st *state, target string) *sbc.Trunk {
+	if r := b.cfg.SBC.Rules(); r != nil {
+		if u, err := syntax.ParseURI(target); err == nil {
+			if a, err := netip.ParseAddr(u.Host); err == nil {
+				for _, t := range r.Trunks {
+					for _, p := range t.Sources {
+						if p.Contains(a) {
+							return t
+						}
+					}
+				}
+			}
+		}
+	}
+	return st.trunk
+}
+
+// admit runs the SBC on a new INVITE (SBC-001..006, SBC-010, SBC-013): a
+// refusal answers the call and returns false; otherwise the call's trunk,
+// slot and translated numbers are kept in st.
+func (b *B2B) admit(c *ua.Call, st *state) bool {
+	e := b.cfg.SBC
+	if !e.Enabled() {
+		return true
+	}
+	from, _ := c.Req.From()
+	d := e.Admit(c.Source(), c.PeerDomain(), from.URI.User, time.Now())
+	if d.Code != 0 {
+		if e.LogOK(c.Source(), time.Now()) {
+			b.cfg.Log.Info("b2b: refused by policy", "src", c.Source().String(), "code", d.Code, "reason", d.Reason)
+		}
+		if d.Code == 503 {
+			_ = c.RejectWith(503, [2]string{"Retry-After", strconv.Itoa(d.RetryAfter)})
+		} else {
+			_ = c.Reject(d.Code)
+		}
+		b.emitRefused(c, d.Code, cdr.Refused, "policy: "+d.Reason, d.Trunk, nil)
+		return false
+	}
+	st.trunk, st.release = d.Trunk, d.Release
+	if len(d.Trunk.Codecs) > 0 && len(trunkCodecs(d.Trunk)) == 0 {
+		e.Refused(d.Trunk.Name, sbc.ReasonCodecs)
+		d.Release()
+		_ = c.Reject(488) // the trunk allows none of our codecs
+		b.emitRefused(c, 488, cdr.Refused, "policy: "+sbc.ReasonCodecs, d.Trunk, nil)
+		return false
+	}
+	e.NormalizeIn(d.Trunk, c.Req)
+	st.numbers = e.Translate(d.Trunk, sbc.In, c.Req)
+	return true
 }

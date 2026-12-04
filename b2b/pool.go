@@ -52,6 +52,15 @@ type MediaNode struct {
 	Down atomic.Bool
 	bot  atomic.Value // string: the process's bot engine health ("ok", "down", "none")
 	full atomic.Bool  // from the last poll: draining or at its call limit (service review V3)
+	last atomic.Value // nodeStat: the last poll's answer (ADM-007)
+}
+
+// nodeStat is what the last stats poll of a node said.
+type nodeStat struct {
+	calls    int
+	draining bool
+	rtt      time.Duration
+	at       time.Time
 }
 
 var (
@@ -93,7 +102,9 @@ func (p *MediaPool) poll(ctx context.Context) {
 				Draining bool   `json:"draining"`
 			}
 			qctx, cancel := context.WithTimeout(ctx, time.Second)
+			t0 := time.Now()
 			if err := c.Do(qctx, mctl.OpStats, "", nil, &res); err == nil {
+				n.last.Store(nodeStat{calls: res.Calls, draining: res.Draining, rtt: time.Since(t0), at: time.Now()})
 				n.bot.Store(res.Bot)
 				// a leg pair needs two: one free slot is not room for a call
 				n.full.Store(res.Draining || (res.MaxCalls > 0 && res.Calls+2 > res.MaxCalls))

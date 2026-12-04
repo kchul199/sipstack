@@ -33,6 +33,7 @@ type fakeMedia struct {
 	bot      *mctl.BotArgs
 	port     int
 	srtp     map[string]*mctl.SRTPArgs // last keys per leg
+	ice      map[string]*mctl.ICEArgs  // last ICE setting per leg
 }
 
 func (f *fakeMedia) add(s string) { f.mu.Lock(); f.log = append(f.log, s); f.mu.Unlock() }
@@ -72,6 +73,10 @@ func (f *fakeMedia) Start(mid string, p Params, mode string, bot *mctl.BotArgs, 
 		f.srtp = map[string]*mctl.SRTPArgs{}
 	}
 	f.srtp[mid] = p.SRTP
+	if f.ice == nil {
+		f.ice = map[string]*mctl.ICEArgs{}
+	}
+	f.ice[mid] = p.ICE
 	failBot := f.failBot
 	if bot != nil {
 		f.bot = bot

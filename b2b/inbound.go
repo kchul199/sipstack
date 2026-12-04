@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"sipstack/cdr"
 	"sipstack/mctl"
 	"sipstack/sdp"
 	"sipstack/syntax"
@@ -19,19 +20,29 @@ func (b *B2B) OnInvite(c *ua.Call) {
 		b.takeOver(c, r)
 		return
 	}
+	pre := &state{}
+	if !b.admit(c, pre) {
+		return // refused by the SBC policy (SBC-002..004)
+	}
 	callID, _ := c.Req.CallID()
 	p, err := b.Table.Open(callID)
 	if err != nil {
 		_ = c.RejectWith(503, [2]string{"Retry-After", "5"}) // B2B-016
+		release(pre)
+		b.emitRefused(c, 503, cdr.Overload, err.Error(), pre.trunk, pre.numbers)
 		return
 	}
 	off, err := c.Offer()
 	if err != nil || off == nil {
 		b.Table.Remove(p)
+		release(pre)
 		_ = c.Reject(488) // v0: an early offer is required
+		b.emitRefused(c, 488, cdr.Refused, "no offer", pre.trunk, pre.numbers)
 		return
 	}
-	st := &state{p: p, a: c, offerA: off, midA: b.cfg.Mids.Next(), negA: sdp.NewNegotiator(uint64(len(callID)) + 1)}
+	st := &state{p: p, a: c, offerA: off, midA: b.cfg.Mids.Next(), negA: sdp.NewNegotiator(uint64(len(callID)) + 1),
+		trunk: pre.trunk, release: pre.release, numbers: pre.numbers}
+	st.start = time.Now()
 	b.st[p] = st
 	target, from, ok := "", "", false
 	if b.cfg.Target != nil {
@@ -52,7 +63,12 @@ func (b *B2B) OnInvite(c *ua.Call) {
 				b.fail(st, 503, "media: "+err.Error())
 				return
 			}
-			st.capsA = b.caps(addr, port)
+			st.capsA = b.caps(st.trunk, addr, port)
+			if b.cfg.ICE {
+				if cr, err := sdp.NewICECreds(); err == nil {
+					st.capsA.ICE = &cr
+				}
+			}
 			// an offer we cannot answer (no common codec, or SRTP the policy does
 			// not allow) gets 488 before any B leg rings (SRT-013)
 			if _, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err != nil {
@@ -105,6 +121,9 @@ func (b *B2B) answerA(st *state, mode string) bool {
 		return false
 	}
 	st.aDlg = d
+	if st.answer.IsZero() {
+		st.answer = time.Now()
+	}
 	sa, ok := legOf(st.negA.Local(), st.offerA)
 	if ans, ok2 := streamOf(st.negA.Local()); ok && ok2 {
 		sa.pt = ans.pt // we send what our answer chose
@@ -149,6 +168,9 @@ func (b *B2B) fail(st *state, code int, reason string) {
 		}
 	}
 	b.lg(st).Info("b2b: call failed", "code", code, "reason", reason)
+	if st.code == 0 {
+		st.code, st.reason = code, reason
+	}
 	b.finish(st)
 }
 
@@ -158,6 +180,7 @@ func (b *B2B) finish(st *state) {
 		return
 	}
 	st.ended = true
+	release(st)
 	st.p.Set(st.p.A, Ended, "", 0)
 	if st.p.B != nil {
 		st.p.Set(st.p.B, Ended, "", 0)
@@ -166,7 +189,7 @@ func (b *B2B) finish(st *state) {
 	if reason == "" {
 		reason = "caller_hangup"
 	}
-	b.cfg.Media.Release(st.midA, reason)
+	b.releaseA(st, reason)
 	if st.midB != "" {
 		b.cfg.Media.Release(st.midB, reason)
 	}
@@ -190,6 +213,9 @@ func (b *B2B) hangupBoth(st *state, reason string) {
 		_ = st.a.Reject(480)
 	}
 	b.lg(st).Info("b2b: call ended", "reason", reason)
+	if st.reason == "" {
+		st.reason = reason
+	}
 	b.finish(st)
 }
 
@@ -200,6 +226,9 @@ func (b *B2B) OnCancelled(c *ua.Call) {
 		if st := b.st[p]; st != nil {
 			if st.b != nil {
 				_ = st.b.Cancel()
+			}
+			if st.cause == "" {
+				st.cause, st.code = cdr.Cancelled, 487
 			}
 			b.finish(st)
 		}
@@ -268,4 +297,12 @@ func (b *B2B) answerBot(st *state, callID string) {
 			b.answerA(st, "")
 		})
 	})
+}
+
+// release frees the call's SBC slot once.
+func release(st *state) {
+	if st.release != nil {
+		st.release()
+		st.release = nil
+	}
 }

@@ -5,6 +5,7 @@ import (
 
 	"sipstack/internal/shard"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/syntax"
 	"sipstack/transport"
 )
@@ -38,6 +39,12 @@ func (p *Proxy) forwardStateless(in *syntax.Message) {
 			h, port := splitHostPort(f.SentBy)
 			v := syntax.Via{Protocol: "SIP", Version: "2.0", Transport: proto.String(), Host: h, Port: port,
 				Params: []syntax.Param{{Name: "branch", Value: branch, HasValue: true}}}
+			if p.seal != nil { // an ACK leaves no response to route back: only our Via goes (SBC-016)
+				req.Headers.Del("Via")
+				for _, h := range sbc.HiddenHeaders {
+					req.Headers.Del(h)
+				}
+			}
 			req.Headers.Prepend("Via", v.String())
 			if p.snd.SendStateless(req, transport.Addr{Proto: proto, Remote: t.Addr, Name: hopDomain(hop)}) == nil {
 				p.cfg.Stats.Stateless.Add(1)
