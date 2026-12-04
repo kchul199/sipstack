@@ -121,6 +121,9 @@ type InviteOpts struct {
 	// challenge) before it goes: a policy hook, e.g. the SBC's outbound
 	// number rules and header strip list. It must keep the message valid.
 	Edit func(*syntax.Message)
+	// NoRedirect fails the call on a 3xx instead of following its Contact
+	// (UAC-018).
+	NoRedirect bool
 }
 
 // ErrNoCapacity is returned when the UAC holds MaxCalls already.
@@ -157,19 +160,21 @@ type OutCall struct {
 	cancel bool               // CANCEL requested
 	done   bool               // OnFailed or OnEnded already reported
 
-	cseq    uint32                   // CSeq of the INVITE being sent (1, then +1 per authenticated resend)
-	fromTag string                   // kept across resends
-	sess    map[string]*auth.Session // challenge header name -> session (UAC-009)
-	authTry int
-	sdpSeen bool             // a provisional response carried SDP (OAN-006)
-	sessTry int              // 422 resends so far (SST-008)
-	byeOut  bool             // a BYE was sent
-	reason  string           // overrides the reason of OnEnded when set (session timer, update failed)
-	ringT   timer            // no final answer in time: CANCEL
-	cancelT timer            // no 487 after CANCEL: give up
-	targets []resolve.Target // resolved next hops (RSV-010), or nil when NextHop was given
-	tgt     int              // the one in use
-	hop     transport.Addr   // where the INVITE goes: address, transport, TLS name
+	cseq      uint32                   // CSeq of the INVITE being sent (1, then +1 per authenticated resend)
+	fromTag   string                   // kept across resends
+	sess      map[string]*auth.Session // challenge header name -> session (UAC-009)
+	authTry   int
+	sdpSeen   bool             // a provisional response carried SDP (OAN-006)
+	sessTry   int              // 422 resends so far (SST-008)
+	byeOut    bool             // a BYE was sent
+	reason    string           // overrides the reason of OnEnded when set (session timer, update failed)
+	ringT     timer            // no final answer in time: CANCEL
+	cancelT   timer            // no 487 after CANCEL: give up
+	targets   []resolve.Target // resolved next hops (RSV-010), or nil when NextHop was given
+	redirects int              // 3xx followed (UAC-019)
+	tried     map[string]bool  // URIs tried, against redirect loops
+	tgt       int              // the one in use
+	hop       transport.Addr   // where the INVITE goes: address, transport, TLS name
 }
 
 func (c *OutCall) stopTimers() {
@@ -214,6 +219,7 @@ type uacStats struct {
 	PrackTx, RelDup, RelOutOfOrder                                           atomic.Uint64
 	UpdateOut, SessRefresh, SessBye, RingTimeouts, CancelTimeouts            atomic.Uint64
 	Failover, LocateFailed, LocateLost                                       atomic.Uint64
+	Redirected                                                               atomic.Uint64 // 3xx followed (UAC-018)
 }
 
 // NewUAC builds the UAC of one shard. Call SetClient before the stack starts.
