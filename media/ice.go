@@ -26,9 +26,9 @@ type ICE struct {
 	lastCheck               time.Time
 	Checks, BadAuth, Nomins uint64 // under mu
 	RoleConflicts, Unknown  uint64
-	Muted                   uint64    // error answers not sent: over errPerSec (ICE-018)
-	errSec                  int64     // the second errSent counts in
-	errSent                 int       // error answers sent in errSec
+	Muted                   uint64 // error answers not sent: over errPerSec (ICE-018)
+	errSec                  int64  // the second errSent counts in
+	errSent                 int    // error answers sent in errSec
 }
 
 // errPerSec bounds the error answers to failed checks: a spoofed flood gets
