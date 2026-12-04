@@ -8,14 +8,14 @@
   1. AI 콜봇 게이트웨이(VBGW)의 기반 엔진
   2. 범용 SIP proxy·B2BUA로도 동작하는 스택
 - 구조: `README.md`, `docs/architecture.md`. 결정: `docs/decisions.md`(D-1~). 요구사항: `docs/requirements/`(장별 파일, ID로 추적).
-- 현재 마일스톤: M5(TLS, SRTP, SBC, CDR, 관리 API, WebSocket, ICE-lite 등). 계획 `docs/m5-plan.md`, 명세 `docs/requirements/m5.md`, 스프린트 `docs/m5-sprints.md`.
+- 현재 마일스톤: M6(소크·성능, 상호 운용, 연동 기능, G.722·봇 16 kHz 등). 계획 `docs/m6-plan.md`, 명세 `docs/requirements/m6.md`, 스프린트 `docs/m6-sprints.md`. M5 문서(`m5-*`)는 이력으로 남는다.
 
 ## 세션 시작과 끝
 
 **시작할 때**
 1. `git pull`(작업 브랜치면 그 브랜치).
 2. `docs/HANDOFF.md`를 읽고, 거기 적힌 "다음 할 일"부터 이어서 한다.
-3. 진행 중 스프린트의 `docs/m5-sprints.md` 해당 장을 본다.
+3. 진행 중 스프린트의 `docs/m6-sprints.md` 해당 장을 본다.
 
 **끝낼 때 (빠뜨리지 않는다)**
 1. 아래 "확인" 명령을 모두 통과시킨다.
@@ -54,7 +54,7 @@ go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix <ci.yml의 목
 
 ## 커밋과 PR
 
-- main에 직접 커밋하지 않는다. 작업 브랜치(예: `m5-s1s2`)에서 하고 PR로 merge한다.
+- main에 직접 커밋하지 않는다. 작업 브랜치(예: `m6-s4`)에서 하고 PR로 merge한다.
 - 커밋 메시지는 영어, 무엇을 왜 바꿨는지와 요구사항 ID.
 - 문서(`docs/`)는 한국어로 쓴다.
 - GitHub GraphQL이 막힌 환경이면 PR은 `gh api repos/kchul199/sipstack/pulls`로 만든다.
