@@ -161,7 +161,7 @@ func (s *Server) lookup(req *syntax.Message) *Dialog {
 type Call struct {
 	Req    *syntax.Message // the INVITE as the application sees it (Rewrite may change it)
 	orig   *syntax.Message // the INVITE as it came, once Rewrite ran: our answers and the dialog use it
-	Dialog *Dialog // set by Accept
+	Dialog *Dialog         // set by Accept
 	srv    *Server
 	tx     transaction.ServerTx
 	tag    string

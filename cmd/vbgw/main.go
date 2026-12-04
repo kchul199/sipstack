@@ -241,7 +241,7 @@ func main() {
 			tus[i] = t
 			return t
 		}}, stp, clock.Real{}, nil)
-	regs = loadRegs(*regFile, *instanceFile, "sip:vbgw@"+adv, st, stp, sched0)
+	regs = loadRegs(*regFile, *instanceFile, "sip:vbgw@"+adv, st, stp, sched0, lg)
 	dialer := ua.NewDialer(st, uacs)
 	wire(tus, dialer, ua.NewShards(*shards, post))
 	mm.OnEvent = func(callID, mid, op string, a json.RawMessage) {

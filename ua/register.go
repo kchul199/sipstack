@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	mrand "math/rand/v2"
 	"os"
@@ -56,7 +57,8 @@ type RegConfig struct {
 	// Ping tests the flow (transport.Ping on the stack's transport).
 	Ping func(dst transport.Addr, timeout time.Duration, fn func(ok bool)) error
 
-	Shard, Shards int // the Call-ID is made to land on Shard
+	Shard, Shards int          // the Call-ID is made to land on Shard
+	Log           *slog.Logger // state changes (nil: none; review V7)
 	Rand          func() float64
 	Now           func() time.Time
 }
@@ -94,6 +96,9 @@ type Registration struct {
 	flowTimer       time.Duration // from Flow-Timer
 	stopDone        func()
 	ref             transaction.Ref
+	pending         bool // a REGISTER of ref is in flight: one at a time (RFC 3261 §10.2; review F4)
+	bound           bool // a 2xx since the last removal: Stop must send Expires 0 (review F5)
+	unreg           bool // the REGISTER in flight is the removal
 
 	state    atomic.Int32
 	outbound atomic.Bool // the registrar supports outbound (OUT-002)
@@ -182,23 +187,44 @@ func (r *Registration) Name() string { return r.cfg.Name }
 func (r *Registration) Start() { r.send() }
 
 // Stop removes the binding (Expires 0, REG-005, REG-020); done runs when
-// the registrar answered or the transaction ended.
+// the registrar answered or the transaction ended. A binding the registrar
+// may hold (a 2xx came, or a REGISTER is still in flight) is removed in
+// every state; an in-flight REGISTER is let finish first (review F5).
 func (r *Registration) Stop(done func()) {
 	r.stopTimers()
-	if r.State() != RegRegistered {
-		r.state.Store(int32(RegStopped))
+	if r.State() == RegStopped {
 		if done != nil {
 			done()
 		}
 		return
 	}
-	r.stopDone = done
 	r.state.Store(int32(RegStopped))
-	r.authTry = 0
-	if err := r.sendExpires(0); err != nil && done != nil {
-		r.stopDone = nil
-		done()
+	r.stopDone = done
+	switch {
+	case r.pending: // OnResponse or txLost goes on
+	case r.bound:
+		r.unregister()
+	default:
+		r.finishStop()
 	}
+}
+
+// unregister sends Expires 0 for the binding.
+func (r *Registration) unregister() {
+	r.unreg, r.authTry = true, 0
+	if err := r.sendExpires(0); err != nil {
+		r.finishStop()
+	}
+}
+
+// stopped goes on with a Stop once the REGISTER in flight ended: removal
+// if a binding may be there, else done.
+func (r *Registration) stopped() {
+	if r.bound && !r.unreg {
+		r.unregister()
+		return
+	}
+	r.finishStop()
 }
 
 func (r *Registration) stopTimers() {
@@ -213,7 +239,7 @@ func (r *Registration) stopTimers() {
 }
 
 func (r *Registration) send() {
-	if r.State() == RegStopped {
+	if r.State() == RegStopped || r.pending {
 		return
 	}
 	if r.State() != RegRegistered {
@@ -257,26 +283,53 @@ func (r *Registration) sendExpires(exp time.Duration) error {
 	if err != nil {
 		return err
 	}
-	r.ref = ref
+	r.ref, r.pending = ref, true
 	r.Stats.Sent.Add(1)
 	return nil
 }
 
+// ours reports whether tx is the REGISTER in flight; answers and ends of
+// older ones are ignored (review F4, F6).
+func (r *Registration) ours(tx transaction.Tx) bool {
+	return r.pending && tx != nil && tx.Key().Branch == r.ref.Branch
+}
+
 // OnResponse implements transaction.TU.
-func (r *Registration) OnResponse(_ transaction.ClientTx, resp *syntax.Message) {
+func (r *Registration) OnResponse(tx transaction.ClientTx, resp *syntax.Message) {
 	code := resp.StatusCode
-	switch {
-	case code < 200:
+	if code < 200 || !r.ours(tx) {
 		return
-	case r.State() == RegStopped && (code == 401 || code == 407) && r.retryAuth(resp, 0):
-	case r.State() == RegStopped:
-		r.finishStop()
+	}
+	r.pending = false
+	if r.State() == RegStopped {
+		r.onStopped(resp)
+		return
+	}
+	switch {
 	case code < 300:
 		r.registered(resp)
 	case (code == 401 || code == 407) && r.retryAuth(resp, r.expires):
 	case code == 423 && r.tooBrief(resp):
 	default:
 		r.failed(code, retryAfter(resp))
+	}
+}
+
+// onStopped takes the final answer to a REGISTER after Stop.
+func (r *Registration) onStopped(resp *syntax.Message) {
+	code := resp.StatusCode
+	switch {
+	case r.unreg && (code == 401 || code == 407) && r.retryAuth(resp, 0):
+	case r.unreg:
+		if code < 300 {
+			r.bound = false
+		}
+		r.finishStop()
+	default: // the REGISTER Stop let finish
+		if code < 300 {
+			r.bound = true
+		}
+		r.stopped()
 	}
 }
 
@@ -291,10 +344,14 @@ func (r *Registration) finishStop() {
 // registered takes a 2xx: the time granted, outbound support, the
 // refresh and keepalive timers (REG-002, OUT-002, OUT-006).
 func (r *Registration) registered(resp *syntax.Message) {
-	r.fails, r.authTry = 0, 0
+	r.fails, r.authTry, r.bound = 0, 0, true
 	r.Stats.OK.Add(1)
+	was := r.State()
 	r.state.Store(int32(RegRegistered))
 	granted := r.granted(resp)
+	if was != RegRegistered {
+		r.log("registration: registered", "expires", granted.String())
+	}
 	r.outbound.Store(r.cfg.Outbound && optionTag(resp, "outbound"))
 	r.flowTimer = 0
 	if v, ok := resp.Headers.Get("Flow-Timer"); ok {
@@ -402,8 +459,15 @@ func (r *Registration) failed(code int, after time.Duration) {
 	if wait <= 0 {
 		wait = Backoff(r.cfg.MinWait, r.cfg.MaxWait, r.fails, r.cfg.Rand())
 	}
-	_ = code
+	r.log("registration: failed", "code", code, "fails", r.fails, "retry_in", wait.String())
 	r.timer = r.sched.AfterFunc(wait, r.send)
+}
+
+// log writes a state change with the trunk's name (code 0: no answer).
+func (r *Registration) log(msg string, args ...any) {
+	if r.cfg.Log != nil {
+		r.cfg.Log.Info(msg, append([]any{"trunk", r.cfg.Name}, args...)...)
+	}
 }
 
 // Backoff is the wait after the n-th failure in a row: min * 2^(n-1),
@@ -467,7 +531,11 @@ func (r *Registration) keepalive() {
 
 func (r *Registration) flowFailed() {
 	r.Stats.FlowFailed.Add(1)
+	r.log("registration: flow failed")
 	r.outbound.Store(false)
+	if r.pending { // a REGISTER is on its way already; its answer decides (review F4)
+		return
+	}
 	r.stopTimers()
 	r.state.Store(int32(RegRegistering))
 	if r.fails > 0 { // the registrar was failing too: wait as after any failure
@@ -478,14 +546,22 @@ func (r *Registration) flowFailed() {
 }
 
 // OnTimeout implements transaction.TU.
-func (r *Registration) OnTimeout(transaction.Tx) { r.txLost() }
+func (r *Registration) OnTimeout(tx transaction.Tx) { r.txLost(tx) }
 
 // OnTransportError implements transaction.TU.
-func (r *Registration) OnTransportError(transaction.Tx, error) { r.txLost() }
+func (r *Registration) OnTransportError(tx transaction.Tx, _ error) { r.txLost(tx) }
 
-func (r *Registration) txLost() {
+func (r *Registration) txLost(tx transaction.Tx) {
+	if !r.ours(tx) {
+		return
+	}
+	r.pending = false
 	if r.State() == RegStopped {
-		r.finishStop()
+		if r.unreg {
+			r.finishStop()
+			return
+		}
+		r.stopped()
 		return
 	}
 	r.failed(0, 0)

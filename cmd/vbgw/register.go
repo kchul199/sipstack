@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -43,7 +44,7 @@ type regSet struct {
 
 // loadRegs reads the file and makes the registrations (not started). A bad
 // file ends the program with 2.
-func loadRegs(path, instanceFile, contact string, st *transaction.Stack, tp transport.Transport, sched shard.Scheduler) *regSet {
+func loadRegs(path, instanceFile, contact string, st *transaction.Stack, tp transport.Transport, sched shard.Scheduler, lg *slog.Logger) *regSet {
 	rs := &regSet{post: func(fn func()) error { return st.PostShard(0, fn) }}
 	if path == "" {
 		return rs
@@ -80,6 +81,7 @@ func loadRegs(path, instanceFile, contact string, st *transaction.Stack, tp tran
 			}
 		}
 		cfg.Shard, cfg.Shards = 0, len(st.Loops())
+		cfg.Log = lg
 		rs.regs = append(rs.regs, ua.NewRegistration(cfg, st, sched, func(fn func()) { _ = st.PostShard(0, fn) }))
 	}
 	return rs
