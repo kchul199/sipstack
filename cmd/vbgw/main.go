@@ -194,7 +194,7 @@ func main() {
 	}
 	stp, cols = bt.T, append(cols, bt.Cols...)
 	if bt.TLS != nil {
-		protos, contactTLS = append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
+		protos, contactTLS = append(protos, resolve.TLS), tlsF.Contact("vbgw")
 	}
 	if bt.Store != nil {
 		reload = append(reload, adminapi.Item{Name: "tls", Fn: bt.Store.Reload})

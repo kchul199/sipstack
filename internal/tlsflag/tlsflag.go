@@ -21,6 +21,7 @@ import (
 // Flags are the TLS options of one executable.
 type Flags struct {
 	Listen, Advertise, Cert, Key, CA, ClientAuth string
+	ContactForm                                  string // -tls-contact: sips or transport
 	Wildcard, PreferTLS                          bool
 	Warn                                         time.Duration
 }
@@ -33,6 +34,7 @@ func (f *Flags) Register(fs *flag.FlagSet) {
 	fs.StringVar(&f.Key, "tls-key", "", "the key of -tls-cert (PEM)")
 	fs.StringVar(&f.CA, "tls-ca", "", "CA certificates (PEM) the peers' certificates must chain to (default: the system's)")
 	fs.StringVar(&f.ClientAuth, "tls-client-auth", "none", "client certificates on inbound TLS: none, request or require")
+	fs.StringVar(&f.ContactForm, "tls-contact", "sips", "our Contact on TLS calls: sips (sips:user@host:port, RFC 5630) or transport (sip:...;transport=tls, for peers that refuse sips)")
 	fs.BoolVar(&f.Wildcard, "tls-allow-wildcard", false, "let a *.example.com certificate speak for sip.example.com (RFC 5922 says no)")
 	fs.BoolVar(&f.PreferTLS, "prefer-tls", false, "use TLS for sip: targets too when DNS offers it (NAPTR SIPS+D2T, _sips._tcp)")
 	fs.DurationVar(&f.Warn, "tls-cert-warn", 30*24*time.Hour, "warn daily when our certificate expires within this")
@@ -40,6 +42,28 @@ func (f *Flags) Register(fs *flag.FlagSet) {
 
 // On reports whether TLS is configured.
 func (f *Flags) On() bool { return f.Listen != "" }
+
+// Contact is our Contact URI on TLS calls for user, "" without TLS. A
+// sip: URI with a port and no transport would be reached over UDP by a
+// peer that follows RFC 3263 (rfc review R3).
+func (f *Flags) Contact(user string) string {
+	if !f.On() {
+		return ""
+	}
+	if f.ContactForm == "transport" {
+		return "sip:" + user + "@" + f.SentBy() + ";transport=tls"
+	}
+	return "sips:" + user + "@" + f.SentBy()
+}
+
+// CheckContact checks -tls-contact.
+func (f *Flags) CheckContact() error {
+	switch f.ContactForm {
+	case "", "sips", "transport":
+		return nil
+	}
+	return fmt.Errorf("-tls-contact: %q is not sips or transport", f.ContactForm)
+}
 
 // SentBy is our TLS host:port for Via, Contact and Record-Route.
 func (f *Flags) SentBy() string {
@@ -145,6 +169,9 @@ type Built struct {
 // reloaded on SIGHUP (Watch, logf).
 func Transports(udp *transport.UDP, f *Flags, w *WSFlags, base transport.TCPConfig, logf func(string)) (Built, error) {
 	b := Built{T: udp}
+	if err := f.CheckContact(); err != nil {
+		return b, err
+	}
 	mux := transport.NewMux()
 	_ = mux.Add(udp, transport.ProtoUDP)
 	extra := false

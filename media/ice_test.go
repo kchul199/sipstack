@@ -148,3 +148,32 @@ func TestICESameCredentials(t *testing.T) {
 		t.Fatal("path lost on an unchanged update")
 	}
 }
+
+// A re-INVITE with the same credentials sets the SDP address again: the
+// nominated path stays the media destination; after a restart the SDP
+// address is used until the next nomination (design review D3).
+// req: ICE-014
+func TestICEReinviteKeepsPath(t *testing.T) {
+	_, pa := peer(t)
+	_, po := peer(t)
+	s := newSess(t, pool(t, 1), pa, nil)
+	a := NewICE("ours", "ourpasswordourpassword12", "theirs", "theirpasswordtheirpass")
+	s.SetICE(a)
+	s.handle(time.Now(), po, check("ours:theirs", "ourpasswordourpassword12", true, false))
+	a.Restart("ours", "ourpasswordourpassword12", "theirs", "theirpasswordtheirpass") // no restart
+	s.SetRemote(pa)
+	s.mu.Lock()
+	rem := s.remote
+	s.mu.Unlock()
+	if rem != po {
+		t.Fatalf("re-INVITE moved the media to %v, nominated %v", rem, po)
+	}
+	a.Restart("ours2", "ourpasswordourpassword34", "theirs2", "theirpasswordtheirpas2")
+	s.SetRemote(pa)
+	s.mu.Lock()
+	rem = s.remote
+	s.mu.Unlock()
+	if rem != pa {
+		t.Fatalf("after a restart: %v", rem)
+	}
+}
