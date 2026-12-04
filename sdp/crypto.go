@@ -118,15 +118,17 @@ func (c Crypto) String() string {
 func (c Crypto) attr() Attr { return Attr{Name: "crypto", Value: c.String(), HasValue: true} }
 
 // usable reports whether we can take c: a suite we know, a key of the right
-// length, at most one MKI, a lifetime that is not shorter than a call needs,
-// and no session parameters (UNENCRYPTED_SRTP and the like change the
-// transform, RFC 4568 §6.3).
+// length, no MKI, a lifetime that is not shorter than a call needs, and no
+// session parameters (UNENCRYPTED_SRTP and the like change the transform,
+// RFC 4568 §6.3). A line with an MKI puts an MKI field in every packet
+// (RFC 3711 §3.1); our transform has none, so such a line is skipped and
+// the offer's next line, or none, is used.
 func (c Crypto) usable() bool {
 	known := false
 	for _, s := range SRTPSuites {
 		known = known || strings.EqualFold(s, c.Suite)
 	}
-	return known && len(c.Key) == SRTPKeyLen && c.Params == "" && lifetimeOK(c.Lifetime)
+	return known && len(c.Key) == SRTPKeyLen && c.Params == "" && c.MKI == "" && lifetimeOK(c.Lifetime)
 }
 
 // lifetimeOK accepts no lifetime, or one of at least 2^31 packets (written
