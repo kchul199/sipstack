@@ -57,6 +57,14 @@ func main() {
 	if *token == "" {
 		*token = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11
 	}
+	var admLn net.Listener
+	if *adminAddr != "" { // opened now: a wrong address is a bad flag (service review V10)
+		var err error
+		if admLn, err = net.Listen("tcp", *adminAddr); err != nil {
+			fmt.Fprintln(os.Stderr, "-admin:", err)
+			os.Exit(2)
+		}
+	}
 	ip, err := netip.ParseAddr(*mediaIP)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "-media-ip is required:", err)
@@ -117,7 +125,7 @@ func main() {
 	say("vbgw-media listening on %s %s", network, addr)
 	go func() { _ = srv.Serve(l) }()
 	if *adminAddr != "" {
-		go serveAdmin(*adminAddr, srv)
+		go serveAdmin(admLn, srv)
 	}
 	if *stats > 0 {
 		go printStats(*stats, srv)
@@ -183,10 +191,10 @@ func loadFarewell(path string) ([]int16, error) {
 	return f, nil
 }
 
-func serveAdmin(addr string, srv *mediasrv.Server) {
-	hs := &http.Server{Addr: addr, Handler: adminHandler(srv), ReadHeaderTimeout: 5 * time.Second,
+func serveAdmin(ln net.Listener, srv *mediasrv.Server) {
+	hs := &http.Server{Handler: adminHandler(srv), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
-	if err := hs.ListenAndServe(); err != nil {
+	if err := hs.Serve(ln); err != nil {
 		say("admin: %v", err)
 	}
 }

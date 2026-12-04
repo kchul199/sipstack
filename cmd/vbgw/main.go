@@ -142,10 +142,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := checkPeers(*listen, *trusted, *open); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
+	badFlag(checkPeers(*listen, *trusted, *open))
 	checkCommon(*shards, *logLevel)
 	srtpPolicy, ok := sdp.ParseSRTPPolicy(*srtpMode)
 	if !ok {
@@ -158,6 +155,9 @@ func main() {
 		os.Exit(2)
 	}
 	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
+	badFlag(cdr.CheckFlags(*cdrMaxMB, *cdrMaxAge, *cdrHook))
+	admLn, err := adminapi.Listen(*adminAddr) // opened now: a wrong address is a bad flag (V10)
+	badFlag(err)
 	lg := newLogger(*logLevel)
 	cdrW, err := cdr.Open(cdr.Config{Dir: *cdrDir, MaxBytes: int64(*cdrMaxMB) << 20, MaxAge: *cdrMaxAge, RawNumbers: *cdrRaw,
 		Hook: *cdrHook, HookToken: os.Getenv("VBGW_CDR_TOKEN"), Log: lg})
@@ -293,7 +293,7 @@ func main() {
 		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
 		go watchFatal(&fatal, adm)
 		go func() {
-			if err := adminapi.Serve(adm.Server(*adminAddr), admTLS); err != nil {
+			if err := adminapi.ServeOn(admLn, adm.Server(*adminAddr), admTLS); err != nil {
 				say("admin: %v", err)
 			}
 		}()
@@ -308,12 +308,31 @@ func main() {
 			sig <- s
 		}
 	}()
-	if sg := <-sig; sg == syscall.SIGTERM && *drain > 0 {
-		gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent))
-	}
+	stopCalls(<-sig, *drain, func() { gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent)) }, tus)
 	shutdown(regs, st, cdrW)
 	if fatal.Load() {
 		os.Exit(3) // non-zero: the supervisor restarts us (operations-faults.md 6)
+	}
+}
+
+// badFlag ends the program with code 2 on a start check's error.
+func badFlag(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}
+
+// stopCalls ends the calls on the stop signal: SIGTERM with a drain time
+// drains; SIGINT or -drain 0 still gives every call BYE and its record
+// (function review F9, service review V15).
+func stopCalls(sg os.Signal, drain time.Duration, graceful func(), tus []*tu) {
+	if sg == syscall.SIGTERM && drain > 0 {
+		graceful()
+		return
+	}
+	if n := shutdownAll(tus, 2*time.Second); n > 0 {
+		say("stopping without drain: calls ended with BYE: %d", n)
 	}
 }
 

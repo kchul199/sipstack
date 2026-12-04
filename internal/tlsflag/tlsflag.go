@@ -66,6 +66,22 @@ func (f *Flags) CheckContact() error {
 	return fmt.Errorf("-tls-contact: %q is not transport or sips", f.ContactForm)
 }
 
+// Check checks the TLS flags that need no file: the Contact form, a
+// positive -tls-cert-warn, and no certificate given without -tls-listen
+// (service review V10).
+func (f *Flags) Check() error {
+	if err := f.CheckContact(); err != nil {
+		return err
+	}
+	if f.Warn <= 0 {
+		return fmt.Errorf("-tls-cert-warn: %v is not positive", f.Warn)
+	}
+	if !f.On() && (f.Cert != "" || f.Key != "") {
+		return errors.New("-tls-cert and -tls-key need -tls-listen")
+	}
+	return nil
+}
+
 // SentBy is our TLS host:port for Via, Contact and Record-Route.
 func (f *Flags) SentBy() string {
 	if f.Advertise != "" {
@@ -170,7 +186,7 @@ type Built struct {
 // reloaded on SIGHUP (Watch, logf).
 func Transports(udp *transport.UDP, f *Flags, w *WSFlags, base transport.TCPConfig, logf func(string)) (Built, error) {
 	b := Built{T: udp}
-	if err := f.CheckContact(); err != nil {
+	if err := f.Check(); err != nil {
 		return b, err
 	}
 	mux := transport.NewMux()

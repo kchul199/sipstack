@@ -1,6 +1,9 @@
 package tlsflag
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // Our TLS Contact is sip: with transport=tls, or a sips: URI when asked
 // (D-47); a sip: URI with a port and nothing else would be reached over
@@ -21,5 +24,19 @@ func TestContact(t *testing.T) {
 	f.ContactForm = "tcp"
 	if f.CheckContact() == nil {
 		t.Fatal("bad -tls-contact accepted")
+	}
+}
+
+// A non-positive -tls-cert-warn and a certificate without -tls-listen are
+// refused at start (service review V10).
+// req: TLS-021, TLS-023
+func TestCheck(t *testing.T) {
+	if err := (&Flags{Warn: time.Hour}).Check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []Flags{{Warn: -5 * time.Hour}, {Warn: 0}, {Warn: time.Hour, Cert: "c.pem", Key: "k.pem"}} {
+		if f.Check() == nil {
+			t.Errorf("%+v accepted", f)
+		}
 	}
 }
