@@ -29,7 +29,10 @@ jobs:
         run: |
           # libraries only: the executables (cmd/) and test tools are covered by the smoke tests below
           pkgs=$(go list ./... | grep -v -e /cmd/ -e /test/ -e /tools/ | paste -sd, -)
-          go test -count=1 -coverpkg="$pkgs" -coverprofile=cover.out ./... > /dev/null
+          if ! go test -count=1 -coverpkg="$pkgs" -coverprofile=cover.out ./... > cover.log 2>&1; then
+            grep -E -B2 -A20 "^(--- FAIL|FAIL|panic:)" cover.log | head -200   # which test failed (a flake shows here)
+            exit 1
+          fi
           total=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
           echo "total coverage $total %"
           awk -v t="$total" 'BEGIN { exit (t < 80) }'
