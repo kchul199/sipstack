@@ -313,3 +313,32 @@ func TestPartialLineCut(t *testing.T) {
 		t.Fatalf("lines %v written %d", ls, w.Written.Load())
 	}
 }
+
+// Bad CDR settings are refused at start (service review V10).
+// req: CDR-001
+func TestCheckFlags(t *testing.T) {
+	ok := []struct {
+		mb   int
+		age  time.Duration
+		hook string
+	}{{100, time.Hour, ""}, {1, time.Second, "https://cdr.example.com/in"}, {5, time.Minute, "http://10.0.0.1:8080/x"}}
+	for _, c := range ok {
+		if err := CheckFlags(c.mb, c.age, c.hook); err != nil {
+			t.Errorf("%v: %v", c, err)
+		}
+	}
+	bad := []struct {
+		mb   int
+		age  time.Duration
+		hook string
+	}{{0, time.Hour, ""}, {-5, time.Hour, ""}, {100, 0, ""}, {100, -time.Second, ""},
+		{100, time.Hour, "not a url"}, {100, time.Hour, "ftp://x/y"}, {100, time.Hour, "https:///nohost"}}
+	for _, c := range bad {
+		if CheckFlags(c.mb, c.age, c.hook) == nil {
+			t.Errorf("%v accepted", c)
+		}
+	}
+	if err := CheckFlags(1, time.Hour, "gopher://user:secret@x"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("hook error shows the URL: %v", err)
+	}
+}

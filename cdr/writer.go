@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -469,4 +470,25 @@ func (w *Writer) Collect(emit func(name, kind, help string, value float64, label
 		emit("cdr_hook_failed_total", "counter", "failed POSTs (retried)", float64(w.HookFailed.Load()))
 		emit("cdr_hook_dropped_total", "counter", "records dropped: hook queue full", float64(w.HookDropped.Load()))
 	}
+}
+
+// CheckFlags checks the CDR settings at start, so a bad value ends the
+// program with code 2 instead of being replaced or failing at every record
+// (service review V10): sizes and ages are positive, and the hook, when
+// set, is an absolute http or https URL.
+func CheckFlags(maxMB int, maxAge time.Duration, hook string) error {
+	if maxMB <= 0 {
+		return fmt.Errorf("-cdr-max-mb: %d is not positive", maxMB)
+	}
+	if maxAge <= 0 {
+		return fmt.Errorf("-cdr-max-age: %v is not positive", maxAge)
+	}
+	if hook == "" {
+		return nil
+	}
+	u, err := url.Parse(hook)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("-cdr-hook: not an http or https URL") // the URL may carry credentials: not repeated
+	}
+	return nil
 }

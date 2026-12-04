@@ -524,7 +524,7 @@ func (h *tryHandler) TryMessage(in Inbound) bool {
 	return true
 }
 
-// req: TCP-011
+// req: TCP-011, OVL-007
 func TestTCP_BackpressureLosesNothing(t *testing.T) {
 	tp := NewTCP(TCPConfig{Listen: netip.MustParseAddrPort("127.0.0.1:0")})
 	h := &tryHandler{got: make(chan string, 100)}

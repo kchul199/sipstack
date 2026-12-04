@@ -36,6 +36,13 @@ type StackConfig struct {
 	// progress, responses and ACKs still go in. Default: three quarters of
 	// QueueLen (decision: M2 OVL watermarks).
 	QueueHigh int
+	// QueueLow is the queue length under which a refusing shard takes new
+	// requests again (OVL-003). Default: two thirds of QueueHigh.
+	QueueLow int
+	// QueueLight is the queue length from which a shard refuses new
+	// out-of-dialog requests of the LightMethods (OVL-002). Default: half of
+	// QueueHigh.
+	QueueLight int
 	// Log receives stack and transaction events (module "transaction" or
 	// "stack"). Nil means no output. Message content never goes into it, except
 	// through Dump.
@@ -118,6 +125,12 @@ func NewStack(cfg StackConfig, tp transport.Transport, clk clock.Clock, tuFor fu
 	if cfg.QueueHigh <= 0 {
 		cfg.QueueHigh = cfg.QueueLen * 3 / 4
 	}
+	if cfg.QueueLow <= 0 || cfg.QueueLow >= cfg.QueueHigh {
+		cfg.QueueLow = cfg.QueueHigh * 2 / 3
+	}
+	if cfg.QueueLight <= 0 || cfg.QueueLight > cfg.QueueHigh {
+		cfg.QueueLight = max(cfg.QueueHigh/2, 1)
+	}
 	if cfg.Log == nil {
 		cfg.Log = obs.Discard()
 	}
@@ -140,7 +153,11 @@ func NewStack(cfg StackConfig, tp transport.Transport, clk clock.Clock, tuFor fu
 		m := NewManager(cfg.Timers, i, tp, l.Wheel(), clk, tu)
 		m.SetObs(cfg.Log, cfg.Dump)
 		m.res, m.post = cfg.Resolver, l.Post
-		m.overloaded = func() bool { return s.draining.Load() || l.QueueLen() >= cfg.QueueHigh }
+		m.gate = &shedGate{high: cfg.QueueHigh, low: cfg.QueueLow, light: cfg.QueueLight}
+		m.overloaded = func(method string) bool {
+			// the gate sees every new request, draining or not, so its state follows the queue
+			return m.gate.refuse(method, l.QueueLen()) || s.draining.Load()
+		}
 		s.mgrs = append(s.mgrs, m)
 	}
 	return s
@@ -557,6 +574,11 @@ func (s *Stack) Collect(emit func(name, kind, help string, value float64, labels
 	emit("sip_panics_total", "counter", "Events or timers that panicked and were isolated.", float64(s.Panics.Load()))
 	emit("sip_transactions_limited_total", "counter", "Requests refused at the transaction limit.", float64(s.Limited()))
 	emit("sip_shed_total", "counter", "New requests refused for overload or draining.", float64(s.Shed()))
+	var silent uint64
+	for _, m := range s.mgrs {
+		silent += m.ShedSilent.Load()
+	}
+	emit("sip_shed_unanswered_total", "counter", "Refused requests not answered: over the per-source 503 rate (OVL-006).", float64(silent))
 	emit("sip_stray_total", "counter", "Messages no transaction matched.", float64(s.Strays()))
 	emit("sip_draining", "gauge", "1 while the stack drains.", b2f(s.draining.Load()))
 	for i, l := range s.loops {

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 
@@ -61,6 +62,29 @@ func Serve(srv *http.Server, tc *tls.Config) error {
 	}
 	srv.TLSConfig = tc
 	return srv.ListenAndServeTLS("", "")
+}
+
+// Listen opens the management port at start, so a wrong -admin address
+// ends the program with code 2 instead of leaving it without a management
+// server (service review V10). An empty address gives a nil listener.
+func Listen(addr string) (net.Listener, error) {
+	if addr == "" {
+		return nil, nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("-admin: %w", err)
+	}
+	return ln, nil
+}
+
+// ServeOn serves srv on a listener from Listen, with TLS when tc is set.
+func ServeOn(ln net.Listener, srv *http.Server, tc *tls.Config) error {
+	if tc == nil {
+		return srv.Serve(ln)
+	}
+	srv.TLSConfig = tc
+	return srv.ServeTLS(ln, "", "")
 }
 
 // Item is one thing POST /reload reloads.

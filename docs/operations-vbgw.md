@@ -47,8 +47,8 @@
 | --- | --- | --- |
 | `-sbc-rules file.json` | vbgw, sipproxy | 트렁크(출발지 CIDR 또는 TLS 도메인), 동시 호·CPS 상한, 차단 목록, 헤더 정리, 번호 변환, 코덱·SRTP 정책. SIGHUP이나 `POST /reload`로 다시 읽고, 틀린 파일이면 옛 규칙을 쓴다. 상한을 넘으면 503 + `Retry-After: 5`, 트렁크가 없거나 차단이면 403 |
 | `-hide-topology` | sipproxy(stateful만) | 다음 구간에 우리 Via 하나와 우리 Record-Route 하나만 보인다. 안쪽 Record-Route(다중 인터페이스면 안쪽 인터페이스 항목도)는 토큰에 담긴다. 키는 `-hide-key` 파일이고, 없으면 프로세스마다 무작위라 재시작하면 이전 대화의 대화 안 요청은 403이다(D-45) |
-| `-cdr-dir dir` | vbgw | 호마다 JSON 한 줄(`cdr.jsonl`). `-cdr-max-mb`(기본 100), `-cdr-max-age`(기본 1h)로 `cdr-<끝 시각>.jsonl`로 바꾼다. 번호는 가린다(`-cdr-raw-numbers`로 원문, 개인정보) |
-| `-cdr-hook URL` | vbgw | 레코드를 100개 또는 1초씩 묶어 POST(JSON lines). 토큰은 `VBGW_CDR_TOKEN`. 실패하면 1초부터 두 배씩 최대 60초 간격으로 다시 보내고, 큐(1만 건)가 넘치면 버리고 센다 |
+| `-cdr-dir dir` | vbgw | 호마다 JSON 한 줄(`cdr.jsonl`). `-cdr-max-mb`(기본 100), `-cdr-max-age`(기본 1h, 둘 다 양수여야 하며 아니면 종료 코드 2)로 `cdr-<끝 시각>.jsonl`로 바꾼다. 번호는 가린다(`-cdr-raw-numbers`로 원문, 개인정보) |
+| `-cdr-hook URL` | vbgw | http 또는 https URL만 받는다(아니면 종료 코드 2). 레코드를 100개 또는 1초씩 묶어 POST(JSON lines). 토큰은 `VBGW_CDR_TOKEN`. 실패하면 1초부터 두 배씩 최대 60초 간격으로 다시 보내고, 큐(1만 건)가 넘치면 버리고 센다 |
 | `-ws-listen`, `-wss-listen`, `-ws-origins` | vbgw, echobot | 브라우저용 SIP over WebSocket. wss는 `-tls-cert`를 쓴다. Origin 목록이 비면 Origin 없는 클라이언트만 받는다. 우리는 WebSocket을 걸지 않으므로 그 클라이언트에게 가는 요청은 클라이언트가 연 연결로만 간다 |
 | `-ice` | vbgw | ICE를 제안한 호(브라우저)에 ICE-lite로 답한다. 소리는 DTLS-SRTP(M6) 전까지 브라우저와는 나지 않는다 |
 
@@ -89,7 +89,7 @@
 | `-record-min-free` | vbgw-media | 1 GiB | 이 아래면 새 녹취를 시작하지 않는다 |
 | `-transfer-to` | vbgw | 없음 | 봇 전환 대상 호스트(고객 쪽, `-agent`, `-bot-lost`, `-bot-hangup` 호스트는 자동으로 허용) |
 | `-bot-lost`, `-bot-hangup` | vbgw | 없음(BYE) | 봇 엔진을 잃었을 때, 봇이 끊었을 때 고객을 넘길 상담사 URI |
-| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다. `/healthz`·`/readyz`·`/metrics`는 인증 없음, 관리 경로는 토큰(1-2장) |
+| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다. `/healthz`·`/readyz`·`/metrics`는 인증 없음, 관리 경로는 토큰(1-2장). 주소를 열 수 없으면 시작할 때 종료 코드 2 |
 | `-drain`, `-drain-soft`, `-drain-agent` | vbgw | 120 s, 60 s, 5 min | 2장 |
 | `-drain` | vbgw-media | 6 min | vbgw `-drain-agent`보다 길게 |
 | `-tls-listen`, `-tls-cert`, `-tls-key`, `-tls-ca` | vbgw, sipproxy | 없음(TLS 끔) | SIP over TLS(M5 F1). 인증서는 PEM, SIGHUP 으로 재시작 없이 다시 읽는다. 상대 인증서는 RFC 5922 로 확인한다(SAN의 SIP URI, 그다음 DNS 이름, 와일드카드는 `-tls-allow-wildcard` 일 때만) |
@@ -151,7 +151,7 @@
 
 우리가 끊는 BYE에는 `Reason: SIP;cause=503;text="gateway shutdown"`이 붙는다(장비의 통화 기록용, RFC 3326). 로그: `draining: …`, `drain: rejected … bot told … agent calls handing off …`, `drain soft time: farewell to N calls`, `drain over: … after Ns`. 지표: `b2b` 통계의 DrainRejected, BotNotified, HandedOff, HandoffFailed, Farewells.
 
-기다리는 중 신호를 한 번 더 보내면 바로 5단계(모든 호 안내 후 BYE)로 간다. `SIGINT`(Ctrl-C)는 드레인 없이 바로 끝낸다. `-drain 0`이면 SIGTERM도 그렇다.
+기다리는 중 신호를 한 번 더 보내면 바로 5단계(모든 호 안내 후 BYE)로 간다. `SIGINT`(Ctrl-C)는 드레인 없이 끝낸다. `-drain 0`이면 SIGTERM도 그렇다. 이때도 살아 있는 호에는 BYE(Reason)를 보내고(최대 2초) CDR을 `cause=drain`으로 남긴다. 로그는 `stopping without drain: calls ended with BYE: N`이다.
 
 종료 안내: `vbgw-media -farewell 파일.wav`(PCM 16비트, 모노, 8000 Hz, 15초 이하). 없거나 파일이 없으면 내장 차임(1초)을 쓴다. Mac에서 한국어 음성으로 만드는 법: `tools/make-farewell.sh`(기본 문구 "고객님, 시스템 점검으로 통화가 곧 종료됩니다. 잠시 후 다시 걸어 주시기 바랍니다. 감사합니다."). `vbgw-media`도 SIGTERM이면 새 호를 거절하고 호가 끝나기를 기다린다(`-drain`).
 

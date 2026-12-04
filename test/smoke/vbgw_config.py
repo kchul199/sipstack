@@ -51,6 +51,14 @@ for name, args, words in [
     ("vbgw-media: -media-ip 0.0.0.0", ["./vbgw-media", "-listen", M, "-media-ip", "0.0.0.0"], ["-media-ip"]),
     ("vbgw-media: -media-ip not on this host", ["./vbgw-media", "-listen", M, "-media-ip", "192.0.2.123"], ["-media-ip"]),
     ("sipproxy: bad -trusted-peers", ["./sipproxy", "-trusted-peers", "10.0.0.0/33"], ["-trusted-peers"]),
+    # service review V10
+    ("vbgw: -cdr-max-mb 0", ["./vbgw", "-cdr-max-mb", "0", "-media", M], ["-cdr-max-mb"]),
+    ("vbgw: -cdr-max-age -1s", ["./vbgw", "-cdr-max-age", "-1s", "-media", M], ["-cdr-max-age"]),
+    ("vbgw: -cdr-hook ftp", ["./vbgw", "-cdr-hook", "ftp://x/y", "-media", M], ["-cdr-hook"]),
+    ("vbgw: -admin bogus", ["./vbgw", "-admin", "bogus", "-media", M], ["-admin"]),
+    ("vbgw: -tls-cert-warn -5h", ["./vbgw", "-tls-cert-warn", "-5h", "-media", M], ["-tls-cert-warn"]),
+    ("vbgw-media: -admin bogus", ["./vbgw-media", "-listen", M, "-media-ip", "127.0.0.1", "-admin", "bogus"], ["-admin"]),
+    ("sipproxy: -admin bogus", ["./sipproxy", "-admin", "bogus"], ["-admin"]),
 ]:
     good, code, err = refused(args, words)
     check("%s -> exit %d (%s)" % (name, code, err), good)

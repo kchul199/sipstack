@@ -3,7 +3,7 @@
 #      for a bridge transfer -> agent INVITE -> 200 -> caller RTP reaches the agent; caller BYE ends both
 #   2. gRPC bot: same start, DTMF # -> the bot hangs up -> vbgw sends BYE
 #   3. each run writes one CDR line with the right cause (CDR-013)
-import json, os, re, socket, struct, subprocess, sys, tempfile, time
+import json, signal, os, re, socket, struct, subprocess, sys, tempfile, time
 
 MEDIA, SIG, AGENT, WS, GRPC = "127.0.0.1:7072", 5197, 5198, "127.0.0.1:8181", "127.0.0.1:9191"
 
@@ -117,6 +117,25 @@ try:
             good &= (recs[0].get("transfer") or {}).get("kind") == "bridge" and (recs[0].get("transfer") or {}).get("result") == "ok"
         print(name, ": CDR lines", len(recs), "cause", [x["cause"] for x in recs], "media", [x.get("media") for x in recs]); ok &= good
         sip.close(); media.close()
+    # SIGINT (no drain) with a call up: the caller still gets BYE and the call
+    # its record, cause shutdown (function review F9, service review V15)
+    med = start(["./vbgw-media", "-drain", "0", "-listen", MEDIA, "-media-ip", "127.0.0.1", "-rtp-min", "46600", "-rtp-max", "46699", "-bot", "ws://%s/v0/session" % WS, "-bot-token", "t0k"])
+    time.sleep(0.3)
+    cdrdir = tempfile.mkdtemp(prefix="cdr-")
+    sig = start(["./vbgw", "-drain", "0", "-listen", "127.0.0.1:%d" % SIG, "-media", MEDIA, "-bot", "-log", "off", "-from-caller", "-cdr-dir", cdrdir])
+    time.sleep(0.5)
+    sip, media = sock(), sock(t=0.3)
+    sp = sip.getsockname()[1]
+    call("bot-int", media, sp, sip)
+    time.sleep(0.3)
+    sig.send_signal(signal.SIGINT)
+    bye, ba = until(sip, lambda d: d.startswith("BYE"))
+    sip.sendto(reply(bye, 200), ba)
+    sig.wait(10); med.terminate(); med.wait(5); procs.remove(sig); procs.remove(med)
+    recs = [json.loads(l) for l in open(os.path.join(cdrdir, "cdr.jsonl")) if l.strip()]
+    print("SIGINT with a call up: caller got", bye.split("\r\n")[0], "| CDR", [(x["call_id"], x["cause"]) for x in recs])
+    ok &= len(recs) == 1 and recs[0]["call_id"] == "bot-int" and recs[0]["cause"] in ("drain", "shutdown")
+    sip.close(); media.close()
     time.sleep(1.2)
 except Exception as e:
     print("FAILED:", e); ok = False
@@ -126,6 +145,6 @@ finally:
 out = bot.communicate(timeout=5)[0] if bot.poll() is not None or True else ""
 ends = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
 print("bot engine sessions:", [(e["transport"], e["end"], e.get("transfer_ok"), e["digits"]) for e in ends])
-want = [("ws", "bridged", True, 1), ("grpc", "bot_hangup", None, 1)]
+want = [("ws", "bridged", True, 1), ("grpc", "bot_hangup", None, 1), ("ws", "gateway_shutdown", None, 0)]
 ok &= [(e["transport"], e["end"], e.get("transfer_ok"), e["digits"]) for e in ends] == want
 sys.exit(0 if ok else 1)

@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -130,6 +131,7 @@ func main() {
 		os.Exit(2)
 	}
 	checkCommon(*shards, *logLevel)
+	admLn := mustListenAdmin(*adminAddr)
 	lg := obs.Discard()
 	if *logLevel != "off" {
 		lvl := slog.LevelInfo
@@ -199,7 +201,7 @@ func main() {
 	switch *mode {
 	case "stateful":
 	case "stateless":
-		runStateless(mux, udp, tcp, proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Locator: res, Log: lg, Stats: stats, TrustedPeers: peers, Relay: *relay}, *adminAddr)
+		runStateless(mux, udp, tcp, proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Locator: res, Log: lg, Stats: stats, TrustedPeers: peers, Relay: *relay}, *adminAddr, admLn)
 		return
 	default:
 		fmt.Fprintln(os.Stderr, "-mode: stateful or stateless")
@@ -252,7 +254,7 @@ func main() {
 			}
 		}()
 		go func() {
-			if err := adminapi.Serve(adm.Server(*adminAddr), admTLS); err != nil {
+			if err := adminapi.ServeOn(admLn, adm.Server(*adminAddr), admTLS); err != nil {
 				say("admin: %v", err)
 			}
 		}()
@@ -324,7 +326,7 @@ func watchKey(s *sbc.Sealer, path string, say func(string)) {
 
 // runStateless serves the stateless proxy until SIGINT or SIGTERM: nothing
 // to drain, nothing kept.
-func runStateless(mux *transport.Mux, udp *transport.UDP, tcp *transport.TCP, cfg proxy.Config, adminAddr string) {
+func runStateless(mux *transport.Mux, udp *transport.UDP, tcp *transport.TCP, cfg proxy.Config, adminAddr string, admLn net.Listener) {
 	s := proxy.NewStateless(cfg, func(m *syntax.Message, dst transport.Addr) error { return mux.Send(context.Background(), dst, m) })
 	ctx, cancel := context.WithCancel(context.Background())
 	sig := make(chan os.Signal, 1)
@@ -337,7 +339,7 @@ func runStateless(mux *transport.Mux, udp *transport.UDP, tcp *transport.TCP, cf
 		}
 		adm := obs.NewAdmin(cols...)
 		adm.SetReady(true)
-		go func() { _ = adm.Server(adminAddr).ListenAndServe() }()
+		go func() { _ = adm.Server(adminAddr).Serve(admLn) }()
 	}
 	say("sipproxy (stateless) starting")
 	if err := proxy.RunStateless(ctx, mux, s); err != nil {
@@ -392,3 +394,14 @@ var say = func(format string, a ...any) {
 }
 
 var lifeLog = obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "main")
+
+// mustListenAdmin opens the management port at start: a wrong -admin
+// address ends the program with code 2 (service review V10).
+func mustListenAdmin(addr string) net.Listener {
+	ln, err := adminapi.Listen(addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	return ln
+}
