@@ -40,7 +40,7 @@
    - Mac 교차 확인: BTL-010(Python websockets·grpcio TLS), WSK-013·ICE-017(브라우저, `test/webrtc/README.md`)
    - LAB_M5, LAB_HIDE는 Docker 없이 만들었다(문법과 합성 캡처로만 확인). 첫 실행에서 막히면 로그를 받아 고친다.
 3. **G-02 판정**: `m5-gate.md`(판정, 남은 P2와 M6 이월), 요구사항 상태, README.
-4. M5 판정 뒤 제품화 논의(사용자가 M5 뒤로 미룸).
+4. **M6**: 계획 초안 `m6-plan.md`. 사용자가 D-48~D-55를 정하면 `requirements/m6.md`와 `m6-sprints.md`를 쓰고 S1을 시작한다. 계획은 S1이 랩과 무관하다는 전제다.
 
 ## 막힌 것
 
@@ -50,7 +50,7 @@
 ## 사용자 결정 대기
 
 - `m5-gaps` PR merge.
-- 범위 결정 후보: G.722 코덱(STT 인식률), registrar·NAT 서버 기능, Opus.
+- M6 계획의 열린 결정 D-48~D-55(`m6-plan.md` 9장). G.722(D-54), registrar·NAT(D-52)도 여기 있다.
 
 ## 열린 요구사항 (`reqcheck -skip`)
 
