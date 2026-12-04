@@ -48,4 +48,5 @@
 | --- | --- | --- | --- |
 | 12/04 | 계획 | `m6-plan.md`, `requirements/m6.md`, 이 문서. D-48~D-55 임시 적용 | |
 | 12/04 | S1-01~03 | M5 P2 묶음 10건. ICE-018은 "무응답" 대신 "초당 5건 상한"으로 바꿨다(RFC 8489 §9.1.3의 오류 응답을 지키면서 폭주 대비) | |
+| 12/04 | S2 | FreeSWITCH 랩 모드(`LAB_FS=1`: compose, `freeswitch.xml`, 등록·TLS·SRTP 번호, `finish-fs.sh`, `analyze_fs.py`(합성 캡처로 PASS 확인)), `field-test-m3.md` 20장, `docs/interop.md`, `freeswitch` 프로파일. 랩 실행은 사용자 몫 | |
 | 12/04 | S1-04~08 | 런타임 지표(`internal/rtmetrics`), sipsim `-calls`·`-rtp`·`-every`, `tools/soak`(scrape·analyze·sample), 실측(`sizing.md` M6), `vbgw -max-calls` 기본 500(PRF-003), `docs/soak.md`, 짧은 소크 연습 통과 | |

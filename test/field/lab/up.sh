@@ -13,7 +13,12 @@ fi
 export LAB_EXTERNAL_IP=${LAB_EXTERNAL_IP:-127.0.0.1}
 # LAB_SBC=1: Asterisk 와 echobot 사이에 SBC(Kamailio + rtpengine)를 둔다 (docker-compose.sbc.yml)
 TRUNK_TRANSPORT=transport-udp; TRUNK_MEDIA_ENC=no
-if [ "${LAB_M5:-0}" = 1 ]; then
+if [ "${LAB_FS:-0}" = 1 ]; then
+  # LAB_FS=1: Asterisk 자리에 FreeSWITCH, VBGW 는 UDP+TLS·SRTP+등록+freeswitch 프로파일 (M6 S2, docker-compose.fs.yml, field-test-m3.md 20장)
+  MODE=fs; ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.fs.yml)
+  TRUNK_IP=172.29.77.20; TRUNK_ADDR=172.29.77.20:5090
+  mkdir -p certs
+elif [ "${LAB_M5:-0}" = 1 ]; then
   # LAB_M5=1: LAB_VBGW=1 에 등록(Outbound)과 asterisk 프로파일을 켠다 (M5 S5, docker-compose.m5.yml, field-test-m3.md 19장)
   MODE=m5; ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.m5.yml)
   TRUNK_IP=172.29.77.20; TRUNK_ADDR=172.29.77.20:5090
@@ -97,22 +102,34 @@ export EVIDENCE_DIR="$EV"
 
 "${COMPOSE[@]}" up -d --build
 
+if [ "$MODE" = fs ]; then
+  echo "FreeSWITCH 기동 대기..."
+  for i in $(seq 1 60); do
+    if docker exec fieldlab-freeswitch fs_cli -x status 2>/dev/null | grep -q UP; then READY=1; break; fi
+    sleep 1
+  done
+  [ "${READY:-0}" = 1 ] || { echo "FreeSWITCH 가 기동하지 않았다. docker logs fieldlab-freeswitch 확인"; exit 1; }
+else
 echo "Asterisk 기동 대기..."
 for i in $(seq 1 40); do
   if docker exec fieldlab-asterisk asterisk -rx "core show uptime" >/dev/null 2>&1; then READY=1; break; fi
   sleep 1
 done
 [ "${READY:-0}" = 1 ] || { echo "Asterisk 가 기동하지 않았다. docker logs fieldlab-asterisk 확인"; exit 1; }
+fi
 
 {
   echo "시작: $(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "호스트: $(uname -srm)"
   echo "docker: $(docker --version)"
-  echo "asterisk: $(docker exec fieldlab-asterisk asterisk -V 2>/dev/null || echo '?')"
+  if [ "$MODE" = fs ]; then echo "freeswitch: $(docker exec fieldlab-freeswitch fs_cli -x version 2>/dev/null | head -1 || echo '?')"; else echo "asterisk: $(docker exec fieldlab-asterisk asterisk -V 2>/dev/null || echo '?')"; fi
   if git -C "$FIELD/../.." rev-parse HEAD >/dev/null 2>&1; then echo "git: $(git -C "$FIELD/../.." rev-parse HEAD) $(git -C "$FIELD/../.." status --porcelain | wc -l | tr -d ' ') 변경 파일"; else echo "git: 저장소 아님"; fi
   echo "echobot image: $(docker images --no-trunc -q fieldlab-echobot 2>/dev/null | head -1)"
   echo "echobot sha256: $(docker images --no-trunc -q fieldlab-echobot 2>/dev/null | head -1 | sed 's/^sha256://')"
   echo "구성: 로컬 Asterisk(Docker) 랩, 모드=$MODE, 상대(PBX 역할)=$PBX_IP echobot=$OUR_IP, 소프트폰 외부 주소=$LAB_EXTERNAL_IP"
+  if [ "$MODE" = fs ]; then
+    echo "fs: FreeSWITCH .10, vbgw UDP 5090 + TLS 5091(Contact ${LAB_FS_CONTACT:-transport}), SRTP optional, 등록 user vbgw, 프로파일 freeswitch"
+  fi
   if [ "$MODE" = secure ]; then
     echo "secure: TLS asterisk:5061 <-> vbgw:5091, SRTP=required(SDES), 상담사=$LAB_SECURE_AGENT"
   fi
@@ -122,7 +139,7 @@ done
   if [ "$MODE" = hide ]; then
     echo "hide: sipproxy -hide-topology, PBX 트렁크 동시 INVITE 상한 1"
   fi
-  if [ "$MODE" = vbgw ] || [ "$MODE" = secure ] || [ "$MODE" = m5 ]; then
+  if [ "$MODE" = vbgw ] || [ "$MODE" = secure ] || [ "$MODE" = m5 ] || [ "$MODE" = fs ]; then
     echo "vbgw: 시그널링=$OUR_IP:$SIP_PORT 미디어=$MEDIA_IP RTP $RTP_MIN-$RTP_MAX 상담사=${LAB_VBGW_AGENT:-(없음: 에코 모드)} 봇엔진=${LAB_BOT_URL}"
   fi
   if [ "$MODE" = proxy ] || [ "$MODE" = hide ]; then
@@ -157,6 +174,7 @@ PROXY 모드면: 7000(echobot 두 대 병렬), 7201(병렬, 한쪽 CANCEL), 7202
 HA 모드면: 7100/7090 을 여러 번 건 뒤 docker kill -s TERM fieldlab-vbgw1, 다시 여러 번 (docs/field-test-m3.md 16장)
 M5 모드(LAB_M5=1)면: 먼저 docker exec fieldlab-asterisk asterisk -rx "pjsip show contacts" 로 vbgw 등록을 보고, 7090·7000·7100 을 건 뒤 ./m5/flap.sh (field-test-m3.md 19장)
 HIDE 모드(LAB_PROXY=1 LAB_HIDE=1)면: 7000 을 건다. 7203 을 거는 동안 7000 을 하나 더 걸면 거부된다 (19장)
+FS 모드(LAB_FS=1)면: 소프트폰은 FreeSWITCH 에 1001/lab1001pw 로 등록한다. docker exec fieldlab-freeswitch fs_cli -x "sofia status profile lab reg" 로 vbgw 등록을 보고 7000, 7100, 7300, 7400 을 건다 (field-test-m3.md 20장)
 SECURE 모드면: VBGW 모드와 같은 번호를 건다. Asterisk <-> VBGW 구간이 TLS 와 SRTP 다 (docs/field-test-m3.md 18장)
 VBGW 모드면: 1001 에서 7090(에코 상담사) 7091(상담사가 끊음) 7092(통화 중) 7093(무응답)을 건다. 7000 은 상담사 1002 (docs/field-test-m3.md 12장)
   봇: 1001 에서 7100 을 건다(봇이 받는다). 통화 중 9=브리지 전환, 8=주의 깊은 전환, 7=REFER, #=봇이 끊음 (13장)

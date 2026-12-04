@@ -446,7 +446,7 @@ func TestPendingGaugeName(t *testing.T) {
 
 // Profiles: built-in generic (the default) and asterisk, file profiles on a
 // base, refused values and names; the codec order puts listed ones first.
-// req: CMP-002, CMP-007
+// req: CMP-002, CMP-007, CMP-009
 func TestProfiles(t *testing.T) {
 	r, err := Parse([]byte(`{"profiles": {"a": {"base": "asterisk", "dtmf": "info"}, "b": {"base": "a", "codec_order": ["PCMA"]}},
 	  "trunks": [{"name": "x", "sources": ["10.0.0.0/8"], "profile": "b"}, {"name": "y", "sources": ["10.1.0.0/16"]}]}`))
@@ -460,12 +460,20 @@ func TestProfiles(t *testing.T) {
 	if got := x.OrderCodecs([]string{"PCMU", "G729", "PCMA"}); strings.Join(got, ",") != "PCMA,PCMU,G729" {
 		t.Fatal(got)
 	}
+	// the freeswitch profile (CMP-009)
+	fr, err := Parse([]byte(`{"trunks": [{"name": "fs", "sources": ["10.2.0.0/16"], "profile": "freeswitch"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := fr.Trunk("fs").Prof; f != FreeSWITCH || f.Rel100 != "supported" || f.CallerID != "pai" || f.SessionExpires != 1800 || f.Refresher != "uac" || f.DTMF != "rfc4733" {
+		t.Fatalf("freeswitch %+v", f)
+	}
 	for _, bad := range []string{
 		`{"trunks": [{"name": "x", "sources": ["10.0.0.0/8"], "profile": "nope"}]}`,
-		`{"profiles": {"a": {"dtmf": "inband"}}, "trunks": []}`,
-		`{"profiles": {"a": {"session_expires": 30}}, "trunks": []}`,
-		`{"profiles": {"a": {"base": "b"}, "b": {"base": "a"}}, "trunks": []}`,
-		`{"profiles": {"a": {"refresher": "both"}}, "trunks": []}`,
+		`{"profiles": {"a": {"dtmf": "inband"}}, "trunks": [{"name": "t", "sources": ["10.9.0.0/16"]}]}`,
+		`{"profiles": {"a": {"session_expires": 30}}, "trunks": [{"name": "t", "sources": ["10.9.0.0/16"]}]}`,
+		`{"profiles": {"a": {"base": "b"}, "b": {"base": "a"}}, "trunks": [{"name": "t", "sources": ["10.9.0.0/16"]}]}`,
+		`{"profiles": {"a": {"refresher": "both"}}, "trunks": [{"name": "t", "sources": ["10.9.0.0/16"]}]}`,
 	} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)

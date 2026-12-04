@@ -52,9 +52,16 @@
 | `-ws-listen`, `-wss-listen`, `-ws-origins` | vbgw, echobot | 브라우저용 SIP over WebSocket. wss는 `-tls-cert`를 쓴다. Origin 목록이 비면 Origin 없는 클라이언트만 받는다. 우리는 WebSocket을 걸지 않으므로 그 클라이언트에게 가는 요청은 클라이언트가 연 연결로만 간다 |
 | `-ice` | vbgw | ICE를 제안한 호(브라우저)에 ICE-lite로 답한다. 소리는 DTLS-SRTP(M6) 전까지 브라우저와는 나지 않는다 |
 
-- 트렁크 프로파일(F10): 규칙 파일의 트렁크에 `"profile": "asterisk"`처럼 준다. 내장은 `generic`(기본: 프로파일 전과 같다)과 `asterisk`(B 레그에 100rel, Session-Expires 1800·refresher uac, Remote-Party-ID, ulaw 먼저). 파일의 `"profiles"`에 `base`를 바탕으로 `rel100`(require, supported, off), `dtmf`(rfc4733, info), `caller_id`(pai, pai+rpid, from), `session_expires`, `min_se`, `refresher`, `codec_order`를 바꾼 프로파일을 더한다. `dtmf: info`면 그 트렁크와는 DTMF를 `application/dtmf-relay` INFO로 주고받는다(지표 `vbgw_info_digits_total`, `vbgw_info_digits_sent_total`). 브리지 중에는 미디어 프로세스가 RFC 4733 패킷도 그대로 넘기므로 INFO 트렁크 쪽이 두 방식을 다 받을 수 있다
+- 트렁크 프로파일(F10): 규칙 파일의 트렁크에 `"profile": "asterisk"`처럼 준다. 내장은 세 가지다(CMP-010).
+  - `generic`: 기본. 프로파일이 생기기 전과 같다.
+  - `asterisk`: B 레그에 100rel, Session-Expires 1800·refresher uac, 받은 PAI로 만든 Remote-Party-ID, ulaw 먼저.
+  - `freeswitch`(M6): asterisk와 같되 발신번호는 PAI만 쓴다(FreeSWITCH의 caller-id-type pid).
+
+  어느 장비가 어느 프로파일과 맞는지와 시험 결과는 `docs/interop.md`에 있다.
+
+  새 장비는 그 장비의 설명서에서 다섯 가지를 찾아 아래 항목에 옮긴다: 100rel을 쓰는지, DTMF 방식, 발신번호 헤더, 세션 타이머 값, 코덱 순서. 파일의 `"profiles"`에 `base`를 바탕으로 `rel100`(require, supported, off), `dtmf`(rfc4733, info), `caller_id`(pai, pai+rpid, from), `session_expires`, `min_se`, `refresher`, `codec_order`를 바꾼 프로파일을 더한다. `dtmf: info`면 그 트렁크와는 DTMF를 `application/dtmf-relay` INFO로 주고받는다(지표 `vbgw_info_digits_total`, `vbgw_info_digits_sent_total`). 브리지 중에는 미디어 프로세스가 RFC 4733 패킷도 그대로 넘기므로 INFO 트렁크 쪽이 두 방식을 다 받을 수 있다
 - sipproxy `-hide-key file`: 은닉 토큰 키(64자리 16진수 한두 줄, 새 키 먼저, 0600). 노드들이 같은 파일을 쓰면 재시작·다른 노드에서도 대화 안 요청이 통한다. 첫 줄 키로 봉인하고 두 줄 모두로 연다. 노드마다 다시 읽는 시점이 다르므로 키는 세 단계로 바꾼다(서비스 검수 V9): ① 모든 노드의 파일을 "옛 키, 새 키"로 바꾸고 다시 읽기(SIGHUP 또는 `POST /reload`). 새 키는 열기만 한다 ② 모든 노드가 ①을 마친 뒤 "새 키, 옛 키"로 바꾸고 다시 읽기 ③ 진행 중 대화가 끝난 뒤(가장 긴 호 시간 이상) 옛 줄을 지우고 다시 읽기. 한 번에 "새 키, 옛 키"로 바꾸면 아직 다시 읽지 않은 노드가 새 키 토큰을 열지 못해 대화 안 요청이 403을 받는다. 없으면 시작 때 무작위 키와 경고 한 줄(D-45). 이 프로세스의 슬롯 지표는 `sbc_pending_invites`다
-- 지표: `sbc_*`(트렁크별 거절 이유, 정리한 헤더, 규칙 적중, 다시 읽기), `sip_proxy_topology_bad_total`, `cdr_*`(쌓임, 씀, 버림, 쓰기 실패, 회전, 훅 성공·실패·버림), `sip_ws_*`·`sip_wss_*`(업그레이드, Origin 거절, 프로토콜 오류, 1009), 미디어 `ice_nominated`, `ice_consent_lost`
+- 지표: `sbc_*`(트렁크별 거절 이유, 정리한 헤더, 규칙 적중, 다시 읽기 `sbc_reloads_total{result}`), `sip_proxy_topology_bad_total`, `cdr_*`(쌓임, 씀, 버림, 쓰기 실패, 회전, 훅 성공·실패·버림), `sip_ws_*`·`sip_wss_*`(업그레이드, Origin 거절, 프로토콜 오류, 1009), 미디어 `ice_nominated`, `ice_consent_lost`
 - CDR 원인 값: `caller_bye`, `callee_bye`, `b_failed`, `no_answer`, `cancelled`, `refused`, `transfer`, `bot_hangup`, `bot_lost`, `media_lost`, `drain`, `admin`, `overload`, `timeout`. 미디어 품질(`media`)과 녹취 파일 이름(`record`)은 미디어 프로세스가 레그를 풀 때 준 값이다. 미디어 프로세스가 답하지 않으면 비어 있다.
 
 ## 1-4. 트렁크 등록과 SIP Outbound (M5 F11)

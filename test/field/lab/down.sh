@@ -6,7 +6,9 @@ FIELD=$(cd .. && pwd)
 [ -e "$FIELD/evidence/latest" ] || { echo "증빙 폴더가 없다. up.sh 를 먼저 실행"; exit 1; }
 EV=$(cd "$FIELD/evidence/latest" && pwd -P)
 MODE=$(cat "$EV/lab-mode" 2>/dev/null || echo direct)
-if [ "$MODE" = m5 ]; then
+if [ "$MODE" = fs ]; then
+  ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.fs.yml)
+elif [ "$MODE" = m5 ]; then
   ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.m5.yml)
 elif [ "$MODE" = hide ]; then
   ENVF=lab-proxy.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.proxy.yml -f docker-compose.hide.yml)
@@ -35,7 +37,12 @@ if [ "$MODE" = m5 ]; then
   docker exec fieldlab-media wget -qO- "http://$OUR_IP:9100/metrics" >"$EV/vbgw.metrics" 2>/dev/null || true
   docker exec fieldlab-asterisk asterisk -rx "pjsip show contacts" >"$EV/asterisk-contacts.txt" 2>&1 || true
 fi
-if [ "$MODE" = vbgw ] || [ "$MODE" = secure ] || [ "$MODE" = m5 ]; then
+if [ "$MODE" = fs ]; then
+  docker exec fieldlab-media wget -qO- "http://$OUR_IP:9100/metrics" >"$EV/vbgw.metrics" 2>/dev/null || true
+  docker exec fieldlab-freeswitch fs_cli -x "sofia status profile lab reg" >"$EV/freeswitch-reg.txt" 2>&1 || true
+  docker logs fieldlab-freeswitch >"$EV/freeswitch.log" 2>&1 || true
+fi
+if [ "$MODE" = vbgw ] || [ "$MODE" = secure ] || [ "$MODE" = m5 ] || [ "$MODE" = fs ]; then
   sleep 3 # one more stats line (every 2 s) after the last call, so "calls left" is not read from before its end
   docker logs fieldlab-vbgw >"$EV/vbgw.stats.jsonl" 2>"$EV/vbgw.log.jsonl" || true
   docker logs fieldlab-media >"$EV/media.stats.jsonl" 2>"$EV/media.log" || true
@@ -75,6 +82,9 @@ if [ "$MODE" = vbgw ]; then
 fi
 if [ "$MODE" = m5 ]; then
   exec ./finish-m5.sh "$EV"
+fi
+if [ "$MODE" = fs ]; then
+  exec ./finish-fs.sh "$EV"
 fi
 if [ "$MODE" = hide ]; then
   exec ./finish-hide.sh "$EV"

@@ -135,3 +135,21 @@ func TestRPIDOnlyAsserted(t *testing.T) {
 		t.Fatalf("RPID from PAI: %q", v)
 	}
 }
+
+// The freeswitch profile on the B leg: 100rel and the session timer like
+// asterisk, the caller in PAI only (no Remote-Party-ID) (CMP-009).
+// req: CMP-009
+func TestFreeSWITCHProfileOnBLeg(t *testing.T) {
+	g := newB2BWith(t, true, 0, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "freeswitch"}]}`)
+	})
+	_, bInv, _, _ := g.connect(t)
+	for _, want := range []string{"Supported: 100rel", "Session-Expires: 1800;refresher=uac", "Min-SE: 90", "P-Asserted-Identity: <tel:+15550100>"} {
+		if !strings.Contains(bInv, want) {
+			t.Fatalf("freeswitch B leg without %q:\n%s", want, bInv)
+		}
+	}
+	if strings.Contains(bInv, "Remote-Party-ID") {
+		t.Fatalf("freeswitch B leg with RPID:\n%s", bInv)
+	}
+}
