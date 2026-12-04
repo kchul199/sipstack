@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"time"
 
+	"sipstack/cdr"
+	"sipstack/sbc"
 	"sipstack/sdp"
 	"sipstack/syntax"
 	"sipstack/ua"
@@ -15,6 +17,7 @@ import (
 func (b *B2B) placeB(st *state, aCallID, target, from string) {
 	st.midB = b.cfg.Mids.Next()
 	bID := CallIDFor(b.cfg.Shard, b.cfg.Shards, b.cfg.Host)
+	st.attempt(bID, target)
 	if _, err := b.Table.AddB(st.p, bID); err != nil {
 		b.bFailed(st, 503, err.Error())
 		return
@@ -28,7 +31,8 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 				b.bFailed(st, 503, "media: "+err.Error())
 				return
 			}
-			st.capsB = b.caps(addr, port)
+			bt := b.outTrunk(st, target)
+			st.capsB = b.caps(bt, addr, port)
 			st.negB = sdp.NewNegotiator(uint64(len(bID)) + 7)
 			o := ua.InviteOpts{Target: target, From: from, To: target, CallID: bID}
 			// the B leg inherits A's Max-Forwards less one: a PBX that routes
@@ -43,6 +47,13 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 			for _, h := range b.cfg.Pass { // only the allowed headers cross (B2B-003, B2B-004)
 				for _, v := range st.a.Req.Headers.Lines(h) {
 					o.Headers = append(o.Headers, [2]string{h, v})
+				}
+			}
+			if bt != nil { // outbound policy of the B leg's trunk (SBC-007, SBC-008, SBC-013)
+				o.Headers = b.cfg.SBC.StripOutPairs(bt, o.Headers)
+				o.Edit = func(m *syntax.Message) {
+					st.numbers = append(st.numbers, b.cfg.SBC.Translate(bt, sbc.Out, m)...)
+					b.cfg.SBC.StripOut(bt, m)
 				}
 			}
 			if err := o.SetOffer(st.negB, st.capsB); err != nil {
@@ -85,6 +96,7 @@ func (b *B2B) ringLimit(st *state, oc *ua.OutCall, aCallID string) {
 // fails with code (B2B-007); during a bot's bridge transfer the caller stays
 // with the bot, which hears the result (VBG-006).
 func (b *B2B) bFailed(st *state, code int, reason string) {
+	st.attemptCode(code)
 	if !st.bridging() || !st.answered() {
 		b.fail(st, code, reason)
 		return
@@ -96,7 +108,7 @@ func (b *B2B) bFailed(st *state, code int, reason string) {
 			b.cfg.Media.Release(st.midB, "")
 			st.midB = ""
 		}
-		st.endReason = "media_error"
+		st.endReason, st.cause = "media_error", cdr.BotLost
 		b.hangupBoth(st, "bot lost, transfer failed")
 		return
 	}
@@ -128,6 +140,7 @@ func (h *bHandler) OnRinging(_ *ua.OutCall, _ int, _ bool) {
 }
 
 func (h *bHandler) OnAnswered(c *ua.OutCall, d *ua.Dialog, resp *syntax.Message) {
+	h.st.attemptCode(200)
 	b, st := h.b, h.st
 	if st.ended {
 		_ = c.Hangup()
@@ -139,6 +152,11 @@ func (h *bHandler) OnAnswered(c *ua.OutCall, d *ua.Dialog, resp *syntax.Message)
 	sb, ok := legOf(st.negB.Local(), ans)
 	if err != nil || !ok {
 		b.hangupBoth(st, "b: no usable answer") // also an answer without the SRTP we required (SRT-013)
+		return
+	}
+	if st.trunk != nil && !st.trunk.PlainBridge && offerSecure(st.offerA) != (sb.srtp != nil) {
+		b.cfg.SBC.Refused(st.trunk.Name, sbc.ReasonSRTP) // one leg SRTP, the other plain: not on this trunk (SBC-022)
+		b.hangupBoth(st, "b: plain and SRTP legs may not be bridged")
 		return
 	}
 	st.p.Set(st.p.B, Connected, "", 0)
@@ -242,4 +260,15 @@ func (h *bHandler) OnEnded(c *ua.OutCall, reason string) {
 		return
 	}
 	h.b.hangupBoth(st, "b: "+reason)
+}
+
+// offerSecure reports whether an offer's audio is RTP/SAVP: the A leg is
+// SRTP when we answer it (the policy was checked before the B leg).
+func offerSecure(off *sdp.Session) bool {
+	for _, m := range off.Media {
+		if m.Type == "audio" && !m.Rejected() {
+			return m.Proto == "RTP/SAVP"
+		}
+	}
+	return false
 }

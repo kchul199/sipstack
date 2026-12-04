@@ -81,6 +81,7 @@ func (b *B2B) botTransfer(st *state, raw json.RawMessage) {
 		return
 	}
 	aCallID, _ := st.a.Req.CallID()
+	st.xferKind, st.xferHost = a.Mode, hostOf(target) // the record's transfer (CDR-001)
 	switch a.Mode {
 	case "refer":
 		err := b.cfg.Server.Refer(st.aDlg, ua.ReferOpts{Target: target}, func(ev ua.ReferEvent) {

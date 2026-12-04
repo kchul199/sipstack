@@ -344,6 +344,8 @@ func main() {
 	grace := flag.Duration("grace", 32*time.Second, "on SIGTERM: how long to let transactions finish before stopping")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
+	var wsF tlsflag.WSFlags
+	wsF.RegisterWS(flag.CommandLine)
 	flag.Parse()
 
 	var lg *slog.Logger
@@ -392,7 +394,7 @@ func main() {
 	pool := &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: mip}
 	thePool = pool
 	tp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(*listen), Readers: *readers, Clock: clock.Real{}, Log: lg})
-	stp, tlsTP, tlsCols := setupTLS(&tlsF, tp, lg)
+	stp, tlsTP, tlsCols := setupTLS(&tlsF, &wsF, tp, lg)
 	tus := make([]*tu, *shards)
 	var st *transaction.Stack
 	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, QueueLen: *queue, Tick: 10 * time.Millisecond,
@@ -580,21 +582,14 @@ func tlsContact(f tlsflag.Flags, user string) string {
 	return "sip:" + user + "@" + f.SentBy()
 }
 
-// setupTLS adds SIP over TLS next to UDP when -tls-listen is set (F1). It
-// returns the transport for the stack, the TLS transport (nil without TLS)
-// and its metrics.
-func setupTLS(f *tlsflag.Flags, udp *transport.UDP, lg *slog.Logger) (transport.Transport, *transport.TCP, []obs.Collector) {
-	if !f.On() {
-		return udp, nil, nil
-	}
-	tlsTP, store, err := f.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg})
+// setupTLS adds SIP over TLS (-tls-listen, F1) and over WebSocket
+// (-ws-listen, -wss-listen, F7) next to UDP. It returns the transport for
+// the stack, the TLS transport (nil without TLS) and the metrics.
+func setupTLS(f *tlsflag.Flags, w *tlsflag.WSFlags, udp *transport.UDP, lg *slog.Logger) (transport.Transport, *transport.TCP, []obs.Collector) {
+	b, err := tlsflag.Transports(udp, f, w, transport.TCPConfig{Clock: clock.Real{}, Log: lg}, func(m string) { fmt.Fprintln(os.Stderr, m) })
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	mux := transport.NewMux()
-	_ = mux.Add(udp, transport.ProtoUDP)
-	_ = mux.Add(tlsTP, transport.ProtoTLS)
-	go tlsflag.Watch(store, f.Warn, func(m string) { fmt.Fprintln(os.Stderr, m) })
-	return mux, tlsTP, []obs.Collector{tlsTP.Collect, store.Collect("sip_tls_cert_expiry_seconds")}
+	return b.T, b.TLS, b.Cols
 }

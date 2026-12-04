@@ -20,12 +20,15 @@ import (
 	"time"
 
 	"sipstack/b2b"
+	"sipstack/cdr"
+	"sipstack/internal/adminapi"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
 	"sipstack/internal/tlsflag"
 	"sipstack/mctl"
 	"sipstack/obs"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/sdp"
 	"sipstack/syntax"
 	"sipstack/transaction"
@@ -104,6 +107,13 @@ func main() {
 	srcBurst := flag.Int("src-burst", 0, "burst of that limit (default 2*rate)")
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never rate-limited (the PBX/SBC)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail and start the drain, so the node is restarted (operations-faults.md; 0: off)")
+	sbcRules := flag.String("sbc-rules", "", "SBC rule file (JSON, M5 F4): trunks, admission, header and number rules, codecs, SRTP per trunk; reloaded on SIGHUP")
+	iceLite := flag.Bool("ice", false, "answer callers that offer ICE (browsers over -ws-listen/-wss-listen) as an ICE-lite agent: credentials, one host candidate, rtcp-mux (M5 F9)")
+	cdrDir := flag.String("cdr-dir", "", "directory for call detail records (JSON lines, rotated by -cdr-max-mb and -cdr-max-age; M5 F5), empty = none")
+	cdrMaxMB := flag.Int("cdr-max-mb", 100, "rotate the CDR file at this size")
+	cdrMaxAge := flag.Duration("cdr-max-age", time.Hour, "rotate the CDR file at this age")
+	cdrHook := flag.String("cdr-hook", "", "URL records are POSTed to in batches (JSON lines; token from VBGW_CDR_TOKEN; https is verified)")
+	cdrRaw := flag.Bool("cdr-raw-numbers", false, "write numbers in records unmasked (personal data: needs a reason, CDR-003)")
 	srtpMode := flag.String("srtp", "off", "SRTP with SDES keys on both legs (RFC 3711, 4568): off, optional (answer RTP/SAVP offers, offer RTP/AVP) or required (RTP/SAVP only; plain offers get 488)")
 	botHangup := flag.String("bot-hangup", "", "URI a call is bridged to when its bot ends the session (VBG-007; empty: BYE). Its host is allowed as a transfer target")
 	botLost := flag.String("bot-lost", "", "URI a call is bridged to when its bot engine is lost mid-call (VBG-010; empty: BYE). Its host is allowed as a transfer target")
@@ -112,6 +122,10 @@ func main() {
 	drainAgent := flag.Duration("drain-agent", 5*time.Minute, "on SIGTERM: agent calls that could not be handed to the caller's side get the farewell and BYE after this")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
+	var admF adminapi.Flags
+	admF.Register(flag.CommandLine)
+	var wsF tlsflag.WSFlags
+	wsF.RegisterWS(flag.CommandLine)
 	flag.Parse()
 
 	if *mediaToken == "" {
@@ -132,7 +146,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "-srtp must be off, optional or required")
 		os.Exit(2)
 	}
+	sbcEng, err := sbc.LoadFlag(*sbcRules)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
 	lg := newLogger(*logLevel)
+	cdrW, err := cdr.Open(cdr.Config{Dir: *cdrDir, MaxBytes: int64(*cdrMaxMB) << 20, MaxAge: *cdrMaxAge, RawNumbers: *cdrRaw,
+		Hook: *cdrHook, HookToken: os.Getenv("VBGW_CDR_TOKEN"), Log: lg})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	adv := *advertise
 	if adv == "" {
 		adv = *listen
@@ -154,19 +180,20 @@ func main() {
 	var stp transport.Transport = tp
 	cols := []obs.Collector{tp.Collect}
 	contactTLS := ""
-	if tlsF.On() { // SIP over TLS next to UDP (F1)
-		tlsTP, tlsStore, err := tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		}
-		mux := transport.NewMux()
-		_ = mux.Add(tp, transport.ProtoUDP)
-		_ = mux.Add(tlsTP, transport.ProtoTLS)
-		stp, protos, contactTLS = mux, append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
-		cols = append(cols, tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds"))
-		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
+	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
+	bt, err := tlsflag.Transports(tp, &tlsF, &wsF, transport.TCPConfig{Clock: clock.Real{}, Log: lg}, func(m string) { say("%s", m) })
+	if err != nil { // TLS (F1), ws and wss (F7) next to UDP
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
+	stp, cols = bt.T, append(cols, bt.Cols...)
+	if bt.TLS != nil {
+		protos, contactTLS = append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
+	}
+	if bt.Store != nil {
+		reload = append(reload, adminapi.Item{Name: "tls", Fn: bt.Store.Reload})
+	}
+	admTLS := admF.MustTLS()
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos})
 	tus := make([]*tu, *shards)
 	var uacs []*ua.UAC
@@ -189,7 +216,7 @@ func main() {
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: prefixes(*srcExempt)},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			t := &tu{}
-			cfg := b2b.Config{SRTP: srtpPolicy, Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
+			cfg := b2b.Config{SRTP: srtpPolicy, ICE: *iceLite, SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
 			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)
 			cfg.From, cfg.Bot = fromFor, *bot
@@ -239,7 +266,7 @@ func main() {
 		return n
 	}
 	if *adminAddr != "" {
-		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect)...)
+		adm := obs.NewAdmin(append(cols, st.Collect, gwCollector(tus, mm), res.Collect, sbcEng.Collect, cdrW.Collect)...)
 		adm.Draining = st.Draining
 		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)
 			select {
@@ -248,10 +275,11 @@ func main() {
 			}
 		}
 		adm.NotReady = readiness(mm, *bot && *agent == "", callsNow, *maxCalls)
+		adminRoutes(adm, st, tus, mm, reload)
 		adm.SetReady(true) // after the media connected and the SIP socket is open (HAA-005)
 		go watchFatal(&fatal, adm)
 		go func() {
-			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
+			if err := adminapi.Serve(adm.Server(*adminAddr), admTLS); err != nil {
 				say("admin: %v", err)
 			}
 		}()
@@ -270,6 +298,11 @@ func main() {
 		gracefulStop(st, tus, callsNow, sig, stages(*drainSoft, *drain, *drainAgent))
 	}
 	_ = st.Stop(context.Background())
+	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second) // CDR-008
+	if left := cdrW.Close(cctx); left > 0 {
+		say("cdr: %d records not written at exit", left)
+	}
+	ccancel()
 	if fatal.Load() {
 		os.Exit(3) // non-zero: the supervisor restarts us (operations-faults.md 6)
 	}
@@ -573,3 +606,11 @@ var say = func(format string, a ...any) {
 }
 
 var lifeLog = obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "main")
+
+// botEngine names the bot side in records: the media process's bot engine.
+func botEngine(on bool) string {
+	if on {
+		return "media"
+	}
+	return ""
+}

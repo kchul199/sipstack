@@ -3,9 +3,11 @@ package obs
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -22,8 +24,8 @@ type Collector = func(emit func(name, kind, help string, value float64, labels .
 //	/metrics  Prometheus text format
 //	/drain    POST: start the graceful stop (only when Drain is set)
 //
-// It holds no SIP data and never logs message content. Bind it to a loopback or
-// management address only; it has no authentication.
+// It holds no SIP data and never logs message content. The management
+// routes (Protect, Handle) need a Bearer token; the three probes do not.
 type Admin struct {
 	collectors []Collector
 	ready      atomic.Bool
@@ -36,6 +38,12 @@ type Admin struct {
 	// Drain, when set, serves POST /drain: it starts the graceful stop, as
 	// SIGTERM does (HAA-003 "or a management request"; function review F13).
 	Drain func()
+
+	token   string // management API (adminapi.go)
+	audit   *slog.Logger
+	routes  []apiRoute
+	lim     *rateLimit
+	limOnce sync.Once
 }
 
 // NewAdmin creates an Admin that is not ready until SetReady(true).
@@ -85,18 +93,7 @@ func (a *Admin) Handler() http.Handler {
 			_, _ = io.WriteString(w, "ready\n")
 		}
 	})
-	if a.Drain != nil {
-		mux.HandleFunc("/drain", func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost {
-				w.Header().Set("Allow", http.MethodPost)
-				http.Error(w, "POST only", http.StatusMethodNotAllowed)
-				return
-			}
-			a.Drain()
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = io.WriteString(w, "draining\n")
-		})
-	}
+	a.apiHandlers(mux) // behind the token, /drain included (ADM-001)
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = io.WriteString(w, a.Render())

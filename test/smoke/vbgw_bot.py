@@ -2,7 +2,8 @@
 #   1. WebSocket bot: 180 then 200 (D-28), beep and echo through the bot, DTMF 9 -> the bot asks
 #      for a bridge transfer -> agent INVITE -> 200 -> caller RTP reaches the agent; caller BYE ends both
 #   2. gRPC bot: same start, DTMF # -> the bot hangs up -> vbgw sends BYE
-import json, re, socket, struct, subprocess, sys, time
+#   3. each run writes one CDR line with the right cause (CDR-013)
+import json, os, re, socket, struct, subprocess, sys, tempfile, time
 
 MEDIA, SIG, AGENT, WS, GRPC = "127.0.0.1:7072", 5197, 5198, "127.0.0.1:8181", "127.0.0.1:9191"
 
@@ -75,7 +76,8 @@ try:
     for name, url in (("ws", "ws://%s/v0/session" % WS), ("grpc", "grpc://%s" % GRPC)):
         med = start(["./vbgw-media", "-drain", "0", "-listen", MEDIA, "-media-ip", "127.0.0.1", "-rtp-min", "46600", "-rtp-max", "46699", "-bot", url, "-bot-token", "t0k"])
         time.sleep(0.3)
-        sig = start(["./vbgw", "-drain", "0", "-listen", "127.0.0.1:%d" % SIG, "-media", MEDIA, "-bot", "-log", "off", "-from-caller"])
+        cdrdir = tempfile.mkdtemp(prefix="cdr-")
+        sig = start(["./vbgw", "-drain", "0", "-listen", "127.0.0.1:%d" % SIG, "-media", MEDIA, "-bot", "-log", "off", "-from-caller", "-cdr-dir", cdrdir])
         time.sleep(0.5)
         sip, media = sock(), sock(t=0.3)
         sp = sip.getsockname()[1]
@@ -108,6 +110,12 @@ try:
             sip.sendto(reply(bye, 200), ba)
         time.sleep(0.3)
         sig.terminate(); med.terminate(); sig.wait(5); med.wait(5); procs.remove(sig); procs.remove(med)
+        recs = [json.loads(l) for l in open(os.path.join(cdrdir, "cdr.jsonl")) if l.strip()]
+        want = {"ws": "caller_bye", "grpc": "bot_hangup"}[name]
+        good = len(recs) == 1 and recs[0]["cause"] == want and recs[0]["call_id"] == "bot-%s" % name and "0101234" not in json.dumps(recs)
+        if name == "ws":
+            good &= (recs[0].get("transfer") or {}).get("kind") == "bridge" and (recs[0].get("transfer") or {}).get("result") == "ok"
+        print(name, ": CDR lines", len(recs), "cause", [x["cause"] for x in recs], "media", [x.get("media") for x in recs]); ok &= good
         sip.close(); media.close()
     time.sleep(1.2)
 except Exception as e:

@@ -42,6 +42,7 @@ type Params struct {
 	Remote   netip.AddrPort
 	PT, DTMF uint8
 	SRTP     *mctl.SRTPArgs
+	ICE      *mctl.ICEArgs
 }
 
 // MidSource makes mctl call IDs "c-<epoch>-<n>" (media-process.md 2장).
@@ -105,7 +106,7 @@ func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 
 // Start applies the negotiated media and starts the session.
 func (m *MctlMedia) Start(mid string, p Params, mode string, bot *mctl.BotArgs, fn func(error)) {
-	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Mode: mode, RxTimeout: 30, Bot: bot, SRTP: p.SRTP}
+	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Mode: mode, RxTimeout: 30, Bot: bot, SRTP: p.SRTP, ICE: p.ICE}
 	m.Conn().DoAsync(mctl.OpStart, mid, args, 3500*time.Millisecond, func(_ json.RawMessage, err error) { fn(err) })
 }
 
@@ -120,7 +121,7 @@ func (m *MctlMedia) Update(mid string, p Params, hold bool) {
 	if hold {
 		dir = "recvonly"
 	}
-	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Direction: dir, SRTP: p.SRTP}
+	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Direction: dir, SRTP: p.SRTP, ICE: p.ICE}
 	m.Conn().DoAsync(mctl.OpUpdate, mid, args, m.timeout(), func(json.RawMessage, error) {})
 	m.Send(mid, !hold)
 }

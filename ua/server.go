@@ -183,6 +183,15 @@ func (c *Call) Source() netip.Addr {
 	return netip.Addr{}
 }
 
+// PeerDomain is the domain the caller's TLS client certificate was verified
+// for (TLS-016), or "" (not TLS, or no client certificate).
+func (c *Call) PeerDomain() string {
+	if p, ok := c.tx.(interface{ Peer() transport.Addr }); ok && p.Peer().Proto == transport.ProtoTLS {
+		return p.Peer().Name
+	}
+	return ""
+}
+
 // Final reports whether a final response has gone out.
 func (c *Call) Final() bool { return c.final }
 

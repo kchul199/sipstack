@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"sipstack/internal/adminapi"
 	"sipstack/internal/certs"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
@@ -31,6 +32,7 @@ import (
 	"sipstack/obs"
 	"sipstack/proxy"
 	"sipstack/resolve"
+	"sipstack/sbc"
 	"sipstack/syntax"
 	"sipstack/transaction"
 	"sipstack/transport"
@@ -95,8 +97,12 @@ func main() {
 	forkCleanup := flag.Bool("fork-cleanup", false, "ACK and BYE the extra dialogs of a forked INVITE (a second 2xx still goes up; for UACs that leave them open, CMP-001)")
 	relay := flag.Bool("relay", false, "let sources outside -trusted-peers send new requests to other domains (an open relay: lab only)")
 	drain := flag.Duration("drain", 32*time.Second, "on SIGTERM: refuse new requests with 503 and wait this long for transactions to end")
+	sbcRules := flag.String("sbc-rules", "", "SBC rules file (JSON: trunks, admission, header and number rules; reloaded on SIGHUP), empty = none (M5 F4)")
+	hide := flag.Bool("hide-topology", false, "hide the upstream Vias, Record-Route entries and host-naming headers from the next hop (stateful mode, SBC-016)")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
+	var admF adminapi.Flags
+	admF.Register(flag.CommandLine)
 	flag.Parse()
 	var peers []netip.Prefix
 	for _, c := range strings.Split(*trusted, ",") {
@@ -111,6 +117,8 @@ func main() {
 		peers = append(peers, pre)
 	}
 
+	sbcEng, sealer := sbcSetup(*mode, *sbcRules, *hide)
+	admTLS := admF.MustTLS()
 	tbl, err := table(rs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -153,7 +161,8 @@ func main() {
 	}
 	var tlsTP *transport.TCP
 	var tlsCols []obs.Collector
-	if tlsF.On() { // SIP over TLS (F1): sips requests go only here (TLS-017)
+	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
+	if tlsF.On() {                                               // SIP over TLS (F1): sips requests go only here (TLS-017)
 		var tlsStore *certs.Store
 		if tlsTP, tlsStore, err = tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -164,6 +173,7 @@ func main() {
 		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTLS, SentBy: tlsF.SentBy(), Local: addrPort("-tls-listen", tlsF.Listen)})
 		tlsCols = []obs.Collector{tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds")}
 		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
+		reload = append(reload, adminapi.Item{Name: "tls", Fn: tlsStore.Reload})
 	}
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos, Deterministic: *mode == "stateless"})
 	var doms []string
@@ -202,6 +212,7 @@ func main() {
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel, TrustedPeers: peers, Relay: *relay,
 				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx, ForkCleanup: *forkCleanup,
+				SBC: sbcEng, HideTopology: *hide, Sealer: sealer,
 				Locator: res, Post: post, Log: lg, Stats: stats}, sendTo{&st}, sched)}
 		}}, mux, clock.Real{}, nil)
 	if err := st.Start(context.Background()); err != nil {
@@ -209,8 +220,9 @@ func main() {
 		os.Exit(1)
 	}
 	say("sipproxy listening on %s tcp: %v routes: %d", udp.LocalAddr(), *useTCP, len(tbl))
+	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
 	if *adminAddr != "" {
-		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect, res.Collect}
+		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect, res.Collect, sbcEng.Collect}
 		if tcp != nil {
 			cols = append(cols, tcp.Collect)
 		}
@@ -223,6 +235,9 @@ func main() {
 			default:
 			}
 		}
+		if !adminapi.Setup(adm, "SIPPROXY_ADMIN_TOKEN", flag.CommandLine, obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "admin"), reload) {
+			say("admin: SIPPROXY_ADMIN_TOKEN not set, management API off (probes and /metrics only)")
+		}
 		adm.SetReady(true)
 		go func() {
 			for range time.Tick(time.Second) {
@@ -233,7 +248,7 @@ func main() {
 			}
 		}()
 		go func() {
-			if err := adm.Server(*adminAddr).ListenAndServe(); err != nil {
+			if err := adminapi.Serve(adm.Server(*adminAddr), admTLS); err != nil {
 				say("admin: %v", err)
 			}
 		}()
@@ -248,6 +263,29 @@ func main() {
 		say("drained, transactions left: %d", n)
 	}
 	_ = st.Stop(context.Background())
+}
+
+// sbcSetup loads the SBC rules and makes the topology key (M5 F4); both
+// need the stateful mode (D-45). It exits on a bad setting.
+func sbcSetup(mode, rules string, hide bool) (*sbc.Engine, *sbc.Sealer) {
+	if mode == "stateless" && (hide || rules != "") {
+		fmt.Fprintln(os.Stderr, "-hide-topology and -sbc-rules need -mode stateful: a stateless proxy keeps no request to restore the topology from or to hold a call slot")
+		os.Exit(2)
+	}
+	e, err := sbc.LoadFlag(rules)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if !hide {
+		return e, nil
+	}
+	s, err := sbc.NewSealer()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return e, s
 }
 
 // runStateless serves the stateless proxy until SIGINT or SIGTERM: nothing

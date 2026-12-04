@@ -18,10 +18,13 @@ func rtcpAddr(a netip.AddrPort) netip.AddrPort { return netip.AddrPortFrom(a.Add
 // rtcpDest is where the peer's RTCP goes and comes from: the a=rtcp address of
 // its SDP when it gave one (RFC 3605), else the RTP port + 1. Call with s.mu held.
 func (s *Session) rtcpDest() netip.AddrPort {
+	r := netip.AddrPortFrom(s.remote.Addr().Unmap(), s.remote.Port())
+	if s.mux.Load() {
+		return r // rtcp-mux: the RTP address (ICE-013)
+	}
 	if s.rtcpRemote.IsValid() {
 		return s.rtcpRemote
 	}
-	r := netip.AddrPortFrom(s.remote.Addr().Unmap(), s.remote.Port())
 	return rtcpAddr(r)
 }
 
@@ -81,7 +84,11 @@ func (s *Session) maybeReport(now time.Time) {
 // sendRTCP sends a compound packet, protected when SRTP is on.
 func (s *Session) sendRTCP(b []byte, dst netip.AddrPort) {
 	s.protectRTCP(b, func(out []byte) {
-		if _, err := s.rtcp.WriteToUDPAddrPort(out, dst); err == nil {
+		sock := s.rtcp
+		if s.mux.Load() {
+			sock = s.rtp
+		}
+		if _, err := sock.WriteToUDPAddrPort(out, dst); err == nil {
 			s.Stats.RTCPTx.Add(1)
 		}
 	})

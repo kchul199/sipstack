@@ -196,6 +196,8 @@ func (m Masker) MaskSDP(body string) string {
 			}
 		case strings.HasPrefix(t, "a=crypto:"):
 			t = maskCryptoLine(t) // SRTP master keys never reach a log (SRT-019)
+		case strings.HasPrefix(t, "a=ice-pwd:"):
+			t = "a=ice-pwd:***" // the ICE password keys the checks' integrity (F9)
 		case strings.HasPrefix(t, "a=rtcp:"):
 			f := strings.Fields(t)
 			if len(f) == 4 {
@@ -225,10 +227,14 @@ func maskCryptoLine(t string) string { return reInline.ReplaceAllString(t, "inli
 // numbers for the operator who enabled them, but never key material
 // (SRT-019).
 func StripKeys(raw []byte) []byte {
-	return reCrypto.ReplaceAllFunc(raw, func(b []byte) []byte { return []byte(maskCryptoLine(string(b))) })
+	raw = reCrypto.ReplaceAllFunc(raw, func(b []byte) []byte { return []byte(maskCryptoLine(string(b))) })
+	return reICEPwd.ReplaceAll(raw, []byte("a=ice-pwd:***"))
 }
 
-var reCrypto = regexp.MustCompile(`(?m)^a=crypto:[^\r\n]*`)
+var (
+	reCrypto = regexp.MustCompile(`(?m)^a=crypto:[^\r\n]*`)
+	reICEPwd = regexp.MustCompile(`(?m)^a=ice-pwd:[^\r\n]*`)
+)
 
 var reUnfold = regexp.MustCompile(`\r\n[ \t]+`)
 

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -114,4 +115,96 @@ func Watch(store *certs.Store, warn time.Duration, logf func(string)) {
 			check()
 		}
 	}
+}
+
+// WSFlags are SIP over WebSocket (RFC 7118, M5 F7): ws and wss listeners
+// for browsers. wss uses the -tls-cert certificate (WSK-011).
+type WSFlags struct {
+	Listen, TLSListen, Origins string
+}
+
+// RegisterWS adds -ws-listen, -wss-listen and -ws-origins.
+func (w *WSFlags) RegisterWS(fs *flag.FlagSet) {
+	fs.StringVar(&w.Listen, "ws-listen", "", "SIP over WebSocket address ip:port (empty: none)")
+	fs.StringVar(&w.TLSListen, "wss-listen", "", "SIP over secure WebSocket address ip:port, with -tls-cert and -tls-key (empty: none)")
+	fs.StringVar(&w.Origins, "ws-origins", "", "comma-separated Origin values a browser may connect from (* any); empty: only clients without an Origin")
+}
+
+// Built is what the transport flags made next to UDP.
+type Built struct {
+	T      transport.Transport // the UDP transport alone, or a Mux of all
+	TLS    *transport.TCP      // SIP over TLS, nil without -tls-listen
+	WS     []*transport.TCP    // ws and wss listeners
+	Store  *certs.Store        // the certificate, when TLS or wss loaded one
+	Cols   []func(emit func(name, kind, help string, value float64, labels ...string))
+	TLSOut bool // requests may go out on TLS
+}
+
+// Transports builds TLS (-tls-listen), ws and wss next to udp. A bad
+// setting is an error: the caller exits with 2. The certificate is
+// reloaded on SIGHUP (Watch, logf).
+func Transports(udp *transport.UDP, f *Flags, w *WSFlags, base transport.TCPConfig, logf func(string)) (Built, error) {
+	b := Built{T: udp}
+	mux := transport.NewMux()
+	_ = mux.Add(udp, transport.ProtoUDP)
+	extra := false
+	if f.On() {
+		tp, store, err := f.Build(base)
+		if err != nil {
+			return b, err
+		}
+		_ = mux.Add(tp, transport.ProtoTLS)
+		b.TLS, b.Store, b.TLSOut, extra = tp, store, true, true
+		b.Cols = append(b.Cols, tp.Collect)
+	}
+	if w != nil && w.Listen != "" {
+		ap, err := netip.ParseAddrPort(w.Listen)
+		if err != nil {
+			return b, fmt.Errorf("bad -ws-listen %q: want ip:port", w.Listen)
+		}
+		cfg := base
+		cfg.Listen, cfg.TLS, cfg.WS = ap, nil, &transport.WSConfig{Origins: splitList(w.Origins)}
+		tp := transport.NewTCP(cfg)
+		_ = mux.Add(tp, transport.ProtoWS)
+		b.WS, extra = append(b.WS, tp), true
+		b.Cols = append(b.Cols, tp.Collect)
+	}
+	if w != nil && w.TLSListen != "" {
+		ap, err := netip.ParseAddrPort(w.TLSListen)
+		if err != nil {
+			return b, fmt.Errorf("bad -wss-listen %q: want ip:port", w.TLSListen)
+		}
+		if b.Store == nil {
+			if f.Cert == "" || f.Key == "" {
+				return b, errors.New("-wss-listen needs -tls-cert and -tls-key")
+			}
+			if b.Store, err = certs.Load(f.Cert, f.Key); err != nil {
+				return b, err
+			}
+		}
+		cfg := base
+		cfg.Listen, cfg.TLS, cfg.WS = ap, &transport.TLSConfig{Cert: b.Store}, &transport.WSConfig{Origins: splitList(w.Origins)}
+		tp := transport.NewTCP(cfg)
+		_ = mux.Add(tp, transport.ProtoWSS)
+		b.WS, extra = append(b.WS, tp), true
+		b.Cols = append(b.Cols, tp.Collect)
+	}
+	if b.Store != nil {
+		b.Cols = append(b.Cols, b.Store.Collect("sip_tls_cert_expiry_seconds"))
+		go Watch(b.Store, f.Warn, logf)
+	}
+	if extra {
+		b.T = mux
+	}
+	return b, nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

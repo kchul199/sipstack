@@ -72,6 +72,10 @@ func ProtoOfURI(u syntax.URI) transport.Proto {
 				return transport.ProtoTCP
 			case "udp":
 				return transport.ProtoUDP
+			case "ws": // RFC 7118 §5.2: only on the client's connection (WSK-007)
+				return transport.ProtoWS
+			case "wss":
+				return transport.ProtoWSS
 			}
 		}
 	}
