@@ -66,7 +66,7 @@
 | ID | 내용 | 시험 |
 |---|---|---|
 | D3 | 같은 ICE 자격의 re-INVITE(보류·재개, 세션 타이머)가 미디어 목적지를 SDP 주소로 되돌렸지만, ICE는 지명 경로를 유지했다. 그래서 호는 살아 있는데 소리가 없었다. 이제 지명 경로가 있으면 ICE 재시작 전까지 `SetRemote`가 목적지를 바꾸지 않는다 | `media.TestICEReinviteKeepsPath` |
-| R3 | TLS 호의 Contact가 `sip:vbgw@host:5061`이었다. RFC 3263을 따르는 상대는 이 URI를 UDP로 풀어 BYE가 닿지 않았다. 이제 `sips:vbgw@host:5061`이 기본이다. sips를 받지 않는 상대를 위해 `-tls-contact transport`(`;transport=tls`)를 둔다. TLS-019 문구를 고쳤다. **결정 필요(4장 D-47)** | `tlsflag.TestContact`, 스모크 `tls.py`(sip: INVITE over TLS → sips Contact) |
+| R3 | TLS 호의 Contact가 `sip:vbgw@host:5061`이었다. RFC 3263을 따르는 상대는 이 URI를 UDP로 풀어 BYE가 닿지 않았다. 이제 기본이 `sip:vbgw@host:5061;transport=tls`이고, `-tls-contact sips`면 `sips:` 형식이다(D-47 확정). TLS-019 문구를 고쳤다 | `tlsflag.TestContact`, `ua.TestSipsContact`, 스모크 `tls.py` |
 | V3 | 다시 읽을 것이 없으면 SIGHUP에 vbgw, vbgw-media, sipproxy가 종료 코드 129로 끝났다(드레인, BYE, CDR 없음). 이제 세 실행 파일 모두 SIGHUP을 항상 받는다 | 스모크 `vbgw_config.py`(vbgw와 vbgw-media에 SIGHUP 뒤 살아 있음) |
 | V4 | ws·wss 리스너에서 `sip_ws_pings_total`과 `sip_wss_pings_total`이 뜻이 다른 두 값으로 두 번씩 나왔다. 받은 Ping에 답한 수를 `<m>_pings_answered_total`로 바꿨다 | `transport.TestWSMetricsUnique` |
 | V5 (S5) | 토큰 검사가 속도 제한보다 먼저라 틀린 토큰은 제한 없이 시도할 수 있었다. 이제 속도 제한이 먼저다 | `obs.TestAPILimitsAndAudit` 보강 |
@@ -126,9 +126,9 @@
 | | V21 | 트렁크 0개 규칙도 다시 읽기에 성공한다 |
 | | V22 | 분석기·랩 빈틈(`--echo-ips` 없음, `LAB_HIDE`만 줄 때, CDR 줄 수) |
 
-## 4. 결정이 필요한 것
+## 4. 결정
 
-- **D-47 (제안) TLS 호의 Contact 형식**: 기본을 `sips:`로 바꿨다(RFC 5630 §3.1.3, RFC 검수 R3 권고). sips를 받지 않는 장비를 위해 `-tls-contact transport`(`sip:...;transport=tls`, RFC 5630이 권하지 않는 형식)를 남긴다. 실장비 교차 확인(TLS-026)에서 Asterisk·상용 SBC가 sips Contact를 받는지 본다. 받지 않으면 기본을 `transport`로 바꾼다.
+- **D-47 (확정 2026-12-04) TLS 호의 Contact 형식**: 기본은 `sip:...;transport=tls`다. PBX와 캐리어 SBC와의 호환성을 앞에 둔 결정이다. `-tls-contact sips`면 `sips:` 형식(RFC 5630 권고)을 쓴다. `sips:` URI로 온 호에는 설정과 관계없이 `sips:` Contact를 쓴다. G-00 랩(TLS-026)에서 두 형식을 모두 확인한다.
 - **REG-019 의미 변경**: `/readyz`가 첫 등록 성공까지만 기다리고 운영 중 실패에는 반응하지 않는다(서비스 검수 V6). 등록이 필수인 배치(등록 없이는 호가 오지 않는 PBX)에서는 이 동작으로 충분하다. 지표 경보(`vbgw_registered == 0`)를 운영 문서에 적었다.
 
 ## 5. 검증

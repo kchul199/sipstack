@@ -131,7 +131,11 @@ func (d *Dialog) Hop() transport.Addr {
 // (RFC 5630 §3.1.3, TLS-018).
 func sipsContact(c string) string {
 	if strings.HasPrefix(c, "sip:") {
-		return "sips:" + c[4:]
+		c = "sips:" + c[4:]
+	}
+	// sips already says TLS; the deprecated parameter does not go with it (RFC 5630 §3.2.2)
+	for _, p := range []string{";transport=tls", ";transport=TLS"} {
+		c = strings.Replace(c, p, "", 1)
 	}
 	return c
 }

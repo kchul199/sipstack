@@ -149,7 +149,7 @@ flowchart LR
 | `vbg` | 봇 세션(오디오 큐, 제어, 종료 예고), WebSocket·gRPC 클라이언트, 최소 protobuf, 규격 v0.3 | M4 | VBG |
 | `proxy`, `cmd/sipproxy` | stateful proxy(§16), 포킹, Timer C, Max-Breadth, 이중 Record-Route, stateless proxy(§16.11) | M4 | PRX, FRK |
 | `cmd/vbgw` | 시그널링 실행 파일: SIP, 호 정책, 미디어 풀, 관리 포트, 드레인 | M4 | VBG, HAA |
-| `transport` TLS·WS, `internal/certs`, `internal/wsframe`, `internal/tlsflag` | SIP over TLS(인증서 다시 읽기, 클라이언트 인증서, sips), WebSocket·WSS(RFC 7118), 공통 플래그. TLS 대화의 Contact는 `sips:`(또는 `-tls-contact transport`) | M5 (S1, S3) | TLS, WSK |
+| `transport` TLS·WS, `internal/certs`, `internal/wsframe`, `internal/tlsflag` | SIP over TLS(인증서 다시 읽기, 클라이언트 인증서, sips), WebSocket·WSS(RFC 7118), 공통 플래그. TLS 대화의 Contact는 `;transport=tls`(또는 `-tls-contact sips`, D-47) | M5 (S1, S3) | TLS, WSK |
 | `srtp`, `sdp` crypto, `mediasrv` | SRTP·SRTCP(AES-CM, HMAC-SHA1), SDES 키 교환, 방향별 재키 | M5 (S1) | SRT |
 | `stun`, `media` ICE | ICE-lite(점검 응답, 지명, 동의), rtcp-mux. 지명된 경로는 재시작 전까지 re-INVITE의 SDP 주소보다 앞선다 | M5 (S4) | ICE |
 | `sbc` | 트렁크 매칭(출발지, TLS 도메인), 입장(동시 호, 속도), 헤더·번호 규칙, 코덱, 장비 프로파일, 토폴로지 은닉 키(D-45) | M5 (S2, S5) | SBC, CMP |
