@@ -243,7 +243,7 @@ func (u *UAC) ack(d *Dialog, cseq uint32) {
 		a.Headers.Add("Content-Type", d.ackCT)
 		a.Body = d.ackBody
 	}
-	if err := u.cl.SendACK(a, d.NextHop()); err != nil {
+	if err := sendACK(u.cl, a, d.Hop()); err != nil {
 		u.log.Warn("ACK failed", "call_id", d.ID.CallID, "err", err.Error())
 	}
 }

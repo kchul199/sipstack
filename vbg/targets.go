@@ -2,7 +2,10 @@ package vbg
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -15,6 +18,9 @@ import (
 type Targets struct {
 	URLs []string
 	Hold time.Duration // default 30 s
+	// TLS is the client config for probing wss:// and grpcs:// targets: the
+	// probe completes the TLS handshake (BTL-007). Nil: the system's roots.
+	TLS *tls.Config
 
 	next   atomic.Uint64
 	mu     sync.Mutex
@@ -94,7 +100,9 @@ func (t *Targets) Healthy() bool {
 
 // Probe opens a TCP connection to each address and closes it: one that does
 // not answer is put on hold, one that does is taken off (HAA-002, HAA-005).
-// Only reachability: a session (and the token) is checked by the calls.
+// For wss:// and grpcs:// it completes the TLS handshake too, so a bad
+// certificate shows before a call (BTL-007). Only reachability: a session
+// (and the token) is checked by the calls.
 func (t *Targets) Probe(ctx context.Context, timeout time.Duration) {
 	for _, u := range t.URLs {
 		addr := hostPort(u)
@@ -103,6 +111,9 @@ func (t *Targets) Probe(ctx context.Context, timeout time.Duration) {
 		}
 		dctx, cancel := context.WithTimeout(ctx, timeout)
 		c, err := (&net.Dialer{}).DialContext(dctx, "tcp", addr)
+		if err == nil && isTLSURL(u) {
+			c, err = t.probeTLS(dctx, c, u)
+		}
 		cancel()
 		if err != nil {
 			t.fail(u, time.Now())
@@ -136,8 +147,54 @@ func hostPort(u string) string {
 	switch p.Scheme {
 	case "ws":
 		return net.JoinHostPort(p.Hostname(), "80")
-	case "wss":
+	case "wss", "grpcs":
 		return net.JoinHostPort(p.Hostname(), "443")
 	}
 	return ""
+}
+
+func isTLSURL(u string) bool {
+	return strings.HasPrefix(u, "wss://") || strings.HasPrefix(u, "grpcs://")
+}
+
+func (t *Targets) probeTLS(ctx context.Context, c net.Conn, u string) (net.Conn, error) {
+	p, _ := url.Parse(u)
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if t.TLS != nil {
+		cfg = t.TLS.Clone()
+	}
+	cfg.ServerName = p.Hostname()
+	if strings.HasPrefix(u, "grpcs://") {
+		cfg.NextProtos = []string{"h2"}
+	}
+	tc := tls.Client(c, cfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	if strings.HasPrefix(u, "grpcs://") && tc.ConnectionState().NegotiatedProtocol != "h2" {
+		_ = tc.Close()
+		return nil, errors.New("vbg: grpcs server did not choose h2")
+	}
+	return tc, nil
+}
+
+// PlainPublic lists the ws:// and grpc:// targets whose host is not a
+// loopback or private address: the bot link then crosses networks in
+// clear text (D-23 assumed a private network; BTL-008). Host names are
+// listed too: we cannot tell where they lead.
+func PlainPublic(urls []string) []string {
+	var out []string
+	for _, u := range urls {
+		p, err := url.Parse(u)
+		if err != nil || (p.Scheme != "ws" && p.Scheme != "grpc") {
+			continue
+		}
+		a, err := netip.ParseAddr(p.Hostname())
+		if err == nil && (a.IsLoopback() || a.IsPrivate()) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
 }

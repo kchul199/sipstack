@@ -28,7 +28,7 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 				b.bFailed(st, 503, "media: "+err.Error())
 				return
 			}
-			st.capsB = sdp.Caps{Addr: addr.String(), Port: port, TelephoneEvent: b.cfg.TelephoneEvent}
+			st.capsB = b.caps(addr, port)
 			st.negB = sdp.NewNegotiator(uint64(len(bID)) + 7)
 			o := ua.InviteOpts{Target: target, From: from, To: target, CallID: bID}
 			// the B leg inherits A's Max-Forwards less one: a PBX that routes
@@ -136,14 +136,14 @@ func (h *bHandler) OnAnswered(c *ua.OutCall, d *ua.Dialog, resp *syntax.Message)
 	st.bDlg = d
 	b.Stats.BAnswered.Add(1)
 	ans, err := ua.TakeAnswer(st.negB, resp)
-	sb, ok := streamOf(ans)
+	sb, ok := legOf(st.negB.Local(), ans)
 	if err != nil || !ok {
-		b.hangupBoth(st, "b: no usable answer")
+		b.hangupBoth(st, "b: no usable answer") // also an answer without the SRTP we required (SRT-013)
 		return
 	}
 	st.p.Set(st.p.B, Connected, "", 0)
 	aCallID, _ := st.a.Req.CallID()
-	b.cfg.Media.Start(st.midB, sb.remote, sb.pt, sb.dtmf, "bridge_only", nil, func(err error) {
+	b.cfg.Media.Start(st.midB, sb.params(), "bridge_only", nil, func(err error) {
 		b.post(aCallID, func() {
 			if err != nil {
 				b.hangupBoth(st, "media start failed")

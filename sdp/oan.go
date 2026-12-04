@@ -31,6 +31,11 @@ type Caps struct {
 	Ptime          int       // default 20
 	Dir            Direction // our wish; the zero value is sendrecv
 	SessionName    string    // s= line; default "-"
+	// SRTP is the leg's SRTP policy, SRTPKey our master key and salt (30
+	// bytes, made per leg by the caller with crypto/rand, SRT-015). With
+	// SRTPRequired we offer RTP/SAVP with that key for every suite.
+	SRTP    SRTPPolicy
+	SRTPKey []byte
 }
 
 // PCMU and PCMA are the static G.711 payload types.
@@ -91,9 +96,13 @@ func rtpmap(c Codec) Attr {
 
 func dirAttr(d Direction) Attr { return Attr{Name: d.String()} }
 
-// audioMedia builds our audio section from the chosen codecs.
-func (c *Caps) audioMedia(codecs []Codec, dtmfPT int, dir Direction) Media {
+// audioMedia builds our audio section from the chosen codecs. crypto, when
+// not empty, makes it RTP/SAVP with those a=crypto lines.
+func (c *Caps) audioMedia(codecs []Codec, dtmfPT int, dir Direction, crypto ...Crypto) Media {
 	m := Media{Type: "audio", Port: c.Port, Proto: "RTP/AVP"}
+	if len(crypto) > 0 {
+		m.Proto = "RTP/SAVP"
+	}
 	for _, cd := range codecs {
 		m.Formats = append(m.Formats, strconv.Itoa(cd.PT))
 		m.Attrs = append(m.Attrs, rtpmap(cd))
@@ -106,15 +115,51 @@ func (c *Caps) audioMedia(codecs []Codec, dtmfPT int, dir Direction) Media {
 			Attr{Name: "fmtp", Value: pt + " 0-15", HasValue: true})
 	}
 	m.Attrs = append(m.Attrs, Attr{Name: "ptime", Value: strconv.Itoa(c.ptime()), HasValue: true}, dirAttr(dir))
+	for _, cr := range crypto {
+		m.Attrs = append(m.Attrs, cr.attr())
+	}
 	return m
+}
+
+// offerCrypto are the a=crypto lines of our offer: one per suite, our key
+// in each (SRT-011). Only with SRTPRequired: an optional leg offers RTP/AVP.
+func (c *Caps) offerCrypto() []Crypto {
+	if c.SRTP != SRTPRequired || len(c.SRTPKey) != SRTPKeyLen {
+		return nil
+	}
+	out := make([]Crypto, len(SRTPSuites))
+	for i, s := range SRTPSuites {
+		out[i] = Crypto{Tag: i + 1, Suite: s, Key: c.SRTPKey}
+	}
+	return out
 }
 
 // NewOffer builds our offer: our codecs in preference order, then
 // telephone-event (OAN-001). id and version go into the o= line.
 func NewOffer(c Caps, id, version uint64) *Session {
 	s := c.base(id, version)
-	s.Media = []Media{c.audioMedia(c.codecs(), c.TelephoneEvent, c.Dir)}
+	s.Media = []Media{c.audioMedia(c.codecs(), c.TelephoneEvent, c.Dir, c.offerCrypto()...)}
 	return s
+}
+
+// answerCrypto decides the SRTP side of answering om (SRT-012..014): the
+// crypto to answer with (none for RTP/AVP), or ok false when we cannot take
+// the stream.
+func (c *Caps) answerCrypto(om *Media) ([]Crypto, bool) {
+	switch om.Proto {
+	case "RTP/AVP":
+		return nil, c.SRTP != SRTPRequired
+	case "RTP/SAVP":
+		if c.SRTP == SRTPOff || len(c.SRTPKey) != SRTPKeyLen {
+			return nil, false
+		}
+		theirs, ok := pickCrypto(om)
+		if !ok {
+			return nil, false
+		}
+		return []Crypto{{Tag: theirs.Tag, Suite: strings.ToUpper(theirs.Suite), Key: c.SRTPKey}}, true
+	}
+	return nil, false
 }
 
 func sameCodec(a, b Codec) bool {
@@ -154,12 +199,18 @@ func AnswerDirection(offer, ours Direction) Direction {
 // accepted.
 func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 	ans := c.base(id, version)
-	accepted := 0
+	accepted, noCrypto := 0, false
 	for i := range offer.Media {
 		om := &offer.Media[i]
 		rej := Media{Type: om.Type, Port: 0, Proto: om.Proto, Formats: append([]string(nil), om.Formats...)}
-		if om.Type != "audio" || om.Proto != "RTP/AVP" || om.Rejected() || accepted > 0 {
+		if om.Type != "audio" || om.Rejected() || accepted > 0 {
 			ans.Media = append(ans.Media, rej) // one audio stream is all we do
+			continue
+		}
+		crypto, ok := c.answerCrypto(om)
+		if !ok {
+			noCrypto = noCrypto || om.Proto == "RTP/AVP" || om.Proto == "RTP/SAVP"
+			ans.Media = append(ans.Media, rej)
 			continue
 		}
 		offered := om.Codecs()
@@ -186,11 +237,14 @@ func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 			}
 		}
 		_ = dtmfClock
-		m := c.audioMedia(common, dtmf, AnswerDirection(offer.Direction(om), c.Dir))
+		m := c.audioMedia(common, dtmf, AnswerDirection(offer.Direction(om), c.Dir), crypto...)
 		ans.Media = append(ans.Media, m)
 		accepted++
 	}
 	if accepted == 0 {
+		if noCrypto {
+			return nil, ErrNoCrypto
+		}
 		return nil, ErrNoCommonCodec
 	}
 	return ans, nil

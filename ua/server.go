@@ -32,6 +32,9 @@ type Handler interface {
 type ServerConfig struct {
 	// Contact is the URI put into our 2xx and used as our remote target.
 	Contact string
+	// ContactTLS is our Contact for INVITEs that came on TLS (our TLS
+	// address). A sips Request-URI gets a sips Contact (TLS-018).
+	ContactTLS string
 	// Allow is the method list in Allow headers; default INVITE, ACK, CANCEL, BYE, OPTIONS.
 	Allow []string
 	// Supported lists the option tags we support. A Require tag outside it is
@@ -199,6 +202,19 @@ func (c *Call) response(code int) *syntax.Message {
 	return r
 }
 
+// contact is our Contact for this call: the TLS one when the INVITE came on
+// TLS, in sips form for a sips Request-URI (RFC 5630 §3.1.3, TLS-018).
+func (c *Call) contact() string {
+	ct := c.srv.cfg.Contact
+	if p, ok := c.tx.(interface{ Peer() transport.Addr }); ok && p.Peer().Proto == transport.ProtoTLS && c.srv.cfg.ContactTLS != "" {
+		ct = c.srv.cfg.ContactTLS
+	}
+	if c.Req.RequestURI.Scheme == "sips" {
+		ct = sipsContact(ct)
+	}
+	return ct
+}
+
 // Ringing sends 180 with our To tag (UAS-002).
 func (c *Call) Ringing() error {
 	if c.final {
@@ -220,7 +236,7 @@ func (c *Call) Accept(contentType string, body []byte) (*Dialog, error) {
 		return nil, ErrPRACKPending
 	}
 	r := c.response(200)
-	r.Headers.Add("Contact", "<"+c.srv.cfg.Contact+">")
+	r.Headers.Add("Contact", "<"+c.contact()+">")
 	r.Headers.Add("Allow", c.srv.allow)
 	plan := c.srv.sessPlanFor(c.Req)
 	if plan != nil {
@@ -574,7 +590,7 @@ func (s *Server) Hangup(d *Dialog) error {
 	if err != nil {
 		return err
 	}
-	if err := s.UAS.req.Send(bye, d.NextHop(), byeTU{}); err != nil {
+	if err := sendReq(s.UAS.req, bye, d.Hop(), byeTU{}); err != nil {
 		return err
 	}
 	s.UAS.End(d)

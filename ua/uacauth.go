@@ -108,7 +108,7 @@ func (u *UAC) resendInvite(c *OutCall) bool {
 	delete(u.calls, c.ref.Branch)
 	u.endEarly(c)
 	c.Req = req
-	ref, err := u.cl.SendRef(req, c.opts.NextHop, u)
+	ref, err := sendRef(u.cl, req, c.hop, u)
 	if err != nil {
 		u.fail(c, 0, err.Error())
 		return false

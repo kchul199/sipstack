@@ -962,3 +962,114 @@ func TestConfigDefaults(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+// With ForkCleanup, a second 2xx from another branch still goes up, and the
+// proxy ACKs and BYEs that dialog itself along the route below it; a
+// retransmission is not cleaned twice. Without it nothing is sent.
+// req: CMP-001
+func TestForkCleanup(t *testing.T) {
+	answer := func(g *rig, s *sent, tag, contact, rr string) {
+		r := syntax.NewResponse(s.req, 200, "")
+		r.EnsureToTag(tag)
+		r.Headers.Add("Contact", contact)
+		for _, v := range strings.Split(rr, ",") {
+			if v != "" {
+				r.Headers.Add("Record-Route", v)
+			}
+		}
+		g.p.OnResponse(fakeClient{key: transaction.Key{Branch: s.ref.Branch, Method: s.req.Method}, req: s.req}, r)
+	}
+	for _, on := range []bool{true, false} {
+		g := newRig(t, func(c *Config) { c.ForkCleanup = on })
+		g.route = []Target{{URI: uri("sip:a@10.0.0.2")}, {URI: uri("sip:b@10.0.0.3")}}
+		s := g.in(g.req("INVITE", "sip:bob@example.com", ""))
+		a, b := g.st.sent[0], g.st.sent[1]
+		answer(g, a, "ta", "<sip:a@10.0.0.2>", "<sip:"+me+";lr>")
+		// b's answer passed a proxy below us (10.0.0.7) that record-routed
+		answer(g, b, "tb", "<sip:b@10.0.0.3:5080>", "<sip:10.0.0.7;lr>,<sip:"+me+";lr>")
+		answer(g, b, "tb", "<sip:b@10.0.0.3:5080>", "<sip:10.0.0.7;lr>,<sip:"+me+";lr>") // retransmission
+		if fmt.Sprint(s.codes()) != "[200 200 200]" {
+			t.Fatalf("on=%v: up %v", on, s.codes())
+		}
+		var acks, byes []*syntax.Message
+		for _, m := range g.st.stateless {
+			if m.Method == "ACK" {
+				acks = append(acks, m)
+			}
+		}
+		for _, x := range g.st.sent[2:] {
+			if x.req.Method == "BYE" {
+				byes = append(byes, x.req)
+			}
+		}
+		if !on {
+			if len(acks)+len(byes) != 0 {
+				t.Fatalf("cleanup off but sent %d ACK %d BYE", len(acks), len(byes))
+			}
+			continue
+		}
+		if len(acks) != 1 || len(byes) != 1 {
+			t.Fatalf("ACK %d BYE %d", len(acks), len(byes))
+		}
+		ack, bye := acks[0], byes[0]
+		to, _ := bye.To()
+		cs, _ := bye.CSeq()
+		acs, _ := ack.CSeq()
+		if !strings.HasPrefix(string(bye.Bytes()), "BYE sip:") || !strings.HasPrefix(string(ack.Bytes()), "ACK sip:") {
+			t.Fatalf("not requests:\n%s\n%s", bye.Bytes(), ack.Bytes())
+		}
+		if to.Tag() != "tb" || bye.RequestURI.String() != "sip:b@10.0.0.3:5080" || hdr(bye, "Route") != "<sip:10.0.0.7;lr>" ||
+			cs.Num != acs.Num+1 || acs.Method != "ACK" || g.p.cfg.Stats.CleanedUp.Load() != 1 {
+			t.Fatalf("BYE:\n%s\nACK:\n%s", bye.Bytes(), ack.Bytes())
+		}
+		if v, _ := ack.Via(); len(v) != 1 || v[0].Branch() == "" {
+			t.Fatalf("ACK Via %v", v)
+		}
+		if g.st.statelessTo[len(g.st.statelessTo)-1].Remote.String() != "10.0.0.7:5060" {
+			t.Fatalf("ACK went to %v, not the next proxy", g.st.statelessTo)
+		}
+	}
+}
+
+type mixedLocator struct{ ts []resolve.Target }
+
+func (m mixedLocator) Lookup(_ syntax.URI, done func([]resolve.Target, error)) { done(m.ts, nil) }
+
+// A sips request goes only to TLS targets, with the next hop's domain to
+// check and a sips Record-Route (never transport=tls); without a TLS target
+// the branch fails (500 upstream) and nothing is sent in the clear.
+// req: TLS-012, TLS-017, TLS-018, TLS-019
+func TestSipsForwarding(t *testing.T) {
+	ts := []resolve.Target{{Transport: "udp", Addr: netip.MustParseAddrPort("10.0.0.2:5060")}, {Transport: "tls", Addr: netip.MustParseAddrPort("10.0.0.2:5061")}}
+	tlsIf := func(c *Config) {
+		c.Ifaces = append(c.Ifaces, Iface{Proto: transport.ProtoTLS, SentBy: "10.0.0.1:5061"})
+		c.Locator = mixedLocator{ts}
+	}
+	g := newRig(t, tlsIf)
+	g.route = []Target{{URI: uri("sips:bob@pbx.example.com")}}
+	g.in(g.req("INVITE", "sips:bob@example.com", ""))
+	if len(g.st.sent) != 1 {
+		t.Fatalf("sent %d", len(g.st.sent))
+	}
+	out := g.st.sent[0]
+	if out.hop.Dst.Proto != transport.ProtoTLS || out.hop.Dst.Name != "pbx.example.com" || out.hop.Dst.Remote.Port() != 5061 {
+		t.Fatalf("hop %+v", out.hop.Dst)
+	}
+	if rr := out.req.Headers.Values("Record-Route"); len(rr) == 0 || rr[0] != "<sips:10.0.0.1:5061;lr>" || strings.Contains(strings.Join(rr, ","), "transport=tls") {
+		t.Fatalf("Record-Route %v", rr)
+	}
+	// no TLS target: the branch fails as 503, which goes up as 500 (§16.7, PRX-010); nothing is sent
+	g2 := newRig(t, func(c *Config) { tlsIf(c); c.Locator = mixedLocator{ts[:1]} })
+	g2.route = []Target{{URI: uri("sips:bob@pbx.example.com")}}
+	s := g2.in(g2.req("INVITE", "sips:bob@example.com", ""))
+	if len(g2.st.sent) != 0 || fmt.Sprint(s.codes()) != "[500]" {
+		t.Fatalf("sent %d, up %v", len(g2.st.sent), s.codes())
+	}
+	// a sip request may use the UDP target
+	g3 := newRig(t, tlsIf)
+	g3.route = []Target{{URI: uri("sip:bob@pbx.example.com")}}
+	g3.in(g3.req("INVITE", "sip:bob@example.com", ""))
+	if g3.st.sent[0].hop.Dst.Proto != transport.ProtoUDP {
+		t.Fatalf("sip hop %+v", g3.st.sent[0].hop.Dst)
+	}
+}

@@ -44,7 +44,7 @@ func rejectCode(err error) int {
 	switch {
 	case errors.Is(err, ErrNotSDP):
 		return 415
-	case errors.Is(err, sdp.ErrNoCommonCodec):
+	case errors.Is(err, sdp.ErrNoCommonCodec), errors.Is(err, sdp.ErrNoCrypto):
 		return 488
 	}
 	return 400
@@ -79,7 +79,7 @@ func (c *Call) Session(n *sdp.Negotiator, caps sdp.Caps) error {
 	}
 	c.early = ans
 	r := c.response(183)
-	r.Headers.Add("Contact", "<"+c.srv.cfg.Contact+">")
+	r.Headers.Add("Contact", "<"+c.contact()+">")
 	r.Headers.Add("Content-Type", SDPType)
 	r.Body = ans.Bytes()
 	return c.tx.Respond(r)

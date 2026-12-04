@@ -144,6 +144,12 @@ func (s *Server) dialogInfo(callID, local, remote string) DialogInfo {
 		d = s.UAC.dlgs[key]
 	}
 	if d == nil {
+		if c := s.ringingCall(callID, local, remote); c != nil {
+			// an early dialog we received (we rang, not answered): RFC 3891 §3
+			// says 481 for it; it is reported so the caller can tell (RFR-018)
+			from, _ := c.Req.Headers.Get("From")
+			return DialogInfo{Found: true, State: Early, RemoteURI: from, PeerAddr: c.Source()}
+		}
 		gone := s.UAS.gone.has(key) || (s.UAC != nil && s.UAC.gone.has(key))
 		return DialogInfo{Ended: gone}
 	}
@@ -174,4 +180,21 @@ func (s *Server) endDialog(callID, local, remote string) {
 		}
 	}
 	_ = s.Hangup(d)
+}
+
+// ringingCall finds an incoming INVITE we answered with a tagged 1xx but no
+// final response yet: an early dialog of ours as UAS.
+func (s *Server) ringingCall(callID, local, remote string) *Call {
+	for _, c := range s.calls {
+		if c.final || c.tag == "" || c.tag != local {
+			continue
+		}
+		if id, err := c.Req.CallID(); err != nil || id != callID {
+			continue
+		}
+		if f, err := c.Req.From(); err == nil && f.Tag() == remote {
+			return c
+		}
+	}
+	return nil
 }

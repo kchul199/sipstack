@@ -70,7 +70,9 @@ remove_existing=yes
 ; ---- echobot 트렁크 (IP 기반, 등록 없음, 인증 없음) ----
 [echobot]
 type=endpoint
-transport=transport-udp
+transport=__TRUNK_TRANSPORT__
+; LAB_SECURE=1: sdes (RTP/SAVP with a=crypto, M5 SRT-025); otherwise no
+media_encryption=__TRUNK_MEDIA_ENC__
 context=lab-trunk   ; 트렁크에서 온 호(vbgw B 레그, echobot 전환·발신)는 lab-trunk 로. 7000·709X 로 되돌아가는 고리를 막는다
 disallow=all
 allow=ulaw,alaw

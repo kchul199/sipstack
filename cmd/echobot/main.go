@@ -24,6 +24,7 @@ import (
 	"sipstack/bot"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
+	"sipstack/internal/tlsflag"
 	"sipstack/media"
 	"sipstack/obs"
 	"sipstack/sdp"
@@ -304,6 +305,14 @@ func (l lateStack) Send(r *syntax.Message, d netip.AddrPort, tu transaction.TU) 
 
 func (l lateStack) SendACK(r *syntax.Message, d netip.AddrPort) error { return (*l.st).SendACK(r, d) }
 
+// SendHop and SendACKTo let dialogs on TLS keep their transport (TLS-006).
+func (l lateStack) SendHop(r *syntax.Message, h transaction.Hop, tu transaction.TU) (transaction.Ref, error) {
+	return (*l.st).SendHop(r, h, tu)
+}
+func (l lateStack) SendACKTo(r *syntax.Message, d transport.Addr) error {
+	return (*l.st).SendACKTo(r, d)
+}
+
 func main() {
 	callURI := flag.String("call", "", "place one call to this SIP URI after start, resolved with -dns (RFC 3263), e.g. sip:1001@pbx.lab")
 	callFrom := flag.String("call-from", "", "From URI of the -call call (default sip:echobot@<advertise>)")
@@ -333,6 +342,8 @@ func main() {
 	srcBurst := flag.Int("src-burst", 0, "burst size of that limit (default 2*rate)")
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never limited (trusted PBX/SBC)")
 	grace := flag.Duration("grace", 32*time.Second, "on SIGTERM: how long to let transactions finish before stopping")
+	var tlsF tlsflag.Flags
+	tlsF.Register(flag.CommandLine)
 	flag.Parse()
 
 	var lg *slog.Logger
@@ -381,26 +392,27 @@ func main() {
 	pool := &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: mip}
 	thePool = pool
 	tp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(*listen), Readers: *readers, Clock: clock.Real{}, Log: lg})
+	stp, tlsTP, tlsCols := setupTLS(&tlsF, tp, lg)
 	tus := make([]*tu, *shards)
 	var st *transaction.Stack
 	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, QueueLen: *queue, Tick: 10 * time.Millisecond,
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: parsePrefixes(*srcExempt)},
-		Timers:      transaction.Config{}, SentBy: adv, Log: lg, Dump: dumper,
+		Timers:      transaction.Config{}, SentBy: adv, TLSSentBy: tlsF.SentBy(), Log: lg, Dump: dumper,
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			req := lateStack{&st}
 			t := &tu{app: &echoApp{pool: pool, mediaIP: *mediaIP, tone: *toneN, suppress: *suppress, jitter: jitterCfg(*jitterN), rtcp: *rtcpIv,
 				live: map[*ua.Dialog]*call{}, out: map[*ua.Dialog]*ua.OutCall{}}}
-			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.app.onACK}, tp, req, sched)
+			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.app.onACK}, stp, req, sched)
 			t.app.rxTimeout = *rxTimeout
 			t.app.transfer, t.app.log = *transfer, lg
 			if t.app.log == nil {
 				t.app.log = obs.Discard()
 			}
-			t.Server = ua.NewServer(ua.ServerConfig{Contact: "sip:echo@" + adv, Known: []string{"REGISTER", "SUBSCRIBE"}, Session: ua.SessionConfig{Expires: *sessExp}, TrustedPeers: parsePrefixes(*trusted), OnReinviteACK: t.app.onReinviteACK}, uas, t.app)
+			t.Server = ua.NewServer(ua.ServerConfig{Contact: "sip:echo@" + adv, ContactTLS: tlsContact(tlsF, "echo"), Known: []string{"REGISTER", "SUBSCRIBE"}, Session: ua.SessionConfig{Expires: *sessExp}, TrustedPeers: parsePrefixes(*trusted), OnReinviteACK: t.app.onReinviteACK}, uas, t.app)
 			t.app.srv = t.Server
 			tus[i] = t
 			return t
-		}}, tp, clock.Real{}, nil)
+		}}, stp, clock.Real{}, nil)
 	theStack = st
 	if *callURI != "" {
 		setupOutbound(tus, "sip:echo@"+adv, *dnsServers, parsePrefixes(*trusted), *dnsLoopback)
@@ -410,6 +422,9 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Fprintln(os.Stderr, "echobot listening on", tp.LocalAddr())
+	if tlsTP != nil {
+		fmt.Fprintln(os.Stderr, "echobot listening on TLS", tlsTP.LocalAddr())
+	}
 	if *callURI != "" {
 		from := *callFrom
 		if from == "" {
@@ -419,6 +434,7 @@ func main() {
 	}
 	if *adminAddr != "" {
 		cols := []obs.Collector{st.Collect, tp.Collect, mediaTotals.Collect}
+		cols = append(cols, tlsCols...)
 		for _, x := range tus {
 			cols = append(cols, x.UAS.Collect, x.Server.Collect)
 		}
@@ -554,4 +570,31 @@ func jitterCfg(n int) *media.JitterConfig {
 		return nil
 	}
 	return &media.JitterConfig{Depth: n, Min: n}
+}
+
+// tlsContact is our Contact on TLS, "" without TLS.
+func tlsContact(f tlsflag.Flags, user string) string {
+	if !f.On() {
+		return ""
+	}
+	return "sip:" + user + "@" + f.SentBy()
+}
+
+// setupTLS adds SIP over TLS next to UDP when -tls-listen is set (F1). It
+// returns the transport for the stack, the TLS transport (nil without TLS)
+// and its metrics.
+func setupTLS(f *tlsflag.Flags, udp *transport.UDP, lg *slog.Logger) (transport.Transport, *transport.TCP, []obs.Collector) {
+	if !f.On() {
+		return udp, nil, nil
+	}
+	tlsTP, store, err := f.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	mux := transport.NewMux()
+	_ = mux.Add(udp, transport.ProtoUDP)
+	_ = mux.Add(tlsTP, transport.ProtoTLS)
+	go tlsflag.Watch(store, f.Warn, func(m string) { fmt.Fprintln(os.Stderr, m) })
+	return mux, tlsTP, []obs.Collector{tlsTP.Collect, store.Collect("sip_tls_cert_expiry_seconds")}
 }

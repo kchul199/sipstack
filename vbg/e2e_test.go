@@ -2,11 +2,14 @@ package vbg_test
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"sipstack/internal/certs/certtest"
 	"sipstack/test/botengine"
 	"sipstack/vbg"
 )
@@ -146,5 +149,99 @@ func TestTargetsFailover(t *testing.T) {
 	t0 := time.Now()
 	if _, err := vbg.Open(context.Background(), vbg.Config{Targets: all}, &vbg.Msg{}, func(vbg.Event) {}); err == nil || time.Since(t0) > 4*time.Second {
 		t.Fatal("all down")
+	}
+}
+
+// The bot engine over TLS: wss and grpcs sessions run with the server's
+// certificate checked for the host; another CA, a server without h2 by
+// ALPN, and a missing client certificate fail as TLS failures; the token is
+// still sent.
+// req: BTL-001, BTL-002, BTL-003, BTL-004, BTL-005, BTL-006
+func TestTLSTransports(t *testing.T) {
+	ca := certtest.NewCA(t, "bot ca")
+	srvPair := ca.Issue(t, certtest.Leaf{DNS: []string{"bot.local"}, IPs: []string{"127.0.0.1"}}, "")
+	cliPair := ca.Issue(t, certtest.Leaf{CN: "vbgw-media"}, "")
+	scfg := &tls.Config{Certificates: []tls.Certificate{srvPair.TLS}, ClientCAs: ca.Pool, ClientAuth: tls.RequireAndVerifyClientCert}
+	e := &botengine.Engine{Token: "s3cret", BeepMs: 20}
+	urls := []string{
+		"wss://" + listen(t, func(l net.Listener) error { return e.ServeWSS(l, scfg) }) + "/v0/session",
+		"grpcs://" + listen(t, func(l net.Listener) error { return e.ServeGRPCTLS(l, scfg) }),
+	}
+	mine := cliPair.TLS
+	d := &vbg.Dialer{TLS: &tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS12,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &mine, nil }}}
+	for i, u := range urls {
+		s, err := vbg.Open(context.Background(), vbg.Config{URL: u, Token: "s3cret", Dial: d.Dial}, &vbg.Msg{SessionID: "tls"}, func(vbg.Event) {})
+		if err != nil {
+			t.Fatalf("%s: %v", u, err)
+		}
+		s.End("bot_hangup", 0)
+		wait(t, u+" session at the bot", func() bool { r := e.Sessions(); return len(r) == i+1 && r[i].End != nil })
+	}
+	before := vbg.Counters.TLSFailed.Load()
+	// another CA
+	other := &vbg.Dialer{TLS: &tls.Config{RootCAs: certtest.NewCA(t, "x").Pool, MinVersion: tls.VersionTLS12}}
+	for _, u := range urls {
+		if _, err := vbg.Open(context.Background(), vbg.Config{URL: u, Token: "s3cret", Dial: other.Dial}, &vbg.Msg{}, func(vbg.Event) {}); err == nil || !vbg.IsTLS(err) {
+			t.Errorf("%s with another CA: %v", u, err)
+		}
+	}
+	// no client certificate
+	anon := &vbg.Dialer{TLS: &tls.Config{RootCAs: ca.Pool, MinVersion: tls.VersionTLS12}}
+	for _, u := range urls {
+		if _, err := vbg.Open(context.Background(), vbg.Config{URL: u, Token: "s3cret", Dial: anon.Dial}, &vbg.Msg{}, func(vbg.Event) {}); err == nil {
+			t.Errorf("%s without client certificate accepted", u)
+		}
+	}
+	// a TLS server that does not speak h2
+	h1 := &tls.Config{Certificates: []tls.Certificate{srvPair.TLS}, NextProtos: []string{"http/1.1"}}
+	plain := "grpcs://" + listen(t, func(l net.Listener) error {
+		return (&http.Server{Handler: http.NotFoundHandler()}).Serve(tls.NewListener(l, h1))
+	})
+	if _, err := vbg.Open(context.Background(), vbg.Config{URL: plain, Token: "s3cret", Dial: anon.Dial}, &vbg.Msg{}, func(vbg.Event) {}); err == nil {
+		t.Error("grpcs without h2 accepted")
+	}
+	if vbg.Counters.TLSFailed.Load() < before+2 {
+		t.Fatalf("TLS failures counted %d", vbg.Counters.TLSFailed.Load()-before)
+	}
+	// the token still goes over TLS: a wrong one is refused
+	if _, err := vbg.Open(context.Background(), vbg.Config{URL: urls[0], Token: "nope", Dial: d.Dial}, &vbg.Msg{}, func(vbg.Event) {}); err == nil || !vbg.IsAuth(err) {
+		t.Fatalf("bad token over wss: %v", err)
+	}
+}
+
+// The probe of a wss or grpcs target completes the TLS handshake: a target
+// with a certificate we do not trust is put on hold, a good one is not.
+// req: BTL-007
+func TestProbeTLS(t *testing.T) {
+	ca := certtest.NewCA(t, "bot ca")
+	good := ca.Issue(t, certtest.Leaf{IPs: []string{"127.0.0.1"}}, "")
+	bad := certtest.NewCA(t, "evil").Issue(t, certtest.Leaf{IPs: []string{"127.0.0.1"}}, "")
+	e := &botengine.Engine{}
+	g := "wss://" + listen(t, func(l net.Listener) error {
+		return e.ServeWSS(l, &tls.Config{Certificates: []tls.Certificate{good.TLS}})
+	}) + "/x"
+	b := "grpcs://" + listen(t, func(l net.Listener) error {
+		return e.ServeGRPCTLS(l, &tls.Config{Certificates: []tls.Certificate{bad.TLS}})
+	})
+	tg := &vbg.Targets{URLs: []string{g, b}, TLS: &tls.Config{RootCAs: ca.Pool}}
+	tg.Probe(context.Background(), time.Second)
+	if !tg.Healthy() {
+		t.Fatal("good target on hold")
+	}
+	only := &vbg.Targets{URLs: []string{b}, TLS: &tls.Config{RootCAs: ca.Pool}}
+	only.Probe(context.Background(), time.Second)
+	if only.Healthy() {
+		t.Fatal("target with an untrusted certificate is healthy")
+	}
+}
+
+// Plain ws:// and grpc:// targets outside loopback and private networks are
+// reported for a start-up warning.
+// req: BTL-008
+func TestPlainPublic(t *testing.T) {
+	got := vbg.PlainPublic([]string{"ws://127.0.0.1:8080/x", "grpc://10.1.2.3:9090", "ws://203.0.113.5/x", "grpc://bot.example.com:9090", "wss://203.0.113.5/x"})
+	if len(got) != 2 || got[0] != "ws://203.0.113.5/x" || got[1] != "grpc://bot.example.com:9090" {
+		t.Fatalf("%v", got)
 	}
 }

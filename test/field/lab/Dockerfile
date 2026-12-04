@@ -6,8 +6,9 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/echobot ./cmd/echobot \
  && CGO_ENABLED=0 go build -trimpath -o /out/vbgw ./cmd/vbgw \
  && CGO_ENABLED=0 go build -trimpath -o /out/vbgw-media ./cmd/vbgw-media \
  && CGO_ENABLED=0 go build -trimpath -o /out/botengine ./test/botengine/cmd/botengine \
- && CGO_ENABLED=0 go build -trimpath -o /out/sipproxy ./cmd/sipproxy
+ && CGO_ENABLED=0 go build -trimpath -o /out/sipproxy ./cmd/sipproxy \
+ && CGO_ENABLED=0 go build -trimpath -o /out/mkcert ./tools/mkcert
 
 FROM alpine:3.20
-COPY --from=build /out/echobot /out/vbgw /out/vbgw-media /out/botengine /out/sipproxy /usr/local/bin/
+COPY --from=build /out/echobot /out/vbgw /out/vbgw-media /out/botengine /out/sipproxy /out/mkcert /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/echobot"]

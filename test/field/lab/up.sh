@@ -12,7 +12,16 @@ if [ -e "$FIELD/evidence/latest/run-info.txt" ] && ! grep -q '종료 시각' "$F
 fi
 export LAB_EXTERNAL_IP=${LAB_EXTERNAL_IP:-127.0.0.1}
 # LAB_SBC=1: Asterisk 와 echobot 사이에 SBC(Kamailio + rtpengine)를 둔다 (docker-compose.sbc.yml)
-if [ "${LAB_VBGW:-0}" = 1 ]; then
+TRUNK_TRANSPORT=transport-udp; TRUNK_MEDIA_ENC=no
+if [ "${LAB_SECURE:-0}" = 1 ]; then
+  # LAB_SECURE=1: LAB_VBGW=1 에 TLS(Asterisk 5061 <-> vbgw 5091)와 SDES-SRTP 를 켠다 (M5, docker-compose.secure.yml)
+  MODE=secure; ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml -f docker-compose.secure.yml)
+  TRUNK_IP=172.29.77.20; TRUNK_ADDR='172.29.77.20:5091\;transport=tls'
+  TRUNK_TRANSPORT=transport-tls; TRUNK_MEDIA_ENC=sdes
+  DEFAULT_SECURE_AGENT='sip:{user}@172.29.77.10:5061;transport=tls'
+  export LAB_SECURE_AGENT="${LAB_SECURE_AGENT-$DEFAULT_SECURE_AGENT}"
+  mkdir -p certs
+elif [ "${LAB_VBGW:-0}" = 1 ]; then
   # LAB_VBGW=1: echobot 자리에 vbgw(시그널링 .20) + vbgw-media(미디어 .21)를 올린다. 7000 호를 상담사 1002 로 B2BUA 브리지
   #             LAB_VBGW_AGENT= ./up.sh 처럼 빈 값을 주면 B2BUA 없이 에코로 받는다 (docker-compose.vbgw.yml)
   MODE=vbgw; ENVF=lab-vbgw.env; COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.vbgw.yml)
@@ -38,7 +47,24 @@ else
 fi
 sed -e "s|__EXTERNAL_IP__|$LAB_EXTERNAL_IP|g" -e "s|__TRUNK_IP__|$TRUNK_IP|g" -e "s|__TRUNK_ADDR__|$TRUNK_ADDR|g" \
   -e "s|__TRUNK_MATCH__|${TRUNK_MATCH:-$TRUNK_IP}|g" \
+  -e "s|__TRUNK_TRANSPORT__|$TRUNK_TRANSPORT|g" -e "s|__TRUNK_MEDIA_ENC__|$TRUNK_MEDIA_ENC|g" \
   asterisk/pjsip.conf.tpl > asterisk/pjsip.conf
+if [ "$MODE" = secure ]; then
+  cat >> asterisk/pjsip.conf <<'TLS'
+
+; ---- LAB_SECURE=1: vbgw 트렁크용 TLS (인증서는 certs 서비스가 ./certs 에 만든다) ----
+[transport-tls]
+type=transport
+protocol=tls
+bind=0.0.0.0:5061
+cert_file=/etc/asterisk/certs/pbx.pem
+priv_key_file=/etc/asterisk/certs/pbx-key.pem
+ca_list_file=/etc/asterisk/certs/ca.pem
+method=tlsv1_2
+verify_server=yes
+verify_client=no
+TLS
+fi
 
 set -a; . "./$ENVF"; set +a
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -65,7 +91,10 @@ done
   echo "echobot image: $(docker images --no-trunc -q fieldlab-echobot 2>/dev/null | head -1)"
   echo "echobot sha256: $(docker images --no-trunc -q fieldlab-echobot 2>/dev/null | head -1 | sed 's/^sha256://')"
   echo "구성: 로컬 Asterisk(Docker) 랩, 모드=$MODE, 상대(PBX 역할)=$PBX_IP echobot=$OUR_IP, 소프트폰 외부 주소=$LAB_EXTERNAL_IP"
-  if [ "$MODE" = vbgw ]; then
+  if [ "$MODE" = secure ]; then
+    echo "secure: TLS asterisk:5061 <-> vbgw:5091, SRTP=required(SDES), 상담사=$LAB_SECURE_AGENT"
+  fi
+  if [ "$MODE" = vbgw ] || [ "$MODE" = secure ]; then
     echo "vbgw: 시그널링=$OUR_IP:$SIP_PORT 미디어=$MEDIA_IP RTP $RTP_MIN-$RTP_MAX 상담사=${LAB_VBGW_AGENT:-(없음: 에코 모드)} 봇엔진=${LAB_BOT_URL}"
   fi
   if [ "$MODE" = proxy ]; then
@@ -98,6 +127,7 @@ cat <<MSG
 통화 중에 우리 쪽에서 끊는 시험: docker stop fieldlab-echobot
 PROXY 모드면: 7000(echobot 두 대 병렬), 7201(병렬, 한쪽 CANCEL), 7202(직렬: 486 뒤 다음), 7203(Timer C) (docs/field-test-m3.md 15장)
 HA 모드면: 7100/7090 을 여러 번 건 뒤 docker kill -s TERM fieldlab-vbgw1, 다시 여러 번 (docs/field-test-m3.md 16장)
+SECURE 모드면: VBGW 모드와 같은 번호를 건다. Asterisk <-> VBGW 구간이 TLS 와 SRTP 다 (docs/field-test-m3.md 18장)
 VBGW 모드면: 1001 에서 7090(에코 상담사) 7091(상담사가 끊음) 7092(통화 중) 7093(무응답)을 건다. 7000 은 상담사 1002 (docs/field-test-m3.md 12장)
   봇: 1001 에서 7100 을 건다(봇이 받는다). 통화 중 9=브리지 전환, 8=주의 깊은 전환, 7=REFER, #=봇이 끊음 (13장)
   우리 쪽 강제 종료 시험: docker kill fieldlab-vbgw 또는 docker kill fieldlab-media

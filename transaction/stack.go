@@ -22,10 +22,13 @@ type StackConfig struct {
 	QueueLen int // events per shard queue
 	Tick     time.Duration
 	Timers   Config
-	SentBy   string          // host[:port] put into the Via of requests we send
-	Proto    transport.Proto // default UDP
-	NoRport  bool            // leave ";rport" out of our Via (TPT-023); default is to ask for it
-	Fault    FaultConfig
+	SentBy   string // host[:port] put into the Via of requests we send
+	// TLSSentBy is the Via sent-by of requests that go on TLS (our TLS
+	// listening address; TLS-006). Empty: SentBy.
+	TLSSentBy string
+	Proto     transport.Proto // default UDP
+	NoRport   bool            // leave ";rport" out of our Via (TPT-023); default is to ask for it
+	Fault     FaultConfig
 	// SourceLimit limits messages per source address (request amplification).
 	SourceLimit SourceLimit
 	// QueueHigh is the queue length from which a shard refuses new
@@ -174,6 +177,9 @@ func (s *Stack) Stop(ctx context.Context) error {
 // when the transport picks its port at Start.
 func (s *Stack) SetSentBy(sb string) { s.cfg.SentBy = sb }
 
+// SetTLSSentBy sets the Via sent-by of requests on TLS (TLS-006).
+func (s *Stack) SetTLSSentBy(sb string) { s.cfg.TLSSentBy = sb }
+
 // Loops exposes the shard loops (tests, metrics).
 func (s *Stack) Loops() []*shard.Loop { return s.loops }
 
@@ -301,7 +307,7 @@ func (s *Stack) SendHop(in *syntax.Message, h Hop, tu TU) (Ref, error) {
 	if !s.cfg.NoRport {
 		via.Params = append(via.Params, syntax.Param{Name: "rport"})
 	}
-	sentBy := s.cfg.SentBy
+	sentBy := s.sentByFor(proto)
 	if h.SentBy != "" {
 		sentBy = h.SentBy
 	}
@@ -376,6 +382,23 @@ func (s *Stack) Cancel(ref Ref, tu TU, errFn func(error)) error {
 // §17.1.1.3): it gets a new top Via with a fresh branch and goes straight to
 // the transport. It may be called from any goroutine.
 func (s *Stack) SendACK(in *syntax.Message, dst netip.AddrPort) error {
+	return s.SendACKTo(in, transport.Addr{Remote: dst})
+}
+
+// sentByFor is our Via sent-by for a transport.
+func (s *Stack) sentByFor(p transport.Proto) string {
+	if p == transport.ProtoTLS && s.cfg.TLSSentBy != "" {
+		return s.cfg.TLSSentBy
+	}
+	return s.cfg.SentBy
+}
+
+// SendACKTo is SendACK on a chosen transport (Proto 0: the stack's), for
+// dialogs that run on TLS (TLS-006).
+func (s *Stack) SendACKTo(in *syntax.Message, dst transport.Addr) error {
+	if dst.Proto == 0 {
+		dst.Proto = s.cfg.Proto
+	}
 	if in.Method != "ACK" {
 		return ErrACK
 	}
@@ -385,17 +408,17 @@ func (s *Stack) SendACK(in *syntax.Message, dst netip.AddrPort) error {
 	}
 	req := in.Clone()
 	branch := shard.NewBranch(shard.Index(callID, len(s.loops)))
-	host, port, err := splitSentBy(s.cfg.SentBy)
+	host, port, err := splitSentBy(s.sentByFor(dst.Proto))
 	if err != nil {
 		return err
 	}
-	via := syntax.Via{Protocol: "SIP", Version: "2.0", Transport: s.cfg.Proto.String(), Host: host, Port: port,
+	via := syntax.Via{Protocol: "SIP", Version: "2.0", Transport: dst.Proto.String(), Host: host, Port: port,
 		Params: []syntax.Param{{Name: "branch", Value: branch, HasValue: true}}}
 	if a, err := netip.ParseAddr(host); err == nil && a.Is6() {
 		via.IPv6 = true
 	}
 	req.Headers.Prepend("Via", via.String())
-	return s.tp.Send(context.Background(), transport.Addr{Proto: s.cfg.Proto, Remote: dst}, req)
+	return s.tp.Send(context.Background(), dst, req)
 }
 
 // SendStateless hands m to the transport as it is, outside any transaction

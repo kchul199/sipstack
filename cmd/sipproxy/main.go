@@ -24,8 +24,10 @@ import (
 	"syscall"
 	"time"
 
+	"sipstack/internal/certs"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
+	"sipstack/internal/tlsflag"
 	"sipstack/obs"
 	"sipstack/proxy"
 	"sipstack/resolve"
@@ -90,8 +92,11 @@ func main() {
 	srcBurst := flag.Int("src-burst", 0, "burst of that limit (default 2*rate)")
 	fatalPanics := flag.Int("fatal-panics", 20, "panics in one minute that make /healthz fail (0: off)")
 	trusted := flag.String("trusted-peers", "", "comma-separated CIDRs of the trust domain: PAI from others is removed and not sent to others; they may only reach our domains (RFC 3325, security review S1)")
+	forkCleanup := flag.Bool("fork-cleanup", false, "ACK and BYE the extra dialogs of a forked INVITE (a second 2xx still goes up; for UACs that leave them open, CMP-001)")
 	relay := flag.Bool("relay", false, "let sources outside -trusted-peers send new requests to other domains (an open relay: lab only)")
 	drain := flag.Duration("drain", 32*time.Second, "on SIGTERM: refuse new requests with 503 and wait this long for transactions to end")
+	var tlsF tlsflag.Flags
+	tlsF.Register(flag.CommandLine)
 	flag.Parse()
 	var peers []netip.Prefix
 	for _, c := range strings.Split(*trusted, ",") {
@@ -146,6 +151,20 @@ func main() {
 		protos = append(protos, resolve.TCP)
 		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTCP, SentBy: adv, Local: listenAP})
 	}
+	var tlsTP *transport.TCP
+	var tlsCols []obs.Collector
+	if tlsF.On() { // SIP over TLS (F1): sips requests go only here (TLS-017)
+		var tlsStore *certs.Store
+		if tlsTP, tlsStore, err = tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		_ = mux.Add(tlsTP, transport.ProtoTLS)
+		protos = append(protos, resolve.TLS)
+		ifaces = append(ifaces, proxy.Iface{Proto: transport.ProtoTLS, SentBy: tlsF.SentBy(), Local: addrPort("-tls-listen", tlsF.Listen)})
+		tlsCols = []obs.Collector{tlsTP.Collect, tlsStore.Collect("sip_tls_cert_expiry_seconds")}
+		go tlsflag.Watch(tlsStore, tlsF.Warn, func(m string) { say("%s", m) })
+	}
 	res := resolve.New(resolve.Config{DNS: &resolve.Client{Servers: servers}, Transports: protos, Deterministic: *mode == "stateless"})
 	var doms []string
 	for _, d := range strings.Split(*domains, ",") {
@@ -176,13 +195,13 @@ func main() {
 	post := func(callID string, fn func()) error { return st.Post(callID, fn) }
 	var fatal atomic.Bool // service review V7: /healthz fails after too many panics
 	sigSelf := make(chan os.Signal, 1)
-	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, Log: lg,
+	st = transaction.NewStack(transaction.StackConfig{Shards: *shards, Tick: 10 * time.Millisecond, SentBy: adv, TLSSentBy: tlsF.SentBy(), Log: lg,
 		Timers:      transaction.Config{MaxTransactions: *maxTx},
 		Fault:       transaction.FaultConfig{ShutdownAfter: *fatalPanics, ShutdownWindow: time.Minute, OnFatal: func() { fatal.Store(true) }},
 		SourceLimit: transaction.SourceLimit{Rate: *srcRate, Burst: *srcBurst, Exempt: peers},
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			return tu{proxy.New(proxy.Config{Ifaces: ifaces, Domains: doms, RecordRoute: *rr, Route: route, Parallel: *parallel, TrustedPeers: peers, Relay: *relay,
-				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx,
+				Recurse3xx: *recurse, TimerC: *timerC, SerialTimeout: *serial, MaxContexts: *maxCtx, ForkCleanup: *forkCleanup,
 				Locator: res, Post: post, Log: lg, Stats: stats}, sendTo{&st}, sched)}
 		}}, mux, clock.Real{}, nil)
 	if err := st.Start(context.Background()); err != nil {
@@ -195,6 +214,7 @@ func main() {
 		if tcp != nil {
 			cols = append(cols, tcp.Collect)
 		}
+		cols = append(cols, tlsCols...)
 		adm := obs.NewAdmin(cols...)
 		adm.Draining = st.Draining
 		adm.Drain = func() { // POST /drain: as SIGTERM (HAA-003)

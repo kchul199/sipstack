@@ -1,12 +1,15 @@
 package b2b
 
 import (
+	"crypto/rand"
 	"log/slog"
 	"net/netip"
-	"sipstack/internal/shard"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"sipstack/internal/shard"
+	"sipstack/mctl"
 
 	"sipstack/sdp"
 	"sipstack/ua"
@@ -40,12 +43,15 @@ type Config struct {
 	Shard, Shards  int
 	Host           string // for B leg Call-IDs
 	TelephoneEvent int    // our telephone-event payload type (default 101)
-	Log            *slog.Logger
-	Renew          time.Duration // media lease renewal while A rings (default 10 s, <0 off)
-	RingTimeout    time.Duration // B leg attempt at most this long (default 60 s, B2B-015)
-	OrphanAfter    time.Duration // a pair with one live leg is ended after this (default 32 s, B2B-018)
-	MaxLegs        int           // legs (A and B) on this shard at most (0: 20000); over it 503 (B2B-016)
-	Record         bool          // record every bridge (two-channel WAV at the media process, ANC-013)
+	// SRTP is the SDES policy of both legs (SRT-013, SRT-014): off (the
+	// default), optional or required. Each leg gets its own random key.
+	SRTP        sdp.SRTPPolicy
+	Log         *slog.Logger
+	Renew       time.Duration // media lease renewal while A rings (default 10 s, <0 off)
+	RingTimeout time.Duration // B leg attempt at most this long (default 60 s, B2B-015)
+	OrphanAfter time.Duration // a pair with one live leg is ended after this (default 32 s, B2B-018)
+	MaxLegs     int           // legs (A and B) on this shard at most (0: 20000); over it 503 (B2B-016)
+	Record      bool          // record every bridge (two-channel WAV at the media process, ANC-013)
 	// TransferHosts are the hosts a bot may transfer to, besides the caller's
 	// side (the host of A's remote target). A target elsewhere, or with URI
 	// headers, is refused: the bot link is not a way to place calls anywhere
@@ -174,6 +180,43 @@ type stream struct {
 	pt     uint8
 	dtmf   uint8
 	dir    sdp.Direction
+	srtp   *mctl.SRTPArgs // the SDES keys, when the stream is SRTP
+}
+
+// caps are a leg's offer and answer capabilities on its media port: our
+// telephone-event and, unless SRTP is off, a fresh key for this leg
+// (SRT-015).
+func (b *B2B) caps(addr netip.Addr, port int) sdp.Caps {
+	c := sdp.Caps{Addr: addr.String(), Port: port, TelephoneEvent: b.cfg.TelephoneEvent, SRTP: b.cfg.SRTP}
+	if b.cfg.SRTP != sdp.SRTPOff {
+		c.SRTPKey = make([]byte, sdp.SRTPKeyLen)
+		_, _ = rand.Read(c.SRTPKey) // crypto/rand does not fail (Go 1.24)
+	}
+	return c
+}
+
+// params are the media parameters of s for Media.Start and Update.
+func (s stream) params() Params {
+	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp}
+}
+
+// legOf is the stream of remote with the SDES keys local and remote agree
+// on (SRT-011, SRT-012). ok is false when remote has no usable audio, or
+// one side is RTP/SAVP and the keys do not match (an answer that dropped
+// SRTP we required).
+func legOf(local, remote *sdp.Session) (stream, bool) {
+	s, ok := streamOf(remote)
+	if !ok || local == nil {
+		return s, ok
+	}
+	k, on, err := sdp.SRTPOf(local, remote)
+	if err != nil {
+		return s, false
+	}
+	if on {
+		s.srtp = &mctl.SRTPArgs{Suite: k.Suite, Tx: k.Tx, Rx: k.Rx}
+	}
+	return s, true
 }
 
 func streamOf(s *sdp.Session) (stream, bool) {

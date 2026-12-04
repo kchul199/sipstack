@@ -49,6 +49,10 @@ type Addr struct {
 	Remote netip.AddrPort
 	Local  netip.AddrPort
 	Conn   ConnID // stream transports only
+	// Name is, for TLS, the SIP domain a new connection's certificate must
+	// name (RFC 5922; empty: Remote's IP) and, on what we receive, the domain
+	// the client's certificate was verified for (TLS-012, TLS-016).
+	Name string
 }
 
 // Inbound is a received message with where it came from.

@@ -6,6 +6,7 @@ package grpc
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -49,6 +50,10 @@ type Config struct {
 	Token      string // authorization: Bearer (VBG-008)
 	MaxMessage int    // default 64 KiB (VBG-023)
 	Transport  *http.Transport
+	// TLS makes this gRPC over TLS (grpcs://, BTL-002): HTTP/2 negotiated
+	// with ALPN "h2", the server's certificate checked for Addr's host.
+	// Transport, when set, must be one of NewTLSTransport.
+	TLS bool
 }
 
 // NewTransport is an HTTP/2-only transport without TLS (prior knowledge).
@@ -59,6 +64,24 @@ func NewTransport() *http.Transport {
 }
 
 var shared = NewTransport()
+
+// NewTLSTransport is an HTTP/2-only transport over TLS: a server that does
+// not choose "h2" by ALPN fails (BTL-002). c gives roots, client
+// certificate and versions (nil: the system's roots).
+func NewTLSTransport(c *tls.Config) *http.Transport {
+	p := new(http.Protocols)
+	p.SetHTTP2(true)
+	if c == nil {
+		c = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else {
+		c = c.Clone()
+	}
+	c.NextProtos = []string{"h2"}
+	return &http.Transport{Protocols: p, TLSClientConfig: c, ForceAttemptHTTP2: true,
+		DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, TLSHandshakeTimeout: 3 * time.Second}
+}
+
+var sharedTLS = NewTLSTransport(nil)
 
 // Stream is one call. Send from one goroutine at a time (serialized anyway),
 // Recv from one goroutine.
@@ -80,10 +103,17 @@ func Open(ctx context.Context, cfg Config) (*Stream, error) {
 		cfg.MaxMessage = 64 << 10
 	}
 	tr := cfg.Transport
+	scheme := "http"
+	if cfg.TLS {
+		scheme = "https"
+	}
 	if tr == nil {
 		tr = shared
+		if cfg.TLS {
+			tr = sharedTLS
+		}
 	}
-	u := &url.URL{Scheme: "http", Host: cfg.Addr, Path: cfg.Method}
+	u := &url.URL{Scheme: scheme, Host: cfg.Addr, Path: cfg.Method}
 	ctx, cancel := context.WithCancel(ctx)
 	pr, pw := io.Pipe()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), pr)

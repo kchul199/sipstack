@@ -5,6 +5,8 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -24,12 +26,25 @@ func main() {
 	transfer := flag.String("transfer", "", "transfer target for DTMF 9")
 	mode := flag.String("mode", "bridge", "transfer mode for DTMF 9: refer, bridge or attended (7 is refer, 8 attended)")
 	onShutdown := flag.String("on-shutdown", "hangup", "on the gateway's shutdown notice: hangup, transfer or ignore")
+	cert := flag.String("tls-cert", "", "serve wss and grpcs (TLS) with this certificate (PEM)")
+	key := flag.String("tls-key", "", "key of -tls-cert")
+	clientCA := flag.String("tls-client-ca", "", "require client certificates signed by this CA (PEM)")
 	flag.Parse()
 	e := &botengine.Engine{Token: *token, Transfer: *transfer, Mode: *mode, OnShutdown: *onShutdown}
+	serveWS, serveGRPC := e.ServeWS, e.ServeGRPC
+	if *cert != "" { // BTL-001, BTL-002: the same engine over TLS
+		cfg, err := tlsConfig(*cert, *key, *clientCA)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		serveWS = func(l net.Listener) error { return e.ServeWSS(l, cfg) }
+		serveGRPC = func(l net.Listener) error { return e.ServeGRPCTLS(l, cfg) }
+	}
 	for _, l := range []struct {
 		addr  string
 		serve func(net.Listener) error
-	}{{*wsAddr, e.ServeWS}, {*grpcAddr, e.ServeGRPC}} {
+	}{{*wsAddr, serveWS}, {*grpcAddr, serveGRPC}} {
 		if l.addr == "" {
 			continue
 		}
@@ -68,4 +83,22 @@ func main() {
 			}
 		}
 	}
+}
+
+func tlsConfig(cert, key, clientCA string) (*tls.Config, error) {
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	if clientCA != "" {
+		b, err := os.ReadFile(clientCA) //nolint:gosec // G304: test tool, path from the command line
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		pool.AppendCertsFromPEM(b)
+		cfg.ClientCAs, cfg.ClientAuth = pool, tls.RequireAndVerifyClientCert
+	}
+	return cfg, nil
 }

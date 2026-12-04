@@ -20,6 +20,7 @@ import (
 
 	"sipstack/mctl"
 	"sipstack/media"
+	"sipstack/srtp"
 	"sipstack/vbg"
 )
 
@@ -62,6 +63,9 @@ type Stats struct {
 	// of released calls (lab diagnosis): RTP in, in but not played (another
 	// payload type, comfort noise), silence frames for gaps, RTP out, farewell frames
 	RxPackets, RxBadPT, RxCN, RxFilled, TxPackets, FarewellFrames atomic.Uint64
+	// SRTP of released calls (SRT-022): legs that used SRTP, packets refused
+	// for the tag, replayed, past the key limit, and key limit warnings
+	SRTPCalls, SRTPAuthFail, SRTPReplay, SRTPKeyLimit, SRTPKeyWarn atomic.Uint64
 }
 
 type call struct {
@@ -432,6 +436,9 @@ func (s *Server) apply(x *call, a mctl.StartArgs) *mctl.Error {
 	if err != nil {
 		return bad("remote")
 	}
+	if e := applySRTP(x, a.SRTP); e != nil {
+		return e
+	}
 	x.s.SetCodec(a.PT, a.DTMFPT)
 	if len(a.Accept) > 0 {
 		x.s.AcceptCodecs(a.Accept...)
@@ -733,6 +740,13 @@ func (s *Server) release(x *call, reason string, code int) {
 		s.Stats.RxCN.Add(st.RxCN.Load())
 		s.Stats.RxFilled.Add(st.RxFilled.Load())
 		s.Stats.TxPackets.Add(st.TxPackets.Load())
+		if sess.SRTP() {
+			s.Stats.SRTPCalls.Add(1)
+		}
+		s.Stats.SRTPAuthFail.Add(st.SRTPAuthFail.Load())
+		s.Stats.SRTPReplay.Add(st.SRTPReplay.Load())
+		s.Stats.SRTPKeyLimit.Add(st.SRTPKeyLimit.Load())
+		s.Stats.SRTPKeyWarn.Add(st.SRTPKeyWarn.Load())
 		if p := x.fare.Load(); p != nil {
 			s.Stats.FarewellFrames.Add(uint64(p.played() / media.FrameSamples))
 		}
@@ -792,4 +806,21 @@ func (s *Server) botHealth() string {
 		return "ok"
 	}
 	return "none"
+}
+
+// applySRTP turns the leg's SRTP on with the keys of start or update, or off
+// when they are absent (SRT-018). Keys never go into an error text.
+func applySRTP(x *call, a *mctl.SRTPArgs) *mctl.Error {
+	if a == nil {
+		_ = x.s.SetSRTP(nil)
+		return nil
+	}
+	suite, ok := srtp.ParseSuite(a.Suite)
+	if !ok {
+		return bad("srtp suite")
+	}
+	if err := x.s.SetSRTP(&media.SRTPKeys{Suite: suite, Tx: a.Tx, Rx: a.Rx}); err != nil {
+		return bad("srtp keys")
+	}
+	return nil
 }

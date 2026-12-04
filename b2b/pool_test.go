@@ -285,8 +285,8 @@ func TestPoolCommands(t *testing.T) {
 	}
 	done := make(chan error, 4)
 	peer := netip.MustParseAddrPort("127.0.0.1:47999")
-	p.Start("c-77-1", peer, 0, 101, "bridge_only", nil, func(err error) { done <- err })
-	p.Start("c-77-2", peer, 0, 101, "bridge_only", nil, func(err error) { done <- err })
+	p.Start("c-77-1", Params{Remote: peer, PT: 0, DTMF: 101}, "bridge_only", nil, func(err error) { done <- err })
+	p.Start("c-77-2", Params{Remote: peer, PT: 0, DTMF: 101}, "bridge_only", nil, func(err error) { done <- err })
 	for i := 0; i < 2; i++ {
 		if err := <-done; err != nil {
 			t.Fatal(err)
@@ -297,13 +297,13 @@ func TestPoolCommands(t *testing.T) {
 		t.Fatal("bridge:", err)
 	}
 	p.Send("c-77-1", true)
-	p.Update("c-77-1", peer, 0, 101, true)
+	p.Update("c-77-1", Params{Remote: peer, PT: 0, DTMF: 101}, true)
 	p.TransferResult("c-77-1", true, 200, "")
 	p.Bridge("c-77-1", "nope", func(err error) { done <- err })
 	if err := <-done; err == nil {
 		t.Fatal("bridge with an unknown leg")
 	}
-	p.Start("nope", peer, 0, 101, "echo", nil, func(err error) { done <- err })
+	p.Start("nope", Params{Remote: peer, PT: 0, DTMF: 101}, "echo", nil, func(err error) { done <- err })
 	if err := <-done; err == nil {
 		t.Fatal("start of an unknown leg")
 	}

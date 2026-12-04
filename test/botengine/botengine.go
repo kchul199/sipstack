@@ -11,6 +11,7 @@ package botengine
 import (
 	"bufio"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -388,6 +389,22 @@ func readMasked(r io.Reader) (bool, int, []byte, error) {
 }
 
 // ---------------------------------------------------------------- gRPC
+
+// ServeWSS serves WebSocket sessions over TLS (wss, BTL-001).
+func (e *Engine) ServeWSS(l net.Listener, cfg *tls.Config) error {
+	return e.ServeWS(tls.NewListener(l, cfg))
+}
+
+// ServeGRPCTLS serves gRPC sessions over TLS with HTTP/2 chosen by ALPN
+// (grpcs, BTL-002).
+func (e *Engine) ServeGRPCTLS(l net.Listener, cfg *tls.Config) error {
+	c := cfg.Clone()
+	c.NextProtos = []string{"h2"}
+	p := new(http.Protocols)
+	p.SetHTTP2(true)
+	srv := &http.Server{Handler: http.HandlerFunc(e.grpcHandler), Protocols: p, TLSConfig: c}
+	return srv.Serve(tls.NewListener(l, c))
+}
 
 // ServeGRPC serves gRPC sessions (h2c) on l until it is closed.
 func (e *Engine) ServeGRPC(l net.Listener) error {

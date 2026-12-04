@@ -4,6 +4,7 @@
 #   serial (q): A busy (486) -> B rings and answers.
 #   caller CANCEL: 200 for it, CANCEL on the ringing branch, 487 to the caller.
 #   loop: the proxy as its own target -> 482 or 483, no endless forwarding.
+#   -fork-cleanup: a second 200 goes up, and the proxy ACKs and BYEs that dialog (CMP-001).
 import re, socket, subprocess, sys, time
 
 PX = 5197
@@ -154,4 +155,35 @@ except Exception as e:
     print("FAILED (stateless):", e); ok2 = False
 finally:
     px.terminate(); px.wait(5)
-sys.exit(0 if ok and ok2 else 1)
+# --- -fork-cleanup (CMP-001): both callees answer 200; both 200s go up, and the
+# proxy itself ACKs and BYEs the second dialog
+ok3 = True
+caller, a, b = sock(), sock(), sock()
+pa, pb = a.getsockname()[1], b.getsockname()[1]
+px = subprocess.Popen(["./sipproxy", "-listen", "127.0.0.1:%d" % PX, "-log", "off", "-drain", "0", "-fork-cleanup",
+                       "-route", "par=sip:par@127.0.0.1:%d,sip:par@127.0.0.1:%d" % (pa, pb)],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    time.sleep(0.5)
+    P = ("127.0.0.1", PX)
+    caller.sendto(invite(caller, "par", "px-fc", "fc1"), P)
+    ia, fa = recv(a, lambda d: d.startswith("INVITE"))
+    ib, fb = recv(b, lambda d: d.startswith("INVITE"))
+    a.sendto(reply(ia, 200, "ta", "Contact: <sip:par@127.0.0.1:%d>\r\n" % pa), fa)
+    time.sleep(0.1)
+    b.sendto(reply(ib, 200, "tb", "Contact: <sip:par@127.0.0.1:%d>\r\n" % pb), fb)
+    got = []
+    for _ in range(2):
+        r, _ = recv(caller, lambda d: d.startswith("SIP/2.0 200"))
+        got.append(headers(r, "To")[0])
+    ack, _ = recv(b, lambda d: d.startswith("ACK"))
+    bye, fbye = recv(b, lambda d: d.startswith("BYE"))
+    b.sendto(reply(bye, 200), fbye)
+    print("fork-cleanup: caller got two 200s:", len(got) == 2, "| B got ACK and BYE from the proxy:",
+          start_line(ack), "/", start_line(bye))
+    ok3 &= len(got) == 2 and ";tag=tb" in headers(bye, "To")[0] and ";tag=tb" in headers(ack, "To")[0]
+except Exception as e:
+    print("FAILED (fork-cleanup):", e); ok3 = False
+finally:
+    px.terminate(); px.wait(5)
+sys.exit(0 if ok and ok2 and ok3 else 1)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -76,6 +77,9 @@ type TCPConfig struct {
 	Dial  func(ctx context.Context, remote netip.AddrPort) (net.Conn, error)
 	Clock clock.Clock
 	Log   *slog.Logger
+	// TLS, when set, makes this the TLS transport (Via "TLS", TLS-001): the
+	// same framing, limits and connection rules over crypto/tls.
+	TLS *TLSConfig
 }
 
 // TCPStats are the counters of a TCP transport.
@@ -94,8 +98,15 @@ type TCPStats struct {
 	WriteErrors                  atomic.Uint64
 	Paused                       atomic.Uint64 // times a reader waited for a full shard queue (TCP-011)
 	Panics                       atomic.Uint64
-	Conns                        atomic.Int64 // open connections
-	Readers                      atomic.Int64 // live reader goroutines (TCP-001)
+	// TLS only (TLS-007, TLS-015, TLS-024)
+	Handshakes                           atomic.Uint64 // completed
+	HandshakeRefused                     atomic.Uint64 // too many handshakes at once
+	HSChain, HSName, HSNoCert, HSTimeout atomic.Uint64
+	HSOther                              atomic.Uint64
+	TLS12, TLS13                         atomic.Uint64 // completed handshakes by version
+	Handshaking                          atomic.Int64
+	Conns                                atomic.Int64 // open connections
+	Readers                              atomic.Int64 // live reader goroutines (TCP-001)
 }
 
 // TryHandler is an optional interface of the Handler. A stream transport that
@@ -122,10 +133,13 @@ type TCP struct {
 	srcFull atomic.Bool // set by register when the refusal was for the source limit
 	wg      sync.WaitGroup
 
+	proto  Proto  // ProtoTCP or ProtoTLS
+	metric string // "sip_tcp" or "sip_tls"
+
 	mu    sync.Mutex
 	conns map[ConnID]*tconn
-	out   map[netip.AddrPort]*tconn // outbound connections by peer (TCP-008)
-	bySrc map[netip.Addr]int        // inbound connections per source IP (LIM-003)
+	out   map[outKey]*tconn  // outbound connections by peer and, for TLS, the name checked (TCP-008, TLS-003)
+	bySrc map[netip.Addr]int // inbound connections per source IP (LIM-003)
 }
 
 // NewTCP creates a TCP transport; call Start to open the listener.
@@ -154,7 +168,12 @@ func NewTCP(cfg TCPConfig) *TCP {
 	if cfg.Limits.MaxMessageSize <= 0 {
 		cfg.Limits.MaxMessageSize = syntax.DefaultLimits().MaxMessageSize
 	}
-	t := &TCP{cfg: cfg, clk: cfg.Clock, log: cfg.Log, conns: map[ConnID]*tconn{}, out: map[netip.AddrPort]*tconn{}, bySrc: map[netip.Addr]int{}}
+	t := &TCP{cfg: cfg, clk: cfg.Clock, log: cfg.Log, conns: map[ConnID]*tconn{}, out: map[outKey]*tconn{}, bySrc: map[netip.Addr]int{},
+		proto: ProtoTCP, metric: "sip_tcp"}
+	if cfg.TLS != nil {
+		cfg.TLS.defaults()
+		t.proto, t.metric = ProtoTLS, "sip_tls"
+	}
 	if t.clk == nil {
 		t.clk = clock.Real{}
 	}
@@ -164,6 +183,16 @@ func NewTCP(cfg TCPConfig) *TCP {
 	t.log = obs.For(t.log, "transport", "-", "-", -1)
 	return t
 }
+
+// outKey names an outbound connection: TLS connections to one address for
+// two SIP domains are two connections, each checked for its own name.
+type outKey struct {
+	remote netip.AddrPort
+	name   string
+}
+
+// Proto is the protocol of this transport: TCP, or TLS with Config.TLS.
+func (t *TCP) Proto() Proto { return t.proto }
 
 // LocalAddr is the listening address; valid after Start.
 func (t *TCP) LocalAddr() netip.AddrPort { return t.local }
@@ -181,7 +210,7 @@ func (t *TCP) Start(ctx context.Context, h Handler) error {
 	}
 	t.ln = ln
 	t.local = ln.Addr().(*net.TCPAddr).AddrPort()
-	t.log.Info("tcp listening", "addr", t.local.String(), "max_conns", t.cfg.MaxConns)
+	t.log.Info(strings.ToLower(t.proto.String())+" listening", "addr", t.local.String(), "max_conns", t.cfg.MaxConns)
 	t.wg.Add(1)
 	go t.accept()
 	return nil
@@ -203,7 +232,15 @@ func (t *TCP) accept() {
 			continue
 		}
 		errs = 0
-		c, _, ok := t.register(nc, false, netip.AddrPort{})
+		if t.cfg.TLS != nil {
+			if int(t.Stats.Handshaking.Load()) >= t.cfg.TLS.MaxHandshakes { // TLS-007
+				t.Stats.HandshakeRefused.Add(1)
+				_ = nc.Close()
+				continue
+			}
+			nc = tls.Server(nc, t.cfg.TLS.server())
+		}
+		c, _, ok := t.register(nc, false, outKey{})
 		if !ok {
 			if t.srcFull.CompareAndSwap(true, false) {
 				t.Stats.RejectedSource.Add(1)
@@ -220,11 +257,11 @@ func (t *TCP) accept() {
 }
 
 // register creates the tconn and counts it against MaxConns.
-func (t *TCP) register(nc net.Conn, outbound bool, remote netip.AddrPort) (c *tconn, fresh, ok bool) {
+func (t *TCP) register(nc net.Conn, outbound bool, key outKey) (c *tconn, fresh, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if outbound {
-		if old := t.out[remote]; old != nil { // another Send was first (TCP-008)
+		if old := t.out[key]; old != nil { // another Send was first (TCP-008)
 			return old, false, true
 		}
 	}
@@ -246,14 +283,14 @@ func (t *TCP) register(nc net.Conn, outbound bool, remote netip.AddrPort) (c *tc
 		wq: make(chan []byte, t.cfg.WriteQueue), done: make(chan struct{})}
 	c.touch()
 	if outbound {
-		c.remote = remote
+		c.remote, c.name = key.remote, key.name
 		c.ready = make(chan struct{})
 	} else {
 		c.attach(nc)
 	}
 	t.conns[c.id] = c
 	if outbound {
-		t.out[remote] = c
+		t.out[key] = c
 	}
 	t.Stats.Conns.Add(1)
 	return c, true, true
@@ -270,6 +307,7 @@ type tconn struct {
 	nc       net.Conn
 	remote   netip.AddrPort // fixed at creation (outbound: the dialed address)
 	local    netip.AddrPort
+	name     string // TLS: the domain checked (outbound) or the client's verified domain (inbound)
 	wq       chan []byte
 	done     chan struct{}
 	once     sync.Once
@@ -304,7 +342,7 @@ func (c *tconn) attach(nc net.Conn) bool {
 func (c *tconn) addr() Addr {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Addr{Proto: ProtoTCP, Remote: c.remote, Local: c.local, Conn: c.id}
+	return Addr{Proto: c.t.proto, Remote: c.remote, Local: c.local, Conn: c.id, Name: c.name}
 }
 
 // close ends the connection once, tells the handler and forgets it.
@@ -324,8 +362,8 @@ func (c *tconn) close(err error) {
 				delete(t.bySrc, c.src)
 			}
 		}
-		if t.out[c.remote] == c {
-			delete(t.out, c.remote)
+		if k := (outKey{c.remote, c.name}); t.out[k] == c {
+			delete(t.out, k)
 		}
 		t.mu.Unlock()
 		t.Stats.Conns.Add(-1)
@@ -360,6 +398,9 @@ func (c *tconn) writeLoop() {
 	if c.ready != nil {
 		// outbound: the dial runs here so that Send never waits for it
 		nc, err := c.t.dial(c.remote)
+		if err == nil && c.t.cfg.TLS != nil {
+			nc, err = c.t.clientHandshake(nc, c.name)
+		}
 		if err != nil {
 			c.t.Stats.DialFailed.Add(1)
 			c.close(err)
@@ -422,12 +463,12 @@ func (t *TCP) Send(ctx context.Context, dst Addr, m *syntax.Message) error {
 			return ErrConnClosed
 		}
 	} else {
-		c = t.out[dst.Remote]
+		c = t.out[t.keyFor(dst)]
 	}
 	t.mu.Unlock()
 	if c == nil {
 		var err error
-		if c, err = t.open(dst.Remote); err != nil {
+		if c, err = t.open(t.keyFor(dst)); err != nil {
 			return err
 		}
 	}
@@ -436,8 +477,8 @@ func (t *TCP) Send(ctx context.Context, dst Addr, m *syntax.Message) error {
 
 // open starts an outbound connection; two Sends racing for one peer end up on
 // one connection.
-func (t *TCP) open(remote netip.AddrPort) (*tconn, error) {
-	c, fresh, ok := t.register(nil, true, remote)
+func (t *TCP) open(key outKey) (*tconn, error) {
+	c, fresh, ok := t.register(nil, true, key)
 	if !ok {
 		t.Stats.Rejected.Add(1)
 		return nil, errors.New("transport: connection limit reached")
@@ -474,6 +515,14 @@ func (t *TCP) Stop(ctx context.Context) error {
 // Collect reports the transport counters; the signature matches obs.Collector.
 func (t *TCP) Collect(emit func(name, kind, help string, value float64, labels ...string)) {
 	s := &t.Stats
+	m := t.metric
+	if t.cfg.TLS != nil {
+		t.collectTLS(emit)
+	}
+	out := emit
+	emit = func(name, kind, help string, value float64, labels ...string) {
+		out(m+strings.TrimPrefix(name, "sip_tcp"), kind, help, value, labels...)
+	}
 	emit("sip_tcp_connections", "gauge", "Open TCP connections.", float64(s.Conns.Load()))
 	emit("sip_tcp_accepted_total", "counter", "Inbound connections accepted.", float64(s.Accepted.Load()))
 	emit("sip_tcp_dialed_total", "counter", "Outbound connections opened.", float64(s.Dialed.Load()))
@@ -503,6 +552,12 @@ func (c *tconn) readLoop() {
 	defer t.wg.Done()
 	t.Stats.Readers.Add(1)
 	defer t.Stats.Readers.Add(-1)
+	if tc, ok := c.nc.(*tls.Conn); ok && !c.outbound {
+		if err := t.serverHandshake(c, tc); err != nil {
+			c.close(err)
+			return
+		}
+	}
 	br := bufio.NewReaderSize(c.nc, 4096)
 	lim := t.cfg.Limits
 	for {

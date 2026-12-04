@@ -32,6 +32,7 @@ type fakeMedia struct {
 	failBot  bool
 	bot      *mctl.BotArgs
 	port     int
+	srtp     map[string]*mctl.SRTPArgs // last keys per leg
 }
 
 func (f *fakeMedia) add(s string) { f.mu.Lock(); f.log = append(f.log, s); f.mu.Unlock() }
@@ -64,9 +65,13 @@ func (f *fakeMedia) Alloc(mid, _ string, fn func(netip.Addr, int, error)) {
 		fn(netip.MustParseAddr("192.0.2.50"), port, nil)
 	}()
 }
-func (f *fakeMedia) Start(mid string, r netip.AddrPort, pt, _ uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
-	f.add(fmt.Sprintf("start %s %s %d %s", mid, r, pt, mode))
+func (f *fakeMedia) Start(mid string, p Params, mode string, bot *mctl.BotArgs, fn func(error)) {
+	f.add(fmt.Sprintf("start %s %s %d %s", mid, p.Remote, p.PT, mode))
 	f.mu.Lock()
+	if f.srtp == nil {
+		f.srtp = map[string]*mctl.SRTPArgs{}
+	}
+	f.srtp[mid] = p.SRTP
 	failBot := f.failBot
 	if bot != nil {
 		f.bot = bot
@@ -82,8 +87,14 @@ func (f *fakeMedia) TransferResult(mid string, ok bool, code int, reason string)
 	f.add(fmt.Sprintf("result %s %v %d", mid, ok, code))
 }
 func (f *fakeMedia) Send(mid string, on bool) { f.add(fmt.Sprintf("send %s %v", mid, on)) }
-func (f *fakeMedia) Update(mid string, _ netip.AddrPort, _, _ uint8, hold bool) {
+func (f *fakeMedia) Update(mid string, p Params, hold bool) {
 	f.add(fmt.Sprintf("update %s hold=%v", mid, hold))
+	f.mu.Lock()
+	if f.srtp == nil {
+		f.srtp = map[string]*mctl.SRTPArgs{}
+	}
+	f.srtp[mid] = p.SRTP
+	f.mu.Unlock()
 }
 func (f *fakeMedia) Bridge(a, b string, fn func(error)) { f.add("bridge " + a + " " + b); go fn(nil) }
 func (f *fakeMedia) Release(mid, reason string)         { f.add("release " + mid + " " + reason) }

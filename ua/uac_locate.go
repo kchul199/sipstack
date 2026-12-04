@@ -3,6 +3,8 @@ package ua
 import (
 	"errors"
 
+	"sipstack/transport"
+
 	"sipstack/resolve"
 	"sipstack/syntax"
 )
@@ -50,8 +52,11 @@ func (u *UAC) located(c *OutCall, ts []resolve.Target, err error) {
 	if c.done {
 		return
 	}
-	for _, t := range ts { // the stack sends on one transport (RSV-002)
-		if t.Transport == u.transport() {
+	target, _ := syntax.ParseURI(c.opts.Target)
+	sips := target.Scheme == "sips"
+	for _, t := range ts { // the transports the stack has (RSV-002); sips only on TLS (TLS-017)
+		tls := t.Transport == resolve.TLS
+		if (sips && tls) || (!sips && (t.Transport == u.transport() || (tls && u.cfg.TLS && u.cfg.PreferTLS))) {
 			c.targets = append(c.targets, t)
 		}
 	}
@@ -64,7 +69,7 @@ func (u *UAC) located(c *OutCall, ts []resolve.Target, err error) {
 		u.fail(c, 503, reason)
 		return
 	}
-	c.opts.NextHop = c.targets[0].Addr
+	c.setTarget(0)
 	u.start(c)
 }
 
@@ -79,8 +84,17 @@ func (u *UAC) nextTarget(c *OutCall) bool {
 		u.cfg.Locator.MarkFailed(c.targets[c.tgt])
 	}
 	c.tgt++
-	c.opts.NextHop = c.targets[c.tgt].Addr
+	c.setTarget(c.tgt)
 	u.Stats.Failover.Add(1)
 	c.cseq-- // resendInvite adds one: the new transaction keeps the CSeq (RFC 3263 §4.3)
 	return u.resendInvite(c)
+}
+
+// setTarget makes target i the next hop. A TLS peer must prove the domain
+// of the Request-URI, not the SRV host it was found at (RFC 5922 §4, TLS-012).
+func (c *OutCall) setTarget(i int) {
+	t := c.targets[i]
+	c.opts.NextHop = t.Addr
+	target, _ := syntax.ParseURI(c.opts.Target)
+	c.hop = transport.Addr{Remote: t.Addr, Proto: protoOfTarget(t.Transport), Name: domainOf(target)}
 }

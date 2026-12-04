@@ -31,7 +31,7 @@ func (p *Proxy) forwardStateless(in *syntax.Message) {
 	p.cfg.Locator.Lookup(hop, func(ts []resolve.Target, err error) {
 		for _, t := range ts {
 			proto, ok := p.supports(t.Transport)
-			if !ok {
+			if !ok || (hop.Scheme == "sips" && proto != transport.ProtoTLS) { // TLS-017
 				continue
 			}
 			f := p.iface(proto)
@@ -39,7 +39,7 @@ func (p *Proxy) forwardStateless(in *syntax.Message) {
 			v := syntax.Via{Protocol: "SIP", Version: "2.0", Transport: proto.String(), Host: h, Port: port,
 				Params: []syntax.Param{{Name: "branch", Value: branch, HasValue: true}}}
 			req.Headers.Prepend("Via", v.String())
-			if p.snd.SendStateless(req, transport.Addr{Proto: proto, Remote: t.Addr}) == nil {
+			if p.snd.SendStateless(req, transport.Addr{Proto: proto, Remote: t.Addr, Name: hopDomain(hop)}) == nil {
 				p.cfg.Stats.Stateless.Add(1)
 			}
 			return

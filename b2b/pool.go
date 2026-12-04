@@ -411,9 +411,9 @@ func (p *MediaPool) node(mid string) *MediaNode {
 }
 
 // Start applies the negotiated media on the leg's process.
-func (p *MediaPool) Start(mid string, remote netip.AddrPort, pt, dtmfPT uint8, mode string, bot *mctl.BotArgs, fn func(error)) {
+func (p *MediaPool) Start(mid string, prm Params, mode string, bot *mctl.BotArgs, fn func(error)) {
 	if n := p.node(mid); n != nil {
-		n.mm.Start(mid, remote, pt, dtmfPT, mode, bot, fn)
+		n.mm.Start(mid, prm, mode, bot, fn)
 		return
 	}
 	fn(errNoMedia)
@@ -427,9 +427,9 @@ func (p *MediaPool) Send(mid string, on bool) {
 }
 
 // Update applies a re-negotiation.
-func (p *MediaPool) Update(mid string, remote netip.AddrPort, pt, dtmfPT uint8, hold bool) {
+func (p *MediaPool) Update(mid string, prm Params, hold bool) {
 	if n := p.node(mid); n != nil {
-		n.mm.Update(mid, remote, pt, dtmfPT, hold)
+		n.mm.Update(mid, prm, hold)
 	}
 }
 

@@ -5,6 +5,7 @@
 /vbgw-media
 /botengine
 /sipproxy
+/mkcert
 /bin/
 *.test
 *.out
@@ -18,3 +19,4 @@ __pycache__/
 
 # macOS
 .DS_Store
+test/field/lab/certs/

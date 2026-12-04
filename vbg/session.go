@@ -65,6 +65,7 @@ type Event struct {
 // Stats are the session's counters (VBG-026), shared by all sessions.
 type Stats struct {
 	Sessions, ConnectFailed, AuthFailed, Lost                   atomic.Uint64
+	TLSFailed                                                   atomic.Uint64 // connect failures in the TLS handshake (BTL-006)
 	FramesToBot, DroppedToBot, FramesFromBot, PlayedFrames      atomic.Uint64
 	CtlIn, CtlOut, Unknown, Rejected, ProtocolErrors, MarksDone atomic.Uint64
 }
@@ -174,6 +175,9 @@ func Open(ctx context.Context, cfg Config, start *Msg, onEvent func(Event)) (*Se
 		Counters.ConnectFailed.Add(1)
 		if IsAuth(r.err) {
 			Counters.AuthFailed.Add(1)
+		}
+		if IsTLS(r.err) {
+			Counters.TLSFailed.Add(1)
 		}
 		return nil, r.err
 	}

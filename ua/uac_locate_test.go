@@ -3,10 +3,12 @@ package ua
 import (
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"sipstack/resolve"
 	"sipstack/syntax"
+	"sipstack/transport"
 )
 
 type fakeLocator struct {
@@ -113,4 +115,57 @@ func TestFailoverToNextTarget(t *testing.T) {
 	if len(app3.failed) != 1 || app3.failed[0] != 503 {
 		t.Fatalf("last target: %v", app3.failed)
 	}
+}
+
+// A sips Request-URI goes only to TLS targets, a TLS peer must prove the
+// Request-URI's domain (not the SRV host); a sip URI uses TLS targets only
+// with PreferTLS; transport=tls is read as TLS.
+// req: TLS-012, TLS-017, TLS-019, TLS-020
+func TestLocateTLS(t *testing.T) {
+	mixed := []resolve.Target{{Transport: "udp", Addr: netip.MustParseAddrPort("192.0.2.1:5060"), Host: "sip1.pbx.example"},
+		{Transport: "tls", Addr: netip.MustParseAddrPort("192.0.2.2:5061"), Host: "sip2.pbx.example"}}
+	run := func(target string, cfg UACConfig) *OutCall {
+		cfg.Contact, cfg.Locator = "sip:bot@198.51.100.5:5060", &fakeLocator{ts: mixed}
+		u := NewUAC(cfg, nil)
+		d := NewDialer(fullClient{&fakeClient{}, poster{}}, []*UAC{u})
+		c, err := d.Invite(InviteOpts{Target: target, From: "sip:bot@example.com", To: target}, &uacApp{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := run("sips:agent@pbx.example", UACConfig{TLS: true})
+	if c.hop.Proto != transport.ProtoTLS || c.hop.Remote.String() != "192.0.2.2:5061" || c.hop.Name != "pbx.example" || len(c.targets) != 1 {
+		t.Fatalf("sips: %+v %d targets", c.hop, len(c.targets))
+	}
+	if !strings.HasPrefix(hdrOf(c.Req, "Contact"), "<sips:") {
+		t.Fatalf("Contact %s", hdrOf(c.Req, "Contact"))
+	}
+	if c := run("sip:agent@pbx.example", UACConfig{TLS: true}); c.hop.Proto != transport.ProtoUDP || len(c.targets) != 1 {
+		t.Fatalf("sip without PreferTLS: %+v", c.hop)
+	}
+	if c := run("sip:agent@pbx.example", UACConfig{TLS: true, PreferTLS: true}); len(c.targets) != 2 {
+		t.Fatalf("PreferTLS: %d targets", len(c.targets))
+	}
+	if p := ProtoOfURI(syntax.URI{Scheme: "sip", Host: "h", Params: []syntax.Param{{Name: "transport", Value: "TLS", HasValue: true}}}); p != transport.ProtoTLS {
+		t.Fatalf("transport=tls: %v", p)
+	}
+	// sips with no TLS target at all: 503, nothing sent
+	u := NewUAC(UACConfig{Contact: "sip:b@h", TLS: true, Locator: &fakeLocator{ts: mixed[:1]}}, nil)
+	cl := &fakeClient{}
+	app := &uacApp{}
+	if _, err := NewDialer(fullClient{cl, poster{}}, []*UAC{u}).Invite(InviteOpts{Target: "sips:a@pbx.example", From: "sip:b@h", To: "sips:a@pbx.example"}, app); err != nil {
+		t.Fatal(err)
+	}
+	if len(cl.invites) != 0 || len(app.failed) != 1 || app.failed[0] != 503 {
+		t.Fatalf("sips without TLS target: sent %d failed %v", len(cl.invites), app.failed)
+	}
+}
+
+func hdrOf(m *syntax.Message, h string) string {
+	if m == nil {
+		return ""
+	}
+	v, _ := m.Headers.Get(h)
+	return v
 }
