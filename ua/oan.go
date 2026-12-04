@@ -26,13 +26,19 @@ func BodyOffer(m *syntax.Message) (*sdp.Session, error) {
 		}
 		return nil, nil
 	}
-	if i := strings.IndexByte(ct, ';'); i >= 0 {
-		ct = ct[:i]
-	}
-	if !strings.EqualFold(strings.TrimSpace(ct), SDPType) {
+	body := m.Body
+	switch mediaType(ct) {
+	case SDPType:
+	case "multipart/mixed": // SIP-I: SDP beside ISUP (SDP-020)
+		p, err := sdpPart(ct, body)
+		if err != nil {
+			return nil, err
+		}
+		body = p
+	default:
 		return nil, ErrNotSDP
 	}
-	return sdp.Parse(m.Body, sdp.Limits{})
+	return sdp.Parse(body, sdp.Limits{})
 }
 
 // ErrEmptySDP: Content-Type says application/sdp but there is no body.
@@ -42,7 +48,7 @@ var ErrEmptySDP = errors.New("ua: application/sdp without a body")
 // 415 for a foreign body, 488 for no common codec, 400 for a broken SDP.
 func rejectCode(err error) int {
 	switch {
-	case errors.Is(err, ErrNotSDP):
+	case errors.Is(err, ErrNotSDP), errors.Is(err, ErrBadMultipart):
 		return 415
 	case errors.Is(err, sdp.ErrNoCommonCodec), errors.Is(err, sdp.ErrNoCrypto):
 		return 488

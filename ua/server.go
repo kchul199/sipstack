@@ -314,6 +314,7 @@ func (c *Call) RejectWith(code int, hdrs ...[2]string) error {
 	for _, h := range hdrs {
 		r.Headers.Add(h[0], h[1])
 	}
+	addAccept(r, code)
 	if err := c.tx.Respond(r); err != nil {
 		return err
 	}

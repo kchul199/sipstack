@@ -61,5 +61,6 @@ func respondFinal(tx transaction.ServerTx, req *syntax.Message, code int, hdrs [
 	for i := 0; i+1 < len(hdrs); i += 2 {
 		resp.Headers.Add(hdrs[i], hdrs[i+1])
 	}
+	addAccept(resp, code)
 	return tx.Respond(resp)
 }
