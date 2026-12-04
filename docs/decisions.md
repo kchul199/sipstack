@@ -223,10 +223,16 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - 영향: 동작 변경은 ②의 플래그 추가뿐이다(기본 동작은 같다). 공수 약 0.5일, S5-06(밀린 항목)에 넣는다. 요구사항은 SBC-018에 "키 파일과 두 키 교체" 합격 기준을 더한다.
 - 2026-12-04 사용자 승인. S5-06에서 구현한다.
 
-## D-47 (M5) TLS 호의 Contact는 sips: — 제안 2026-12-04 (임시 적용, 사용자 확인 대기)
-- 배경: TLS로 받은 호의 Contact가 `sip:vbgw@host:5061`이었다. RFC 3263 §4.1에 따라 포트가 있고 transport가 없는 sip URI는 UDP로 풀린다. RFC를 따르는 상대(제3자 SBC, 프록시)는 BYE와 re-INVITE를 UDP 5061로 보내 닿지 않는다(게이트 RFC 검수 R3).
-- 임시 적용: 기본 Contact를 `sips:vbgw@host:port`로 한다(RFC 5630 §3.1.3). sips를 받지 않는 장비를 위해 `-tls-contact transport`(`sip:...;transport=tls`)를 둔다. TLS-019 문구를 이에 맞게 고쳤다.
-- 확인할 것: G-00 랩(TLS-026)에서 Asterisk가 sips Contact로 BYE를 TLS로 보내는지 본다. 상용 장비 다수가 sips를 거부하면 기본을 `transport`로 바꾼다.
+## D-47 (M5) TLS 호의 Contact는 `;transport=tls`가 기본, `sips:`는 옵션 — 결정 2026-12-04 (사용자 확정)
+- 배경: TLS로 받은 호의 Contact가 `sip:vbgw@host:5061`이었다. RFC 3263 §4.1에 따르면 포트가 있고 transport가 없는 sip URI는 UDP로 풀린다. 그래서 RFC를 따르는 상대(제3자 SBC, 프록시)가 BYE와 re-INVITE를 UDP 5061로 보내 우리에게 닿지 않았다(게이트 RFC 검수 R3).
+- 검토한 두 형식:
+  - `sips:vbgw@host:port`는 RFC 5630이 권하는 형식이다. 다만 대화 전 구간을 TLS로 하라는 요구라서, 이를 보장하지 못하는 중간 장비가 거부할 수 있다.
+  - `sip:vbgw@host:port;transport=tls`는 RFC 5630이 더는 권하지 않는 형식이다. 그러나 PBX와 캐리어 SBC 대부분이 이해하고, Asterisk PJSIP도 TLS에서 이 형식을 낸다.
+- 결정: VBGW는 PBX와 캐리어 SBC를 마주하는 게이트웨이라 호환성을 앞에 둔다.
+  - 기본값은 `-tls-contact transport`(`;transport=tls`)다.
+  - `-tls-contact sips`를 고르면 `sips:` 형식을 쓴다.
+  - 우리에게 `sips:` URI로 온 요청에는 설정과 관계없이 `sips:` Contact를 쓰고, 이때 `transport=tls`는 붙이지 않는다(TLS-018).
+- 확인: G-00 랩(TLS-026)에서 두 형식 모두로 Asterisk가 보낸 BYE가 TLS로 오는지 본다.
 
 ## D-46 (M5) SRT-026(SRTP 키 수명 재협상)은 M6으로 — 결정 2026-12-04 (사용자 확정)
 - SRTP 키 상한은 2^48 패킷(SRTCP 2^31)이다. 한 레그가 초당 50 패킷을 보내면 2^48 에 닿는 데 약 18만 년이 걸리고, SRTCP 2^31 도 5초 간격 보고로 약 340년이다. 실제 호에서 닿지 않는다.

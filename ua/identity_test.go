@@ -167,3 +167,18 @@ func TestStripPAI(t *testing.T) {
 		t.Fatal("RPID kept toward an untrusted hop")
 	}
 }
+
+// A sips: request gets a sips: Contact; a TLS Contact in the transport=tls
+// form loses that parameter in sips (D-47, RFC 5630 §3.2.2).
+// req: TLS-018
+func TestSipsContact(t *testing.T) {
+	for in, want := range map[string]string{
+		"sip:vbgw@192.0.2.1:5061;transport=tls": "sips:vbgw@192.0.2.1:5061",
+		"sip:vbgw@192.0.2.1:5061":               "sips:vbgw@192.0.2.1:5061",
+		"sips:vbgw@192.0.2.1:5061":              "sips:vbgw@192.0.2.1:5061",
+	} {
+		if got := sipsContact(in); got != want {
+			t.Errorf("%s -> %s, want %s", in, got, want)
+		}
+	}
+}

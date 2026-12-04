@@ -71,15 +71,16 @@ try:
     req(s, "BYE", 2, ruri, to=to)
     r = read_msg(s)
     print("BYE over TLS:", r.split("\r\n", 1)[0]); ok &= r.startswith("SIP/2.0 200")
-    # a sip: INVITE over TLS: our Contact is sips: too, so a peer following
-    # RFC 3263 comes back over TLS, not UDP to the TLS port (rfc review R3)
+    # a sip: INVITE over TLS: our Contact says transport=tls, so a peer
+    # following RFC 3263 comes back over TLS, not UDP to the TLS port
+    # (rfc review R3, D-47)
     req(s, "INVITE", 3, "sip:echo@example.com", body=sdp)
     resp = read_msg(s)
     while resp.split("\r\n", 1)[0].split(" ")[1] < "200":
         resp = read_msg(s)
     contact = re.search(r"(?m)^Contact: *<([^>]*)>", resp).group(1)
     print("sip INVITE over TLS:", resp.split("\r\n", 1)[0], "| Contact:", contact)
-    ok &= resp.startswith("SIP/2.0 200") and contact == "sips:echo@127.0.0.1:%d" % TLS
+    ok &= resp.startswith("SIP/2.0 200") and contact == "sip:echo@127.0.0.1:%d;transport=tls" % TLS
     s.close()
 except Exception as e:
     print("FAILED:", e); ok = False

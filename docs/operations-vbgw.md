@@ -93,7 +93,7 @@
 | `-drain`, `-drain-soft`, `-drain-agent` | vbgw | 120 s, 60 s, 5 min | 2장 |
 | `-drain` | vbgw-media | 6 min | vbgw `-drain-agent`보다 길게 |
 | `-tls-listen`, `-tls-cert`, `-tls-key`, `-tls-ca` | vbgw, sipproxy | 없음(TLS 끔) | SIP over TLS(M5 F1). 인증서는 PEM, SIGHUP 으로 재시작 없이 다시 읽는다. 상대 인증서는 RFC 5922 로 확인한다(SAN의 SIP URI, 그다음 DNS 이름, 와일드카드는 `-tls-allow-wildcard` 일 때만) |
-| `-tls-contact` | vbgw, echobot | `sips` | TLS 호의 우리 Contact. `sips`는 `sips:vbgw@host:port`, `transport`는 `sip:vbgw@host:port;transport=tls`(sips를 받지 않는 상대용). 포트만 있는 `sip:` URI는 RFC 3263을 따르는 상대가 UDP로 보내므로 쓰지 않는다(RFC 검수 R3) |
+| `-tls-contact` | vbgw, echobot | `transport` | TLS 호의 우리 Contact. `transport`는 `sip:vbgw@host:port;transport=tls`(대부분의 PBX·SBC가 기대하는 형식), `sips`는 `sips:vbgw@host:port`(RFC 5630 형식). `sips:` URI로 온 호에는 설정과 관계없이 `sips:` Contact를 쓴다. 포트만 있는 `sip:` URI는 RFC 3263을 따르는 상대가 UDP로 보내므로 쓰지 않는다(RFC 검수 R3, D-47) |
 | `-tls-client-auth` | vbgw, sipproxy | `none` | `request` 또는 `require` 면 상대의 클라이언트 인증서를 `-tls-ca` 로 확인한다 |
 | `-tls-cert-warn` | vbgw, sipproxy | 30일 | 만료가 이 안이면 하루 한 번 경고. 지표 `sip_tls_cert_expiry_seconds` |
 | `-prefer-tls` | vbgw, sipproxy | 끔 | DNS 가 TLS(NAPTR `SIPS+D2T`, `_sips._tcp`)를 주면 `sip:` 대상도 TLS 로 간다 |
@@ -127,7 +127,7 @@
 | `POST /drain` | 인증 없음 | 토큰 필요. `VBGW_ADMIN_TOKEN`이 없으면 경로 자체가 없어 **404** | 롤링 업그레이드 스크립트에 토큰을 넣는다. 404를 성공으로 보지 않는다. SIGTERM으로도 같은 드레인이 된다 |
 | SIGHUP | 다시 읽을 것이 없으면 프로세스 종료(Go 기본 동작) | 언제나 "다시 읽기". 다시 읽을 것이 없으면 아무 일도 없다 | logrotate 등이 SIGHUP을 보내도 된다 |
 | `/readyz` | 등록 없음 | 등록이 있으면 각 등록의 첫 성공까지 503 `registration <트렁크>` | 시작 대기 시간에 등록 시간을 더한다 |
-| TLS Contact | `sip:vbgw@host:5061` | `sips:vbgw@host:5061`(`-tls-contact transport`면 `;transport=tls`) | sips를 받지 않는 상대면 `-tls-contact transport` |
+| TLS Contact | `sip:vbgw@host:5061` | `sip:vbgw@host:5061;transport=tls`(`-tls-contact sips`면 `sips:vbgw@host:5061`) | 따로 할 일 없음. 상대 BYE가 이제 TLS로 온다 |
 | WebSocket 지표 | 없음 | 보낸 keepalive `sip_ws_pings_total`, 받은 Ping에 답한 수 `sip_ws_pings_answered_total` | 대시보드 이름 확인 |
 
 ## 2. 드레인과 종료 (HAA-003, HAA-004, D-36)

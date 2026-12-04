@@ -268,7 +268,7 @@ D-40에서 ①(직접 구현, 3~4주)이나 ②(pion/dtls, 1주)를 고르면 �
 | 12/04 | S5 F11 | `ua.Registration`(REGISTER, 갱신, 인증, 423, 해제, 실패 대기), Outbound(instance, reg-id, ;ob, STUN·CRLF keepalive, 흐름 실패 재등록), `vbgw -register`, readyz, 스모크 `vbgw_register.py` | 73227c8 |
 | 12/04 | S5-05/07 | 랩 모드 `LAB_M5=1`(등록·프로파일, `m5/flap.sh`), `LAB_PROXY=1 LAB_HIDE=1`(은닉), `analyze_m5.py`, `field-test-m3.md` 19장 | 852f88f |
 
-| 12/04 | G-01 | 에이전트 검수 다섯 관점(P0 0, 합친 P1 23). P1 23건과 P2 몇 건 수정, 회귀 시험, `docs/review-m5.md`, 원본 보고서 `docs/review-m5/`. D-47(TLS Contact sips) 임시 적용 | 0fb41d0~e3a506b |
+| 12/04 | G-01 | 에이전트 검수 다섯 관점(P0 0, 합친 P1 23). P1 23건과 P2 몇 건 수정, 회귀 시험, `docs/review-m5.md`, 원본 보고서 `docs/review-m5/`. D-47(TLS Contact 기본 `;transport=tls`, `sips` 옵션) 사용자 확정 | 0fb41d0~ |
 
 G-01 상태(12/04): P1 모두 고침(`review-m5.md` 2장). 남은 P2는 3장. 남은 게이트는 G-00(랩, 사용자)과 G-02(판정 문서).
 
