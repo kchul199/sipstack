@@ -2,7 +2,9 @@ package main
 
 import (
 	"flag"
+	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 // call, media processes, configuration and reload. Without VBGW_ADMIN_TOKEN
 // only the probes and /metrics are served.
 func adminRoutes(adm *obs.Admin, st *transaction.Stack, tus []*tu, mm *b2b.MediaPool, items []adminapi.Item) {
-	if !adminapi.Setup(adm, "VBGW_ADMIN_TOKEN", flag.CommandLine, lifeLog.With("module", "admin"), items) {
+	if !adminapi.Setup(adm, "VBGW_ADMIN_TOKEN", flag.CommandLine, obs.NewLogger(os.Stderr, slog.LevelInfo).With("module", "admin"), items) {
 		say("admin: VBGW_ADMIN_TOKEN not set, management API off (probes and /metrics only)")
 		return
 	}

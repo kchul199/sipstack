@@ -262,3 +262,41 @@ func TestCDRNumbersOnceAfterRetry(t *testing.T) {
 		t.Fatalf("numbers %v", r["numbers"])
 	}
 }
+
+// The Q.850 cause a peer gives goes into the record and, with the release,
+// to the media process for the bot's end; the B leg's failure cause too
+// (RSN-002, RSN-003).
+// req: RSN-002, RSN-003
+func TestCDRQ850(t *testing.T) {
+	addr := func(g *rig) string { return fmt.Sprintf("127.0.0.1:%d", g.port) }
+	var qm qMedia
+	g, read := cdrRig(t, true, func(c *Config) { qm = qMedia{c.Media.(*fakeMedia)}; c.Media = qm })
+	_, _, ok, from := g.connect(t)
+	g.send(g.caller, addr(g), g.callerReq("BYE", 2, toTag(ok), "Reason: Q.850;cause=16;text=\"Normal call clearing\"\r\n", ""))
+	bye, _ := recv(t, g.agent, "BYE")
+	g.send(g.agent, from.String(), reply(bye, 200, "", ""))
+	if r := one(t, read()); r["q850"] != 16.0 {
+		t.Fatalf("caller's cause: %v", r)
+	}
+	if qm.has("release") == 0 || !strings.Contains(strings.Join(qm.log, "\n"), ";q850=16") {
+		t.Fatalf("release without the cause: %v", qm.log)
+	}
+	g2, read2 := cdrRig(t, true, nil)
+	g2.send(g2.caller, addr(g2), g2.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, bf := recv(t, g2.agent, "INVITE")
+	g2.send(g2.agent, bf.String(), reply(bInv, 486, "Reason: Q.850;cause=17\r\n", ""))
+	recv(t, g2.caller, "SIP/2.0 486")
+	if r := one(t, read2()); r["q850"] != 17.0 {
+		t.Fatalf("B leg's cause: %v", r)
+	}
+}
+
+// The release reason carries the cause past the Media interface.
+func TestEndArgs(t *testing.T) {
+	if a := endArgs("caller_hangup;q850=16"); a.Reason != "caller_hangup" || a.Q850 != 16 {
+		t.Fatal(a)
+	}
+	if a := endArgs("bot_hangup"); a.Reason != "bot_hangup" || a.Q850 != 0 {
+		t.Fatal(a)
+	}
+}

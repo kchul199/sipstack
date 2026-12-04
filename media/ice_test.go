@@ -177,3 +177,28 @@ func TestICEReinviteKeepsPath(t *testing.T) {
 		t.Fatalf("after a restart: %v", rem)
 	}
 }
+
+// Failed checks get at most errPerSec error answers a second; the rest is
+// counted and dropped, and the next second answers again (ICE-018).
+// req: ICE-018
+func TestICEErrorAnswersBounded(t *testing.T) {
+	a := NewICE("ours", "ourpasswordourpassword12", "theirs", "theirpasswordtheirpass")
+	src := netip.MustParseAddrPort("192.0.2.7:4000")
+	now := time.Unix(1000, 0)
+	bad := check("ours:theirs", "wrongpasswordwrongpass", false, false)
+	n := 0
+	for i := 0; i < 20; i++ {
+		if r, _ := a.Handle(bad, src, now); r != nil {
+			n++
+		}
+	}
+	if n != errPerSec || a.Muted != 20-errPerSec {
+		t.Fatalf("answered %d, muted %d", n, a.Muted)
+	}
+	if r, _ := a.Handle(bad, src, now.Add(time.Second)); r == nil {
+		t.Fatal("next second still silent")
+	}
+	if r, _ := a.Handle(check("ours:theirs", "ourpasswordourpassword12", false, false), src, now); r == nil {
+		t.Fatal("a good check is never muted")
+	}
+}

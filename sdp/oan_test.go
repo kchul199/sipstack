@@ -210,3 +210,24 @@ func TestCloneIndependent(t *testing.T) {
 		t.Fatal("clone shares state")
 	}
 }
+
+// G.722 is PT 9 with an 8000 clock in our offer, and an offer of it is
+// answered with it when we allow it (COD-009).
+// req: COD-009
+func TestG722Codec(t *testing.T) {
+	c := caps()
+	c.Codec = []Codec{G722, PCMU}
+	b := string(NewOffer(c, 1, 1).Bytes())
+	if !strings.Contains(b, "m=audio 20000 RTP/AVP 9 0 101") || !strings.Contains(b, "a=rtpmap:9 G722/8000") {
+		t.Fatalf("offer:\n%s", b)
+	}
+	off := parseNL(t, strings.Replace(strings.Replace(remoteOffer, "RTP/AVP 8 0 96", "RTP/AVP 9 0 96", 1), "a=rtpmap:8 PCMA/8000", "a=rtpmap:9 G722/8000", 1))
+	ans, err := Answer(off, c, 2, 1)
+	if err != nil || ans.Media[0].Formats[0] != "9" {
+		t.Fatalf("answer %v: %s", err, ans.Bytes())
+	}
+	ans, err = Answer(off, caps(), 2, 1) // not allowed: G.711
+	if err != nil || ans.Media[0].Formats[0] != "0" {
+		t.Fatalf("answer without G.722 %v: %s", err, ans.Bytes())
+	}
+}

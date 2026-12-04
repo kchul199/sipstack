@@ -226,7 +226,7 @@ func main() {
 		os.Exit(1)
 	}
 	say("sipproxy listening on %s tcp: %v routes: %d", udp.LocalAddr(), *useTCP, len(tbl))
-	go sbcEng.WatchHUP(*sbcRules, func(m string) { say("%s", m) })
+	go sbcEng.WatchHUP(*sbcRules, lifeLog)
 	if *adminAddr != "" {
 		cols := []obs.Collector{st.Collect, udp.Collect, stats.Collect, res.Collect, sbcEng.Collect}
 		if tcp != nil {

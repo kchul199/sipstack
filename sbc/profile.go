@@ -56,9 +56,15 @@ var (
 	// ulaw before alaw.
 	Asterisk = &Profile{Name: "asterisk", Rel100: "supported", DTMF: "rfc4733", CallerID: "pai+rpid",
 		SessionExpires: 1800, MinSE: 90, Refresher: "uac", CodecOrder: []string{"PCMU", "PCMA", "G722"}}
+	// FreeSWITCH matches mod_sofia's usual settings (CMP-009): 100rel and
+	// session timers on (enable-100rel, enable-timer, session-timeout
+	// 1800), the caller in P-Asserted-Identity (caller-id-type pid),
+	// RFC 2833 digits, PCMU first.
+	FreeSWITCH = &Profile{Name: "freeswitch", Rel100: "supported", DTMF: "rfc4733", CallerID: "pai",
+		SessionExpires: 1800, MinSE: 90, Refresher: "uac", CodecOrder: []string{"PCMU", "PCMA", "G722"}}
 )
 
-var builtin = map[string]*Profile{"generic": Generic, "asterisk": Asterisk}
+var builtin = map[string]*Profile{"generic": Generic, "asterisk": Asterisk, "freeswitch": FreeSWITCH}
 
 // compileProfiles resolves the file's profiles over the built-in ones.
 func compileProfiles(files map[string]ProfileFile) (map[string]*Profile, error) {

@@ -106,9 +106,13 @@ func (u *UAC) onFailure(c *OutCall, resp *syntax.Message) {
 	if code == 503 && u.nextTarget(c) { // the server is out of service: the next one (RSV-010)
 		return
 	}
+	if retryable && code >= 300 && code < 400 && u.redirect(c, resp) { // UAC-018
+		return
+	}
 	if c.cancel && code == 487 {
 		u.Stats.Cancelled.Add(1)
 	}
+	c.q850 = syntax.Q850Cause(resp)
 	delete(u.calls, c.ref.Branch) // no 2xx can follow a final 3xx-6xx on this transaction
 	u.fail(c, code, strconv.Itoa(code)+" "+syntax.ReasonPhrase(code))
 }

@@ -49,6 +49,7 @@ type Record struct {
 	Cause     string    `json:"cause"`
 	SIPCode   int       `json:"sip_code,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
+	Q850      int       `json:"q850,omitempty"` // the Q.850 cause a peer gave (RFC 3326, RSN-002)
 	From      string    `json:"from,omitempty"` // user parts
 	To        string    `json:"to,omitempty"`
 	PAI       string    `json:"pai,omitempty"`

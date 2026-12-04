@@ -2,7 +2,7 @@
 
 작성 2026-12-02 (S1-03). 결정 D-18(WebSocket과 gRPC, 8 kHz 16비트 raw PCM, 규격은 우리가 정의), D-23(토큰 인증, TLS는 M5), D-24(봇 엔진은 미디어 프로세스에 붙는다). 요구사항은 `requirements/m4.md` 11.8(VBG). gRPC 정의는 `vbg/vbgw.proto`.
 
-상태: **v0 승인 (2026-12-02, D-30), v0.2 승인 (2026-12-02, D-33: transfer `mode:"attended"`), v0.3 승인 (2026-12-02, D-36: `shutdown` 예고).** 바꿀 때는 10장의 규칙을 따른다. 연결 방향 D-27, 호 수락 시점 D-28.
+상태: **v0 승인 (2026-12-02, D-30), v0.2 승인 (2026-12-02, D-33: transfer `mode:"attended"`), v0.3 승인 (2026-12-02, D-36: `shutdown` 예고), v0.4 임시 적용 (2026-12-04, D-54: 16 kHz, `end.q850`, `start` 착신 전환 필드).** 바꿀 때는 10장의 규칙을 따른다. 연결 방향 D-27, 호 수락 시점 D-28.
 
 ## 1. 역할과 연결 방향
 
@@ -25,19 +25,19 @@
 
 | 메시지 | 언제 | 필드 |
 | --- | --- | --- |
-| `start` | 연결 직후 첫 메시지, 한 번 | `session_id`(게이트웨이가 만든 불투명 ID), `direction`(`inbound`, `outbound`), `from`, `to`(번호 또는 SIP URI 사용자부), `caller_id_source`(`pai`, `from`), `privacy`(true면 `from`은 빈 문자열), `audio`(`{"encoding":"pcm16le","rate":8000,"channels":1,"frame_ms":20}`), `headers`(허용 목록의 SIP 헤더, 기본 비어 있음), `version`(`"0.1"`) |
-| 오디오 | 20 ms마다 | 320바이트 PCM 한 프레임. 발신자 쪽 소리다 |
+| `start` | 연결 직후 첫 메시지, 한 번 | `session_id`(게이트웨이가 만든 불투명 ID), `direction`(`inbound`, `outbound`), `from`, `to`(번호 또는 SIP URI 사용자부), `caller_id_source`(`pai`, `from`), `privacy`(true면 `from`은 빈 문자열), `audio`(`{"encoding":"pcm16le","rate":8000,"channels":1,"frame_ms":20}`), `headers`(허용 목록의 SIP 헤더, 기본 비어 있음), `version`(`"0.4"`), 선택 `diverted_from`·`diversion_reason`(0.4, 착신 전환된 호: 원래 향하던 번호와 이유. `Diversion`의 마지막 항목, 없으면 `History-Info`) |
+| 오디오 | 20 ms마다 | PCM 한 프레임(8 kHz 320바이트, 16 kHz 640바이트, 3장). 발신자 쪽 소리다 |
 | `dtmf` | 발신자 DTMF 하나가 끝날 때 | `digit`(`0`~`9`, `*`, `#`, `A`~`D`), `duration_ms` |
 | `mark` | 봇이 보낸 `mark` 지점까지 재생했을 때 | `name` |
 | `transfer_result` | 봇의 `transfer` 결과 | `ok`, `sip_code`, `reason` |
 | `shutdown` (0.3) | 게이트웨이가 멈추는 중(드레인), 세션마다 한 번 | `deadline_ms`(이 안에 끝내 달라는 시간, 기본 60000), `reason`(`gateway_shutdown`) |
-| `end` | 세션 마지막 메시지, 한 번 | `reason`(7장 표), `sip_code`(있으면) |
+| `end` | 세션 마지막 메시지, 한 번 | `reason`(7장 표), `sip_code`(있으면), `q850`(0.4, 상대가 `Reason: Q.850;cause=N`을 줬으면 N) |
 
 ### 2.2 봇 → 게이트웨이
 
 | 메시지 | 뜻 | 필드 |
 | --- | --- | --- |
-| 오디오 | 발신자에게 재생할 소리 | 320바이트의 배수, 최대 16000바이트(1초) |
+| 오디오 | 발신자에게 재생할 소리 | 프레임 크기(320 또는 640바이트)의 배수, 최대 16000바이트 |
 | `clear` | 재생 대기 중인 소리를 모두 버린다(끼어들기) | 없음 |
 | `mark` | 재생 큐의 이 위치에 표시를 둔다. 재생이 여기에 닿으면 게이트웨이가 같은 이름으로 `mark`를 보낸다. `clear`로 버려진 표시는 즉시 `mark`를 보낸다(버려졌음을 알리는 `cleared: true`) | `name`(64바이트 이하) |
 | `transfer` | 호를 넘긴다 | `target`(SIP URI 또는 번호), `mode`(`refer`, `bridge`, `attended`(0.2)), 선택 `headers` |
@@ -61,14 +61,15 @@
 
 | 항목 | 값 |
 | --- | --- |
-| 형식 | 리니어 PCM, 부호 있는 16비트, 리틀엔디언, 모노, 8000 Hz |
-| 프레임 | 20 ms = 160샘플 = 320바이트 |
-| 게이트웨이 → 봇 | 정확히 320바이트씩 실시간(초당 50개)으로 보낸다. RTP가 끊긴 구간은 무음 프레임으로 채워 시간 축을 유지한다. 지터 버퍼를 지난 소리다 |
-| 봇 → 게이트웨이 | 320바이트의 배수(최대 1초)를 실시간보다 빨리 보내도 된다. 게이트웨이가 재생 큐에 넣고 20 ms마다 하나씩 RTP로 낸다 |
+| 형식 | 리니어 PCM, 부호 있는 16비트, 리틀엔디언, 모노, 8000 Hz(기본) 또는 16000 Hz(0.4) |
+| 프레임 | 20 ms = 160샘플 = 320바이트(8 kHz), 320샘플 = 640바이트(16 kHz) |
+| 속도 정하기 (0.4) | 게이트웨이가 `start.audio.rate`로 알린다(`vbgw-media -bot-rate`, 기본 8000). 봇은 그 속도로 보내고 받는다. `audio`가 없거나 `rate`가 없으면 8000이다(0.3 이하와 같다) |
+| 게이트웨이 → 봇 | 정확히 한 프레임씩 실시간(초당 50개)으로 보낸다. RTP가 끊긴 구간은 무음 프레임으로 채워 시간 축을 유지한다. 지터 버퍼를 지난 소리다 |
+| 봇 → 게이트웨이 | 프레임 크기의 배수(최대 16000바이트)를 실시간보다 빨리 보내도 된다. 게이트웨이가 재생 큐에 넣고 20 ms마다 하나씩 RTP로 낸다 |
 | 재생 큐 상한 | 기본 10초(500프레임). 큐가 차면 게이트웨이가 **읽기를 멈춘다**(TCP·HTTP/2 흐름 제어로 봇의 송신이 기다린다). 버리지 않는다 |
 | 봇 쪽 큐 상한 | 기본 1초(50프레임). 봇이 느려 차면 **가장 오래된 프레임을 버리고 센다**(VBG-004). 실시간 소리라 늦은 것은 쓸모가 없다 |
 | 재생 큐가 빌 때 | RTP 무음 프레임을 낸다. DTX 설정이면 보내지 않는다 |
-| 코덱 | 게이트웨이가 G.711(PCMU, PCMA)과 PCM을 바꾼다. 봇은 코덱을 모른다 |
+| 코덱 | 게이트웨이가 G.711(PCMU, PCMA)·G.722와 PCM을 바꾼다. 봇은 코덱을 모른다. 16 kHz 봇에 G.711 레그는 2배로 늘려서, 8 kHz 봇에 G.722 레그는 저역 통과 뒤 줄여서 준다. G.722 레그와 16 kHz 봇일 때 광대역이 그대로 간다 |
 
 ## 4. 호 흐름
 
@@ -158,7 +159,7 @@
 
 ## 10. 버전
 
-- 이 문서는 v0이다(현재 0.3: 0.2 transfer `mode:"attended"`, 0.3 `shutdown` 예고. `vbgw.proto` `GatewayMessage` 7번 `Shutdown{deadline_ms=1, reason=2}`). `start.version`은 `"0.<부>"`로, 부 버전은 필드를 더할 때 올린다. 받는 쪽은 모르는 필드를 무시한다.
+- 이 문서는 v0이다(현재 0.4: 0.2 transfer `mode:"attended"`, 0.3 `shutdown` 예고. `vbgw.proto` `GatewayMessage` 7번 `Shutdown{deadline_ms=1, reason=2}`. 0.4 `start.audio.rate` 16000, `End` 3번 `q850`, `Start` 10번 `diverted_from`·11번 `diversion_reason`). `start.version`은 `"0.<부>"`로, 부 버전은 필드를 더할 때 올린다. 받는 쪽은 모르는 필드를 무시한다.
 - 의미를 바꾸거나 필드를 지우면 주 버전을 올리고 경로(`/v1/session`, `vbgw.v1.Bot`)를 바꾼다. 게이트웨이는 설정한 주 버전만 쓴다.
 
 ## 11. 결정과 남은 것

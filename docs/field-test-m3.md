@@ -635,3 +635,41 @@ LAB_PROXY=1 LAB_HIDE=1 ./up.sh
 | 2 | 1001 에서 7203(Timer C 동안 울림)을 걸어 둔 채, 두 번째 줄(또는 1002)에서 7000 | 두 번째 호가 바로 실패한다(503) |
 
 `summary.txt` 판정: proxy → echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개, 503 이 1건 이상. From, To, Contact 와 SDP 는 proxy 가 바꾸지 않는다(그것까지 가리는 것은 B2BUA 다).
+
+## 20. M6 S2: FreeSWITCH 상호 운용 (랩, IOP-001~004, CMP-009)
+
+Asterisk 자리에 FreeSWITCH를 두고 VBGW를 붙인다. 목적은 "Asterisk 말고 다른 PBX에도 붙는가"를 보는 것이다(D-51). 이 모드는 Docker 없는 환경에서 만들었다. FreeSWITCH 이미지(`safarov/freeswitch`)와 설정(`lab/freeswitch/freeswitch.xml`)은 첫 실행에서 손볼 수 있으니, 막히면 `docker logs fieldlab-freeswitch`를 공유한다.
+
+### 20-1. 올리기
+
+```
+cd test/field/lab
+LAB_FS=1 ./up.sh            # TLS Contact 기본(;transport=tls)
+LAB_FS=1 LAB_FS_CONTACT=sips ./up.sh   # 두 번째 실행: sips: Contact (D-47 두 형식 확인)
+```
+
+- 소프트폰은 FreeSWITCH에 등록한다. 서버는 `LAB_EXTERNAL_IP`, 포트 5060, UDP, 1001/lab1001pw다. 상담사 폰은 1002/lab1002pw다.
+- vbgw는 FreeSWITCH의 사용자 `vbgw`로 등록한다(`lab/fs/regs.json`). 확인은 `docker exec fieldlab-freeswitch fs_cli -x "sofia status profile lab reg"`로 한다.
+- 트렁크 프로파일은 `freeswitch`다(`lab/fs/sbc.json`).
+
+### 20-2. 걸 번호
+
+| 번호 | 경로 | 확인 | 요구사항 |
+| --- | --- | --- | --- |
+| 7000 | FreeSWITCH → vbgw(UDP) → 1002(B2BUA) | 서로 들린다. B 레그에 100rel, 세션 타이머, PAI | IOP-001, CMP-009 |
+| 7100 | FreeSWITCH → vbgw(UDP) → 봇 | 삐 소리와 에코. 봇 호에서 9를 누르면 7090(FreeSWITCH 에코)으로 브리지 | IOP-001 |
+| 7300 | FreeSWITCH → 등록된 Contact → vbgw → 1002 | 1002가 받는다 | IOP-002 |
+| 7400 | FreeSWITCH → vbgw TLS 5091, SRTP 필수 → 봇 | 삐 소리와 에코. 1001이 끊으면 BYE가 TLS로 간다(D-47) | IOP-003 |
+
+### 20-3. 내리기와 판정
+
+`./down.sh`가 `finish-fs.sh`를 부른다. 결과는 `summary.txt`의 각 줄 PASS·FAIL과 `EVIDENCE.md` 표다. 판정 항목은 다음과 같다.
+- 등록: 401 뒤 200
+- 7000·71XX·7300의 200과 BYE
+- B 레그의 프로파일 헤더
+- 5091의 TLS 레코드
+- RTP 흐름: 평문과 SRTP가 한 흐름에 섞이지 않고, SRTP 흐름이 하나 이상
+
+### 20-4. SBC 랩 다시 (IOP-004)
+
+9장의 `LAB_SBC=1 ./up.sh`(Kamailio + rtpengine)를 M6 코드로 한 번 더 돌린다. 판정은 9장과 같다. 결과는 `docs/interop.md`의 SBC 행에 적는다.

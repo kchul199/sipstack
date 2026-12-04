@@ -89,6 +89,8 @@ type BotArgs struct {
 	CallerIDSource string            `json:"caller_id_source,omitempty"`
 	Privacy        bool              `json:"privacy,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
+	DivertedFrom   string            `json:"diverted_from,omitempty"`    // VBG-028
+	DiversionWhy   string            `json:"diversion_reason,omitempty"` // VBG-028
 }
 
 // OnArgs turn something on or off (send, record, drain).
@@ -100,6 +102,7 @@ type OnArgs struct {
 type EndArgs struct {
 	Reason  string `json:"reason,omitempty"`
 	SIPCode int    `json:"sip_code,omitempty"`
+	Q850    int    `json:"q850,omitempty"` // the peer's Q.850 cause (RFC 3326, RSN-003)
 }
 
 // DTMFArgs are the arguments of dtmf.

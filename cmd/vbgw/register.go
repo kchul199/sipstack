@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"sipstack/auth"
@@ -38,8 +39,10 @@ type regEntry struct {
 }
 
 type regSet struct {
-	regs []*ua.Registration
-	post func(func()) error
+	regs     []*ua.Registration
+	post     func(func()) error
+	once     sync.Once
+	finished chan struct{} // closed when every binding is removed or given up
 }
 
 // loadRegs reads the file and makes the registrations (not started). A bad
@@ -64,10 +67,14 @@ func loadRegs(path, instanceFile, contact string, st *transaction.Stack, tp tran
 		fail(err)
 	}
 	var instance string
+	names := map[string]bool{}
 	for i, e := range f.Registrations {
 		cfg, err := regConfig(e, i, contact)
 		if err != nil {
 			fail(fmt.Errorf("registration %d (%q): %w", i+1, e.Name, err))
+		}
+		if err := uniqueName(names, cfg.Name); err != nil {
+			fail(err)
 		}
 		if cfg.Outbound {
 			if instance == "" {
@@ -179,25 +186,42 @@ func (rs *regSet) notReady() string {
 	return ""
 }
 
-// stop removes every binding, waiting at most d (REG-020).
+// uniqueName refuses a registration name seen before: each name is a
+// metrics series (REG-021, service review V11).
+func uniqueName(seen map[string]bool, name string) error {
+	if seen[name] {
+		return fmt.Errorf("two registrations are named %q", name)
+	}
+	seen[name] = true
+	return nil
+}
+
+// stop removes every binding, waiting at most d (REG-020). The first call
+// starts the removal; later calls wait for the same one, so the drain can
+// start it (REG-022) and the shutdown wait for it.
 func (rs *regSet) stop(d time.Duration) {
 	if len(rs.regs) == 0 {
 		return
 	}
-	done := make(chan struct{}, len(rs.regs))
-	for _, r := range rs.regs {
-		r := r
-		if rs.post(func() { r.Stop(func() { done <- struct{}{} }) }) != nil {
-			done <- struct{}{}
+	rs.once.Do(func() {
+		rs.finished = make(chan struct{})
+		done := make(chan struct{}, len(rs.regs))
+		for _, r := range rs.regs {
+			r := r
+			if rs.post(func() { r.Stop(func() { done <- struct{}{} }) }) != nil {
+				done <- struct{}{}
+			}
 		}
-	}
-	deadline := time.After(d)
-	for range rs.regs {
-		select {
-		case <-done:
-		case <-deadline:
-			return
-		}
+		go func() {
+			for range rs.regs {
+				<-done
+			}
+			close(rs.finished)
+		}()
+	})
+	select {
+	case <-rs.finished:
+	case <-time.After(d):
 	}
 }
 

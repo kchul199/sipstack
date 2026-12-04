@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"sipstack/internal/certs"
+	"sipstack/internal/rtmetrics"
 	"sipstack/media"
 	"sipstack/mediasrv"
 	"sipstack/vbg"
@@ -47,6 +48,7 @@ func main() {
 	botKey := flag.String("bot-key", "", "key of -bot-cert")
 	botProbe := flag.Duration("bot-probe", 5*time.Second, "check that each bot engine accepts TCP this often; vbgw is not ready when none does (HAA-002, 0: off)")
 	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off (service review V11; bind to loopback or the management network)")
+	botRate := flag.Int("bot-rate", 8000, "audio rate to and from the bot engine: 8000 or 16000 (bot protocol v0.4, VBG-030)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
 	flag.Parse()
 	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
@@ -72,6 +74,10 @@ func main() {
 	}
 	if err := checkMediaIP(ip); err != nil { // service review V2
 		fmt.Fprintln(os.Stderr, "-media-ip:", err)
+		os.Exit(2)
+	}
+	if *botRate != 8000 && *botRate != 16000 {
+		fmt.Fprintln(os.Stderr, "-bot-rate: 8000 or 16000")
 		os.Exit(2)
 	}
 	if *rtpMin < 1024 || *rtpMax <= *rtpMin {
@@ -121,7 +127,7 @@ func main() {
 	}
 	srv := mediasrv.New(mediasrv.Config{Pool: &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: ip}, Node: *node,
 		Epoch: uint64(time.Now().UnixNano()), Token: *token, MaxCalls: *maxCalls, Tone: *tone,
-		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken, Dial: (&vbg.Dialer{TLS: botTLS}).Dial}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree})
+		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken, Dial: (&vbg.Dialer{TLS: botTLS}).Dial}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree, BotRate: *botRate})
 	say("vbgw-media listening on %s %s", network, addr)
 	go func() { _ = srv.Serve(l) }()
 	if *adminAddr != "" {
@@ -280,7 +286,10 @@ func mediaMetrics(srv *mediasrv.Server) string {
 	put := func(name, kind, help string, val float64) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", name, help, name, kind, name, val)
 	}
+	rtmetrics.Collect(func(name, kind, help string, v float64, _ ...string) { put(name, kind, help, v) }) // SOK-009
 	put("vbgw_media_calls", "gauge", "legs held", float64(srv.Calls()))
+	put("vbgw_media_ports_in_use", "gauge", "RTP ports leased (SOK-002)", float64(srv.PortsInUse()))
+	put("vbgw_bot_sessions", "gauge", "bot engine sessions open (SOK-002)", float64(v.Live.Load()))
 	for _, c := range []struct {
 		name, help string
 		v          uint64

@@ -1,0 +1,7 @@
+{
+  "registrations": [
+    {"name": "freeswitch", "registrar": "sip:172.29.77.10", "aor": "sip:vbgw@172.29.77.10",
+     "user": "vbgw", "password_env": "FS_VBGW_PW",
+     "next_hop": "172.29.77.10:5060", "expires": 60, "outbound": false}
+  ]
+}

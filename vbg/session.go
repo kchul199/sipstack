@@ -68,6 +68,7 @@ type Stats struct {
 	TLSFailed                                                   atomic.Uint64 // connect failures in the TLS handshake (BTL-006)
 	FramesToBot, DroppedToBot, FramesFromBot, PlayedFrames      atomic.Uint64
 	CtlIn, CtlOut, Unknown, Rejected, ProtocolErrors, MarksDone atomic.Uint64
+	Live                                                        atomic.Int64 // sessions open now (SOK-002, SOK-006)
 }
 
 // Global counters of the process.
@@ -86,6 +87,7 @@ type Session struct {
 
 	audio chan []byte // to the bot, bounded; oldest dropped
 	ctl   chan *Msg   // to the bot
+	fb    int         // bytes of one 20 ms frame: 320 at 8 kHz, 640 at 16 kHz (VBG-029)
 
 	mu     sync.Mutex
 	queue  []item // playback queue, frames and marks in order
@@ -182,8 +184,10 @@ func Open(ctx context.Context, cfg Config, start *Msg, onEvent func(Event)) (*Se
 		return nil, r.err
 	}
 	Counters.Sessions.Add(1)
-	s := &Session{cfg: cfg, t: r.t, onEvent: onEvent, audio: make(chan []byte, cfg.BotFrames),
+	s := &Session{cfg: cfg, t: r.t, onEvent: onEvent, audio: make(chan []byte, cfg.BotFrames), fb: frameBytes(start.Audio),
 		ctl: make(chan *Msg, 64), space: make(chan struct{}, 1), done: make(chan struct{})}
+	Counters.Live.Add(1)
+	go func() { <-s.done; Counters.Live.Add(-1) }()
 	go s.writer()
 	go s.reader()
 	return s, nil
@@ -195,9 +199,9 @@ func (s *Session) FromCaller(pcm []int16) {
 	if s.ended.Load() {
 		return
 	}
-	b := make([]byte, FrameBytes)
+	b := make([]byte, s.fb)
 	for i, v := range pcm {
-		if i >= FrameBytes/2 {
+		if i >= s.fb/2 {
 			break
 		}
 		binary.LittleEndian.PutUint16(b[2*i:], uint16(v))
@@ -245,11 +249,14 @@ func (s *Session) TransferResult(ok bool, code int, reason string) {
 }
 
 // End sends end and closes the link (VBG-007). Safe to call more than once.
-func (s *Session) End(reason string, code int) {
+func (s *Session) End(reason string, code int) { s.EndQ(reason, code, 0) }
+
+// EndQ is End with the peer's Q.850 cause (RSN-003, protocol v0.4).
+func (s *Session) EndQ(reason string, code, q850 int) {
 	s.endOnce.Do(func() {
 		s.ended.Store(true)
 		select {
-		case s.ctl <- &Msg{Type: TEnd, Reason: reason, SIPCode: uint32(code)}:
+		case s.ctl <- &Msg{Type: TEnd, Reason: reason, SIPCode: uint32(code), Q850: uint32(q850)}:
 		case <-time.After(200 * time.Millisecond):
 			close(s.done)
 			s.t.Close(1000)
@@ -382,12 +389,12 @@ func (s *Session) reader() {
 // play queues the bot's audio. A full queue stops reading (flow control,
 // VBG-003): the transport's window then holds the bot back.
 func (s *Session) play(pcm []byte) bool {
-	if len(pcm) == 0 || len(pcm)%FrameBytes != 0 || len(pcm) > 16000 {
+	if len(pcm) == 0 || len(pcm)%s.fb != 0 || len(pcm) > 16000 {
 		s.protocolError(1008, "audio size") // VBG-002
 		return false
 	}
-	for off := 0; off < len(pcm); off += FrameBytes {
-		f := make([]int16, FrameBytes/2)
+	for off := 0; off < len(pcm); off += s.fb {
+		f := make([]int16, s.fb/2)
 		for i := range f {
 			f[i] = int16(binary.LittleEndian.Uint16(pcm[off+2*i:]))
 		}
@@ -484,4 +491,13 @@ func (s *Session) Pull(dst []int16) bool {
 		return true
 	}
 	return false
+}
+
+// frameBytes is one 20 ms frame of a: 8000 (also when a says nothing, v0.3)
+// or 16000 Hz, 16-bit mono.
+func frameBytes(a *AudioFormat) int {
+	if a != nil && a.Rate == 16000 {
+		return 2 * FrameBytes
+	}
+	return FrameBytes
 }

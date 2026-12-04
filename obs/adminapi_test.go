@@ -63,7 +63,7 @@ func TestAPIToken(t *testing.T) {
 // Bodies past 64 KB get 413; more than 10 requests a second from one
 // source get 429 while another source is served; every request leaves an
 // audit line without the token.
-// req: ADM-008, ADM-009
+// req: ADM-008, ADM-009, ADM-012
 func TestAPILimitsAndAudit(t *testing.T) {
 	var log bytes.Buffer
 	h := apiAdmin("s3cret", slog.New(slog.NewJSONHandler(&log, nil))).Handler()
@@ -92,6 +92,10 @@ func TestAPILimitsAndAudit(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
 	if len(lines) != 32 || strings.Contains(log.String(), "s3cret") || !strings.Contains(lines[0], `"path":"/echo"`) || !strings.Contains(lines[0], `"status":413`) {
 		t.Fatalf("audit (%d):\n%s", len(lines), log.String())
+	}
+	// a POST is a Warn line, a GET an Info line, and "module" comes once (ADM-012)
+	if !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[len(lines)-1], `"level":"INFO"`) {
+		t.Fatalf("levels:\n%s\n%s", lines[0], lines[len(lines)-1])
 	}
 	l := &rateLimit{rate: APIRate, by: map[string]*bucket{}}
 	t0 := time.Unix(0, 0)

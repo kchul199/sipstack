@@ -64,6 +64,7 @@ type Writer struct {
 
 	Queued, Written, Dropped, WriteFailed, Rotations atomic.Uint64
 	HookSent, HookFailed, HookDropped                atomic.Uint64
+	inflight                                         atomic.Int64 // records of the batch being sent or retried
 }
 
 // Open starts the writer; with neither Dir nor Hook it is a writer that
@@ -176,7 +177,7 @@ func (w *Writer) Close(ctx context.Context) int {
 		<-w.hdne
 	}
 	if w.hq != nil {
-		left += len(w.hq)
+		left += len(w.hq) + int(w.inflight.Load())
 	}
 	return left
 }
@@ -390,12 +391,21 @@ func (w *Writer) hookLoop() {
 		if len(batch) == 0 {
 			return
 		}
+		w.inflight.Store(int64(len(batch))) // Close counts it among the records left (CDR-014)
+		sent := true
 		for { // the same batch again after each wait, new records or not (review V1)
 			err := w.post(batch)
 			if err == nil {
 				break
 			}
 			w.HookFailed.Add(1)
+			var re rejected
+			if errors.As(err, &re) { // the collector refuses this batch: sending it again changes nothing (CDR-015)
+				w.HookDropped.Add(uint64(len(batch)))
+				w.cfg.Log.Warn("cdr: hook refused the batch, dropped", "status", int(re), "records", len(batch))
+				sent = false
+				break
+			}
 			gap = min(max(2*gap, time.Second), w.cfg.HookMaxGap)
 			w.cfg.Log.Warn("cdr: hook failed", "err", err.Error(), "records", len(batch), "retry_in", gap.String())
 			select {
@@ -405,7 +415,10 @@ func (w *Writer) hookLoop() {
 				return
 			}
 		}
-		w.HookSent.Add(uint64(len(batch)))
+		w.inflight.Store(0)
+		if sent {
+			w.HookSent.Add(uint64(len(batch)))
+		}
 		batch, gap = batch[:0], 0
 		if closed {
 			// drain what is left in hq
@@ -448,11 +461,21 @@ func (w *Writer) post(batch [][]byte) error {
 		return err
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("collector answered %d", resp.StatusCode)
+	switch c := resp.StatusCode; {
+	case c/100 == 2:
+		return nil
+	case c/100 == 4 && c != 408 && c != 429:
+		return rejected(c)
+	default:
+		return fmt.Errorf("collector answered %d", c)
 	}
-	return nil
 }
+
+// rejected is a 4xx answer other than 408 and 429: the batch itself is
+// refused and a retry would be refused too (CDR-015).
+type rejected int
+
+func (r rejected) Error() string { return fmt.Sprintf("collector refused the batch: %d", int(r)) }
 
 // Collect reports the writer's counters (CDR-005, CDR-006, CDR-009).
 func (w *Writer) Collect(emit func(name, kind, help string, value float64, labels ...string)) {

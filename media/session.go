@@ -100,8 +100,12 @@ const (
 // Config configures a Session.
 type Config struct {
 	Pool *PortPool
-	// Codec payload type: 0 (PCMU) or 8 (PCMA).
+	// Codec payload type: 0 (PCMU), 8 (PCMA) or 9 (G.722, COD-010).
 	PT uint8
+	// Wide runs the application side at 16 kHz: OnFrame gets, Send takes and
+	// Pull fills 20 ms frames of WideSamples. A G.722 leg passes them as they
+	// are; a G.711 leg converts 2:1 (VBG-030). Not with Jitter.
+	Wide bool
 	// DTMFPT is the telephone-event payload type, 0 when not negotiated.
 	DTMFPT uint8
 	// Remote is the peer's media address from the SDP.
@@ -163,7 +167,7 @@ type SessionStats struct {
 // Session is the RTP stream of one call.
 type Session struct {
 	lastFrame atomic.Int64 // unix ns of the last frame given to OnFrame (FillGaps)
-	silence   [FrameSamples]int16
+	silence   [WideSamples]int16
 	cfg       Config
 	rtp       *net.UDPConn
 	rtcp      *net.UDPConn
@@ -191,8 +195,9 @@ type Session struct {
 	relayHave   bool
 	pt          uint8   // codec payload type
 	dpt         uint8   // telephone-event payload type, 0 = none
-	accept      [2]bool // PCMU (0) and PCMA (8) we may receive: every codec of the answer (RFC 3264 §6.1)
-	latched     bool    // LatchFollow has taken its one address
+	accept      [3]bool // PCMU (0), PCMA (8) and G.722 (9) we may receive: every codec of the answer (RFC 3264 §6.1)
+	cod         codecState
+	latched     bool // LatchFollow has taken its one address
 
 	q   chan []int16
 	rcv DTMFReceiver
@@ -207,7 +212,7 @@ type Session struct {
 	txPk    uint32
 	txOct   uint32
 	txTS    uint32
-	pcm     [FrameSamples]int16
+	pcm     [WideSamples]int16
 	rest    struct { // samples carried over from a packet that is not a multiple of 20 ms
 		buf      []int16
 		ts, next uint32
@@ -231,6 +236,9 @@ func New(cfg Config) (*Session, error) {
 	}
 	if cfg.QueueFrames <= 0 {
 		cfg.QueueFrames = 16
+	}
+	if cfg.Wide && cfg.Jitter != nil {
+		return nil, errors.New("media: Wide with a jitter buffer")
 	}
 	rtp, rtcp, port, err := cfg.Pool.open()
 	if err != nil {
@@ -282,7 +290,7 @@ func (s *Session) LocalAddr() netip.AddrPort { return s.rtp.LocalAddr().(*net.UD
 func (s *Session) SetCodec(pt, dtmfPT uint8) {
 	s.mu.Lock()
 	s.pt, s.dpt = pt, dtmfPT
-	s.accept = [2]bool{}
+	s.accept = [3]bool{}
 	s.acceptPT(pt)
 	s.snd.SetPT(pt)
 	s.mu.Unlock()
@@ -294,10 +302,12 @@ func (s *Session) acceptPT(pt uint8) {
 		s.accept[0] = true
 	case 8:
 		s.accept[1] = true
+	case PTG722:
+		s.accept[2] = true
 	}
 }
 
-// AcceptCodecs adds payload types we also receive (PCMU 0, PCMA 8): the peer may
+// AcceptCodecs adds payload types we also receive (PCMU 0, PCMA 8, G.722 9): the peer may
 // send any codec we listed in the answer, not only the first (REL-003).
 func (s *Session) AcceptCodecs(pts ...uint8) {
 	s.mu.Lock()
@@ -373,7 +383,7 @@ func (s *Session) SetHold(h bool) {
 
 // Send queues one 20 ms frame of 8 kHz PCM (REL-004). The frame is copied.
 func (s *Session) Send(pcm []int16) error {
-	if len(pcm) != FrameSamples {
+	if len(pcm) != s.appFrame() {
 		return ErrFrameSize
 	}
 	select {
@@ -381,7 +391,7 @@ func (s *Session) Send(pcm []int16) error {
 		return ErrClosed
 	default:
 	}
-	f := make([]int16, FrameSamples)
+	f := make([]int16, len(pcm))
 	copy(f, pcm)
 	select {
 	case s.q <- f:
@@ -469,7 +479,7 @@ func (s *Session) Tick(now time.Time) {
 	}
 	if pcm == nil && s.cfg.Pull != nil {
 		if s.pullBuf == nil {
-			s.pullBuf = make([]int16, FrameSamples)
+			s.pullBuf = make([]int16, s.appFrame())
 		}
 		if s.cfg.Pull(s.pullBuf) {
 			pcm = s.pullBuf
@@ -481,15 +491,11 @@ func (s *Session) Tick(now time.Time) {
 			s.snd.Resume()
 			return
 		}
-		pcm = make([]int16, FrameSamples)
+		pcm = s.silence[:s.appFrame()]
 		s.Stats.TxSilence.Add(1)
 	}
 	p := Packet{Header: s.snd.Next(), Payload: make([]byte, FrameSamples)}
-	if s.pt == 8 {
-		EncodeALawFrame(p.Payload, pcm)
-	} else {
-		EncodeULawFrame(p.Payload, pcm)
-	}
+	s.cod.encode(p.Payload, s.pt, pcm, s.cfg.Wide)
 	s.write(&p)
 }
 
@@ -569,7 +575,7 @@ func (s *Session) handle(now time.Time, from netip.AddrPort, b []byte) {
 		s.Stats.RxParseErr.Add(1)
 		return
 	}
-	isData := p.PT == pt || (p.PT == 0 && acc[0]) || (p.PT == 8 && acc[1])
+	isData := p.PT == pt || (p.PT == 0 && acc[0]) || (p.PT == 8 && acc[1]) || (p.PT == PTG722 && acc[2])
 	if !isData && !(dpt != 0 && p.PT == dpt) {
 		// A peer that sends comfort noise (RFC 3389, PT 13) or another payload we
 		// do not play is still alive: from its own address it keeps the receive
@@ -618,32 +624,19 @@ func (s *Session) handle(now time.Time, from netip.AddrPort, b []byte) {
 	}
 	if s.jit != nil { // play it from the tick (JIT-011)
 		pcm := make([]int16, n)
-		decodeInto(pcm, p.PT, p.Payload)
+		s.cod.decode(pcm, p.PT, p.Payload, false)
 		s.jit.Push(p.Header, pcm)
 		return
 	}
+	af := s.appFrame()
 	for off := 0; off < n; off += FrameSamples {
-		decodeInto(s.pcm[:], p.PT, p.Payload[off:off+FrameSamples])
-		s.deliver(p.Header, s.pcm[:])
+		s.cod.decode(s.pcm[:af], p.PT, p.Payload[off:off+FrameSamples], s.cfg.Wide)
+		s.deliver(p.Header, s.pcm[:af])
 	}
 }
 
 // maxPacketSamples bounds one packet: 120 ms of G.711.
 const maxPacketSamples = 960
-
-func decodeInto(dst []int16, pt uint8, src []byte) {
-	for off := 0; off < len(src); off += FrameSamples {
-		end := off + FrameSamples
-		if end > len(src) {
-			end = len(src)
-		}
-		if pt == 8 {
-			DecodeALawFrame(dst[off:end], src[off:end])
-		} else {
-			DecodeULawFrame(dst[off:end], src[off:end])
-		}
-	}
-}
 
 // deliver hands one 20 ms frame to the callback, or to the jitter buffer with
 // the frame's own timestamp.
@@ -668,16 +661,16 @@ func (s *Session) rechunk(p *Packet) {
 		r.buf, r.ts = r.buf[:0], p.Timestamp
 	}
 	r.ok, r.ssrc, r.next = true, p.SSRC, p.Timestamp+uint32(len(p.Payload))
-	start := len(r.buf)
-	r.buf = append(r.buf, make([]int16, len(p.Payload))...)
-	decodeInto(r.buf[start:], p.PT, p.Payload)
+	start, af := len(r.buf), s.appFrame()
+	r.buf = append(r.buf, make([]int16, len(p.Payload)*af/FrameSamples)...)
+	s.cod.decode(r.buf[start:], p.PT, p.Payload, s.cfg.Wide)
 	off := 0
-	for ; off+FrameSamples <= len(r.buf); off += FrameSamples {
+	for ; off+af <= len(r.buf); off += af {
 		h := p.Header
 		h.Timestamp = r.ts
 		h.Marker = false
-		copy(s.pcm[:], r.buf[off:off+FrameSamples])
-		s.deliver(h, s.pcm[:])
+		copy(s.pcm[:af], r.buf[off:off+af])
+		s.deliver(h, s.pcm[:af])
 		r.ts += FrameSamples
 	}
 	r.buf = append(r.buf[:0], r.buf[off:]...)
@@ -696,7 +689,7 @@ func (s *Session) fillGap(now time.Time) {
 	}
 	s.lastFrame.Store(last + int64(20*time.Millisecond))
 	s.Stats.RxFilled.Add(1)
-	s.cfg.OnFrame(s.silence[:])
+	s.cfg.OnFrame(s.silence[:s.appFrame()])
 }
 
 // playout gives the callback the next frame of the jitter buffer.

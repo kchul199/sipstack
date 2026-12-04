@@ -1,0 +1,98 @@
+# LAB_FS=1 ./up.sh: Asterisk 자리에 FreeSWITCH 를 둔다 (M6 S2, IOP-001~003, field-test-m3.md 20장).
+#
+#   1001(소프트폰) --> [freeswitch .10] --7000/71XX (UDP)----------> [vbgw .20:5090] --mctl--> [vbgw-media .21]
+#                           |          --7400 (TLS 5091, SRTP 필수)--> [vbgw .20:5091]          (봇 7100)
+#                           |          --7300 user/vbgw (등록된 Contact)-> [vbgw]                (IOP-002)
+#                           +<-- vbgw 의 B 레그(sip:1002@.10), 봇 전환(sip:7090@.10 에코) ---+
+#   vbgw 는 -register fs/regs.json 으로 FreeSWITCH 의 사용자 vbgw 로 등록하고, 트렁크 프로파일은 freeswitch(-sbc-rules fs/sbc.json)다.
+#   TLS Contact 는 기본(;transport=tls, D-47). LAB_FS_CONTACT=sips 면 -tls-contact sips 로 두 번째 형식을 본다.
+#   FreeSWITCH 이미지(safarov/freeswitch)와 설정(freeswitch/)은 Docker 없는 환경에서 만들었다. 첫 실행에서 손볼 수 있다.
+services:
+  certs:
+    build:
+      context: ../../..
+      dockerfile: test/field/lab/Dockerfile
+    container_name: fieldlab-certs
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        [ -f /certs/vbgw.pem ] || (
+        mkcert -dir /certs -ca &&
+        mkcert -dir /certs -name pbx -san 172.29.77.10,pbx.lab &&
+        mkcert -dir /certs -name vbgw -san 172.29.77.20,vbgw.lab ) &&
+        chmod 644 /certs/*.pem
+    volumes:
+      - ./certs:/certs
+
+  asterisk:
+    image: safarov/freeswitch:latest
+    container_name: fieldlab-freeswitch
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+    ports:
+      - "5060:5060/udp"
+      - "10000-10040:10000-10040/udp"
+    volumes:
+      - ./freeswitch:/lab-conf:ro
+      - ./certs:/certs:ro
+    environment:
+      - LAB_EXTERNAL_IP=${LAB_EXTERNAL_IP}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mkdir -p /etc/freeswitch/tls &&
+        cp /lab-conf/freeswitch.xml /etc/freeswitch/freeswitch.xml &&
+        sed -i "s|__EXTERNAL_IP__|$${LAB_EXTERNAL_IP}|g" /etc/freeswitch/freeswitch.xml &&
+        cat /certs/pbx.pem /certs/pbx-key.pem > /etc/freeswitch/tls/agent.pem &&
+        cp /certs/ca.pem /etc/freeswitch/tls/cafile.pem &&
+        exec freeswitch -nonat -nf -nc
+
+  echobot:
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      media:
+        condition: service_started
+    volumes:
+      - ./certs:/certs:ro
+      - ./fs:/lab:ro
+      - "${EVIDENCE_DIR:?up.sh 로 실행한다}:/evidence"
+    environment:
+      - FS_VBGW_PW=lab-vbgw-pw
+    command:
+      - -listen=${OUR_IP}:${SIP_PORT}
+      - -tls-listen=${OUR_IP}:5091
+      - -tls-cert=/certs/vbgw.pem
+      - -tls-key=/certs/vbgw-key.pem
+      - -tls-ca=/certs/ca.pem
+      - -tls-contact=${LAB_FS_CONTACT:-transport}
+      - -srtp=optional
+      - -media=172.29.77.21:7070
+      - -media-token=${MCTL_TOKEN}
+      - -agent=sip:1002@172.29.77.10
+      - -bot
+      - -bot-prefix=71
+      - -record
+      - -trusted-peers=${PBX_IP}/32
+      - -shards=2
+      - -log=debug
+      - -stats=2s
+      - -drain=3s
+      - -admin=${OUR_IP}:9100
+      - -register=/lab/regs.json
+      - -instance-file=/evidence/vbgw.instance
+      - -sbc-rules=/lab/sbc.json
+
+  sniffer:
+    command:
+      - tcpdump
+      - -i
+      - eth0
+      - -s
+      - "0"
+      - -n
+      - -U
+      - -w
+      - /evidence/capture.pcap
+      - "(host ${OUR_IP} and (udp port ${SIP_PORT} or tcp port 5091 or tcp port 5061 or udp port 5060)) or (host 172.29.77.21 and udp portrange ${RTP_MIN}-${RTP_MAX}) or icmp"

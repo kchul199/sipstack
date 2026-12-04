@@ -2,6 +2,20 @@
 
 원래 `docs/requirements.md`의 장 번호를 그대로 둔다. 목차는 [README.md](README.md).
 
+## 10-M6. M6 진행 현황 (2026-12-04, S1~S3)
+
+브랜치 `m6-s1`. 진행 기록은 `m6-sprints.md` 4장. D-48은 사용자 확정, D-49~D-55는 임시 적용이다.
+
+| 묶음 | 상태 |
+| --- | --- |
+| S1 F0 (M5 P2 10건) | ICE-018, ADM-011·012, REG-021·022, SBC-029·030, CDR-014·015, OPS-014 자동 시험 |
+| S1 F1·F2 (SOK, PRF) | SOK-001·002·008·009, PRF-001~003 자동 시험과 짧은 소크. SOK-003~007(24시간 소크)은 소크 장소(D-53)에서 실행 대기 |
+| S2 (IOP, CMP) | CMP-009·010, IOP-005. IOP-001~004(FreeSWITCH·SBC 랩)는 사용자 Mac에서 실행 대기 |
+| S3 (UAC, RSN, SDP, COD, VBG) | UAC-018·019, RSN-001~003, VBG-028~030, SDP-020·021, COD-007·009~011 자동 시험. COD-008(ITU 벡터) 대기 |
+| `reqcheck -strict` | 864건 중 833 연결. RSN 접두어를 켰다. 열린 31건(-skip): M5에서 이월된 21건, IOP-001~004, SOK-003~007, COD-008 |
+
+10-X장의 SOK은 M6에서 CI에 들어갔다. "요구사항 표에 아직 없는 RFC 기능" 가운데 G.722, multipart SDP, 3xx 다시 걸기는 M6 S3에서 구현했다.
+
 ## 10-M5. M5 진행 현황 (2026-12-04, S1~S5, 게이트 검수 반영)
 
 main 기준이다(S1~S5와 게이트 검수 수정은 merge됨). 진행 기록은 `m5-sprints.md` 11장. 게이트 에이전트 검수(G-01)의 P1 23건을 고쳤다(`review-m5.md`). 이때 TLS-019(TLS Contact는 `;transport=tls` 기본, `sips` 옵션, D-47 확정)와 REG-019(readyz는 첫 등록 성공까지)의 문구를 바꿨다.

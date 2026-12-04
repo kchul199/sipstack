@@ -208,11 +208,12 @@ func (h *bHandler) OnAnswered(c *ua.OutCall, d *ua.Dialog, resp *syntax.Message)
 	})
 }
 
-func (h *bHandler) OnFailed(_ *ua.OutCall, code int, reason string) {
+func (h *bHandler) OnFailed(c *ua.OutCall, code int, reason string) {
 	st := h.st
 	if st.ended {
 		return
 	}
+	st.q850 = c.Q850()
 	st.p.Set(st.p.B, Ended, reason, code)
 	switch {
 	case code == 0 || st.ringOut:
@@ -258,6 +259,9 @@ func (h *bHandler) OnEnded(c *ua.OutCall, reason string) {
 		return // a consultation call we dropped already
 	}
 	st.b = nil // over already
+	if d := st.bDlg; d != nil && d.PeerQ850 != 0 {
+		st.q850 = d.PeerQ850 // the callee's cause (RSN-002)
+	}
 	st.p.Set(st.p.B, Ended, reason, 0)
 	if st.xfer == xferAttended { // replaced at the agent during an attended transfer: wait for the REFER result
 		st.bDlg = nil

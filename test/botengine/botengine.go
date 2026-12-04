@@ -54,6 +54,7 @@ type Record struct {
 	Start     *vbg.Msg
 	FramesIn  int
 	FramesOut int
+	InBytes   int // size of the last audio frame from the gateway
 	Digits    string
 	Results   []*vbg.Msg
 	Marks     []*vbg.Msg
@@ -67,6 +68,7 @@ type View struct {
 	Transport           string
 	Start               *vbg.Msg
 	FramesIn, FramesOut int
+	InBytes             int
 	Digits              string
 	Results, Marks      []*vbg.Msg
 	End                 *vbg.Msg
@@ -78,7 +80,7 @@ type View struct {
 func (r *Record) Snapshot() View {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return View{Transport: r.Transport, Start: r.Start, FramesIn: r.FramesIn, FramesOut: r.FramesOut, Digits: r.Digits,
+	return View{Transport: r.Transport, Start: r.Start, FramesIn: r.FramesIn, FramesOut: r.FramesOut, InBytes: r.InBytes, Digits: r.Digits,
 		Results: append([]*vbg.Msg(nil), r.Results...), Marks: append([]*vbg.Msg(nil), r.Marks...), End: r.End, Shutdown: r.Shutdown, Other: r.Other}
 }
 
@@ -107,7 +109,7 @@ func (s *Sess) Send(m *vbg.Msg) error {
 	defer s.wmu.Unlock()
 	if m.Type == vbg.TAudio {
 		s.Rec.mu.Lock()
-		s.Rec.FramesOut += len(m.PCM) / vbg.FrameBytes
+		s.Rec.FramesOut += len(m.PCM) / (vbg.FrameBytes * rateOf(s.Rec.Start) / 8000)
 		s.Rec.mu.Unlock()
 	}
 	return s.send(m)
@@ -126,6 +128,7 @@ func (s *Sess) Recv() (*vbg.Msg, error) {
 		r.Start = m
 	case vbg.TAudio:
 		r.FramesIn++
+		r.InBytes = len(m.PCM)
 	case vbg.TDTMF:
 		r.Digits += m.Digit
 	case vbg.TTransferResult:
@@ -160,14 +163,25 @@ func (e *Engine) authorized(h string) bool {
 }
 
 // Beep is n ms of 440 Hz PCM at 8 kHz.
-func Beep(ms int) []byte {
-	n := ms * 8
-	n -= n % 160
+func Beep(ms int) []byte { return BeepAt(ms, 8000) }
+
+// BeepAt is Beep at a rate of 8000 or 16000 Hz (bot protocol v0.4).
+func BeepAt(ms, rate int) []byte {
+	n := ms * rate / 1000
+	n -= n % (rate / 50)
 	b := make([]byte, 2*n)
 	for i := 0; i < n; i++ {
-		binary.LittleEndian.PutUint16(b[2*i:], uint16(int16(8000*math.Sin(2*math.Pi*440*float64(i)/8000))))
+		binary.LittleEndian.PutUint16(b[2*i:], uint16(int16(8000*math.Sin(2*math.Pi*440*float64(i)/float64(rate)))))
 	}
 	return b
+}
+
+// rateOf is the audio rate a start asks for (8000 when it says nothing).
+func rateOf(m *vbg.Msg) int {
+	if m != nil && m.Audio != nil && m.Audio.Rate == 16000 {
+		return 16000
+	}
+	return 8000
 }
 
 // scripted is the default bot.
@@ -180,7 +194,8 @@ func (e *Engine) scripted(s *Sess) {
 	if beep == 0 {
 		beep = 500
 	}
-	_ = s.Send(&vbg.Msg{Type: vbg.TAudio, PCM: Beep(beep)})
+	rate := rateOf(m)
+	_ = s.Send(&vbg.Msg{Type: vbg.TAudio, PCM: BeepAt(beep, rate)})
 	for {
 		m, err := s.Recv()
 		if err != nil {
@@ -216,7 +231,7 @@ func (e *Engine) scripted(s *Sess) {
 				}
 				_ = s.Send(&vbg.Msg{Type: vbg.TTransfer, Target: e.Transfer, Mode: mode})
 			default: // say goodbye (a short beep here), then hang up
-				_ = s.Send(&vbg.Msg{Type: vbg.TAudio, PCM: Beep(300)})
+				_ = s.Send(&vbg.Msg{Type: vbg.TAudio, PCM: BeepAt(300, rate)})
 				go func() {
 					time.Sleep(400 * time.Millisecond)
 					_ = s.Send(&vbg.Msg{Type: vbg.THangup, Reason: "gateway shutdown"})

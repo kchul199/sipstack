@@ -49,6 +49,9 @@ type Config struct {
 	// Farewell is played by the farewell command before a drained call ends
 	// (8 kHz samples; nil: DefaultFarewell).
 	Farewell []int16
+	// BotRate is the bot's audio rate: 8000 (default) or 16000, which runs
+	// the call's media session at 16 kHz (VBG-030, D-54).
+	BotRate int
 }
 
 // Stats count what the server did (MCT-014).
@@ -115,6 +118,14 @@ func New(cfg Config) *Server {
 
 // Calls is the number of calls held.
 func (s *Server) Calls() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) }
+
+// PortsInUse is the number of RTP ports leased from the pool.
+func (s *Server) PortsInUse() int {
+	if s.cfg.Pool == nil {
+		return 0
+	}
+	return s.cfg.Pool.InUse()
+}
 
 // SetDraining refuses new calls (alloc answers draining, so the signalling
 // process puts them on another media process, MCT-012) or takes them again.
@@ -331,7 +342,7 @@ var callOps = map[string]func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error
 		if rec {
 			res.Record = x.id + ".wav"
 		}
-		s.release(x, a.Reason, a.SIPCode)
+		s.releaseQ(x, a.Reason, a.SIPCode, a.Q850)
 		return res, nil // the CDR's media quality (CDR-010)
 	},
 	mctl.OpShutdown: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // drain: the bot hears it should finish (vbgw-protocol.md 0.3)
@@ -362,7 +373,7 @@ var callOps = map[string]func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error
 		if pcm == nil {
 			pcm = DefaultFarewell()
 		}
-		x.fare.Store(&player{pcm: pcm})
+		x.fare.Store(&player{pcm: s.atRate(pcm)})
 		return mctl.FarewellResult{DurationMs: len(pcm) / 8}, nil
 	},
 	mctl.OpTransferResult: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // the result of the bot's transfer (VBG-006)
@@ -402,7 +413,7 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 	x.conn.Store(c)
 	s.calls[id] = x
 	s.mu.Unlock()
-	sess, err := media.New(media.Config{Pool: s.cfg.Pool, PT: 0, DTMFPT: 101, FillGaps: true,
+	sess, err := media.New(media.Config{Pool: s.cfg.Pool, PT: 0, DTMFPT: 101, FillGaps: true, Wide: s.wide(),
 		OnFrame: func(pcm []int16) { s.onFrame(x, pcm) },
 		OnDigit: func(d byte) {
 			if b := x.bot.Load(); b != nil {
@@ -523,7 +534,7 @@ func (s *Server) openBot(x *call, a *mctl.BotArgs) *mctl.Error {
 		a.Direction = "inbound"
 	}
 	st := &vbg.Msg{SessionID: x.id, Direction: a.Direction, From: a.From, To: a.To, CallerIDSource: a.CallerIDSource,
-		Privacy: a.Privacy, Headers: a.Headers}
+		Privacy: a.Privacy, Headers: a.Headers, DivertedFrom: a.DivertedFrom, DiversionWhy: a.DiversionWhy, Audio: s.botAudio()}
 	b, err := vbg.Open(context.Background(), s.cfg.Bot, st, func(e vbg.Event) { s.botEvent(x, e) })
 	if err != nil {
 		code := mctl.ErrBotUnavailable
@@ -609,9 +620,10 @@ func (s *Server) onFrame(x *call, pcm []int16) {
 	}
 	n := int(x.frames.Add(1))
 	if n <= s.cfg.Tone {
-		f := make([]int16, media.FrameSamples)
+		fs, rate := s.frame(), float64(s.frame()*50)
+		f := make([]int16, fs)
 		for i := range f {
-			f[i] = int16(8000 * math.Sin(2*math.Pi*440*float64((n-1)*media.FrameSamples+i)/8000))
+			f[i] = int16(8000 * math.Sin(2*math.Pi*440*float64((n-1)*fs+i)/rate))
 		}
 		_ = x.s.Send(f)
 		return
@@ -742,7 +754,10 @@ func (s *Server) unbridgeLocked(x *call) {
 	x.relay, x.peer = nil, nil
 }
 
-func (s *Server) release(x *call, reason string, code int) {
+func (s *Server) release(x *call, reason string, code int) { s.releaseQ(x, reason, code, 0) }
+
+// releaseQ is release with the peer's Q.850 cause for the bot's end (RSN-003).
+func (s *Server) releaseQ(x *call, reason string, code, q850 int) {
 	s.mu.Lock()
 	if s.calls[x.id] != x {
 		s.mu.Unlock()
@@ -753,7 +768,7 @@ func (s *Server) release(x *call, reason string, code int) {
 	sess, lease := x.s, x.lease
 	s.mu.Unlock()
 	if b := x.bot.Swap(nil); b != nil {
-		b.End(reason, code) // the bot hears why (VBG-007)
+		b.EndQ(reason, code, q850) // the bot hears why (VBG-007, RSN-003)
 	}
 	close(x.quit)
 	if lease != nil {
@@ -775,7 +790,7 @@ func (s *Server) release(x *call, reason string, code int) {
 		s.Stats.SRTPKeyLimit.Add(st.SRTPKeyLimit.Load())
 		s.Stats.SRTPKeyWarn.Add(st.SRTPKeyWarn.Load())
 		if p := x.fare.Load(); p != nil {
-			s.Stats.FarewellFrames.Add(uint64(p.played() / media.FrameSamples))
+			s.Stats.FarewellFrames.Add(uint64(p.played() / s.frame()))
 		}
 		_ = sess.Close()
 	}
@@ -866,4 +881,33 @@ func applyICE(x *call, a *mctl.ICEArgs) {
 		x.s.SetICE(media.NewICE(a.LocalUfrag, a.LocalPwd, a.RemoteUfrag, a.RemotePwd))
 	}
 	x.s.SetRTCPMux(a.RTCPMux)
+}
+
+func (s *Server) wide() bool { return s.cfg.BotRate == 16000 }
+
+// frame is the session's frame: 20 ms at the bot's rate.
+func (s *Server) frame() int {
+	if s.wide() {
+		return media.WideSamples
+	}
+	return media.FrameSamples
+}
+
+func (s *Server) botAudio() *vbg.AudioFormat {
+	a := vbg.DefaultAudio
+	if s.wide() {
+		a = vbg.WideAudio
+	}
+	return &a
+}
+
+// atRate brings an 8 kHz prompt to the session's rate.
+func (s *Server) atRate(pcm []int16) []int16 {
+	if !s.wide() {
+		return pcm
+	}
+	var u media.Up2
+	out := make([]int16, 2*len(pcm))
+	u.Process(out, pcm)
+	return out
 }

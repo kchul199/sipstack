@@ -48,6 +48,7 @@ type Dialog struct {
 	RemoteTarget syntax.URI // the peer's Contact (DLG-007)
 	RouteSet     []string   // Record-Route, in the order of DLG-006
 	ByeReason    string     // a Reason header value for our BYE (RFC 3326), e.g. a gateway shutdown
+	PeerQ850     int        // the Q.850 cause of the peer's BYE (RFC 3326, RSN-001), 0 without one
 	Peer         transport.Addr
 	LocalURI     string // our header value (To on the UAS side, From on the UAC side), with tag
 	RemoteURI    string // the peer's header value

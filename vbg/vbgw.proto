@@ -37,7 +37,7 @@ message BotMessage {
 
 message AudioFormat {
   string encoding = 1; // "pcm16le"
-  uint32 rate = 2;     // 8000
+  uint32 rate = 2;     // 8000, or 16000 (0.4)
   uint32 channels = 3; // 1
   uint32 frame_ms = 4; // 20
 }
@@ -51,11 +51,14 @@ message Start {
   bool privacy = 6;
   AudioFormat audio = 7;
   map<string, string> headers = 8;
-  string version = 9;          // "0.3" (0.1, 0.2 still understood)
+  string version = 9;          // "0.4" (0.1 to 0.3 still understood)
+  string diverted_from = 10;   // 0.4: where a diverted call was headed
+  string diversion_reason = 11; // 0.4: why (Diversion reason, History-Info cause)
 }
 
-// 320 bytes per 20 ms frame. Gateway to bot: exactly one frame. Bot to
-// gateway: a multiple of 320 bytes, at most 16000.
+// One 20 ms frame is 320 bytes at 8 kHz, 640 at 16 kHz (start.audio.rate).
+// Gateway to bot: exactly one frame. Bot to gateway: a multiple of the
+// frame, at most 16000 bytes.
 message Audio {
   bytes pcm = 1;
 }
@@ -96,6 +99,7 @@ message Hangup {
 message End {
   string reason = 1;
   uint32 sip_code = 2;
+  uint32 q850 = 3; // 0.4: the peer's Q.850 cause (RFC 3326), 0 when none
 }
 
 // 0.3: the gateway is stopping (drain). The bot should finish the call (say

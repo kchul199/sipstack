@@ -26,7 +26,15 @@ type ICE struct {
 	lastCheck               time.Time
 	Checks, BadAuth, Nomins uint64 // under mu
 	RoleConflicts, Unknown  uint64
+	Muted                   uint64 // error answers not sent: over errPerSec (ICE-018)
+	errSec                  int64  // the second errSent counts in
+	errSent                 int    // error answers sent in errSec
 }
+
+// errPerSec bounds the error answers to failed checks: a spoofed flood gets
+// a few answers a second and then none (ICE-018, security review S7). Each
+// stays as small as the request, RFC 8489 §9.1.3 still holds for a real peer.
+const errPerSec = 5
 
 // NewICE is an agent with our credentials and the peer's.
 func NewICE(localUfrag, localPwd, remoteUfrag, remotePwd string) *ICE {
@@ -78,6 +86,14 @@ func (a *ICE) Handle(b []byte, src netip.AddrPort, now time.Time) (resp []byte, 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	fail := func(code int, reason string, integrity bool) []byte {
+		if s := now.Unix(); s != a.errSec {
+			a.errSec, a.errSent = s, 0
+		}
+		if a.errSent >= errPerSec {
+			a.Muted++
+			return nil
+		}
+		a.errSent++
 		w := stun.New(stun.BindingError, m.TxID).ErrorCode(code, reason)
 		if integrity {
 			w.Integrity([]byte(a.localPwd))
@@ -89,6 +105,9 @@ func (a *ICE) Handle(b []byte, src netip.AddrPort, now time.Time) (resp []byte, 
 		v := make([]byte, 0, 2*len(u))
 		for _, t := range u {
 			v = append(v, byte(t>>8), byte(t))
+		}
+		if fail(420, "", false) == nil { // counts against the same bound
+			return nil, false
 		}
 		w := stun.New(stun.BindingError, m.TxID).ErrorCode(420, "Unknown Attribute").Add(stun.AttrUnknownAttrs, v)
 		return w.Fingerprint().Bytes(), false

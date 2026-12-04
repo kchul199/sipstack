@@ -17,6 +17,9 @@ func gwSamples() []*Msg {
 		{Type: TMark, Name: "m1", Cleared: true},
 		{Type: TTransferResult, OK: true, SIPCode: 200, Reason: "ok"},
 		{Type: TEnd, Reason: "caller_hangup"},
+		{Type: TEnd, Reason: "caller_hangup", Q850: 16}, // v0.4 (RSN-003)
+		{Type: TStart, SessionID: "c-3-2", Direction: "inbound", To: "1588", DivertedFrom: "0215552000", DiversionWhy: "no-answer", // v0.4 (VBG-028)
+			Audio: &AudioFormat{Encoding: "pcm16le", Rate: 16000, Channels: 1, FrameMs: 20}, Version: Version},
 		{Type: TShutdown, DeadlineMs: 60000, Reason: "gateway_shutdown"},
 	}
 }
@@ -32,7 +35,7 @@ func botSamples() []*Msg {
 	}
 }
 
-// req: VBG-024, VBG-005
+// req: VBG-024, VBG-005, VBG-028, RSN-003
 func TestProtoRoundTrip(t *testing.T) {
 	for _, m := range gwSamples() {
 		b, err := EncodeGateway(m)

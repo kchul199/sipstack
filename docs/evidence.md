@@ -16,3 +16,6 @@
 | HAA-008 | 문서 `operations-vbgw.md`(드레인·재시작·앞단 구성·잃는 것) | 12/02 |
 | ANC-014 | 랩 VBGW 20261202-171425: 상담사 브리지 녹취 2개, 사용자가 들어 확인(왼쪽 고객, 오른쪽 상담사) | 12/02 |
 | CDR-013 | CI 스모크 `vbgw_bot.py`(WS·gRPC 두 실행): 실행마다 CDR 1줄, 원인 caller_bye·bot_hangup, 번호 가림, 미디어 품질 채움 | 12/03 |
+| PRF-002 | 문서 `sizing.md` "M6: 호당 실측"(측정 환경·표·해석, `test/perf/measure.sh` 결과 50·100·200·400호) | 12/04 |
+| IOP-005 | 문서 `docs/interop.md`(장비 × 기능 표, 근거 증빙과 랩 장) | 12/04 |
+| CMP-010 | 문서 `operations-vbgw.md` 1-3장(내장 프로파일 세 개, 새 장비 프로파일 작성법), `docs/interop.md` 2장 | 12/04 |

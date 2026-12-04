@@ -118,6 +118,7 @@ type state struct {
 	aDlg       *ua.Dialog
 	b          *ua.OutCall
 	bDlg       *ua.Dialog
+	q850       int // Q.850 cause of the B leg's failure (RSN-002)
 	midA, midB string
 	negA, negB *sdp.Negotiator
 	capsA      sdp.Caps
@@ -161,6 +162,17 @@ func (st *state) bridging() bool { return st.xfer != xferNone }
 // answered says whether the caller's side is connected: our A dialog, or a
 // new one that replaced it on another shard.
 func (st *state) answered() bool { return st.aDlg != nil || st.aRemote != "" }
+
+// peerQ850 is the Q.850 cause a peer gave for the end (RFC 3326, RSN-002):
+// the caller's BYE, the callee's BYE, or the B leg's failure.
+func (st *state) peerQ850() int {
+	for _, d := range []*ua.Dialog{st.aDlg, st.bDlg} {
+		if d != nil && d.PeerQ850 != 0 {
+			return d.PeerQ850
+		}
+	}
+	return st.q850
+}
 
 // New builds the B2BUA of one shard.
 func New(cfg Config) *B2B {
@@ -282,7 +294,7 @@ func streamOf(s *sdp.Session) (stream, bool) {
 				if out.dtmf == 0 {
 					out.dtmf = uint8(cd.PT)
 				}
-			case out.pt == 255 && (strings.EqualFold(cd.Name, "PCMU") || strings.EqualFold(cd.Name, "PCMA")):
+			case out.pt == 255 && (strings.EqualFold(cd.Name, "PCMU") || strings.EqualFold(cd.Name, "PCMA") || strings.EqualFold(cd.Name, "G722")):
 				out.pt = uint8(cd.PT)
 			}
 		}
@@ -316,7 +328,10 @@ func trunkCodecs(t *sbc.Trunk) []sdp.Codec {
 	}
 	have := map[string]sdp.Codec{}
 	var names []string
-	for _, c := range []sdp.Codec{sdp.PCMU, sdp.PCMA} {
+	for _, c := range []sdp.Codec{sdp.PCMU, sdp.PCMA, sdp.G722} {
+		if c.Name == sdp.G722.Name && !t.CodecListed(c.Name) {
+			continue // G.722 only where the trunk names it (COD-009): 8 kHz stays the default
+		}
 		if t.CodecAllowed(c.Name) {
 			have[c.Name] = c
 			names = append(names, c.Name)

@@ -246,6 +246,9 @@ func (b *B2B) OnTerminated(d *ua.Dialog, reason string) {
 	if p, _ := b.Table.Find(d.ID.CallID); p != nil {
 		if st := b.st[p]; st != nil && st.aDlg == d {
 			st.aDlg = nil // already over
+			if d.PeerQ850 != 0 {
+				st.q850 = d.PeerQ850 // the caller's cause outlives the dialog (RSN-002)
+			}
 			if st.moving || st.aRemote != "" {
 				return // replaced (RFC 3891): the call goes on with the new A leg
 			}
@@ -285,6 +288,7 @@ func (b *B2B) answerBot(st *state, callID string) {
 	if id.Source == ua.IDPAISIP || id.Source == ua.IDPAITel {
 		bot.CallerIDSource = "pai"
 	}
+	bot.DivertedFrom, bot.DiversionWhy = diversionOf(st.a.Req) // VBG-028
 	b.cfg.Media.Start(st.midA, sa.params(), "bot", bot, func(err error) {
 		b.post(callID, func() {
 			if st.ended {

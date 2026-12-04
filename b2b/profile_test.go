@@ -7,6 +7,7 @@ import (
 
 	"sipstack/mctl"
 	"sipstack/sbc"
+	"sipstack/sdp"
 	"sipstack/syntax"
 	"sipstack/ua"
 )
@@ -133,5 +134,74 @@ func TestRPIDOnlyAsserted(t *testing.T) {
 	}
 	if v := rpid(inv("P-Asserted-Identity: <tel:+15550100>\r\n")); v != "<tel:+15550100>;party=calling;screen=yes;privacy=off" {
 		t.Fatalf("RPID from PAI: %q", v)
+	}
+}
+
+// The freeswitch profile on the B leg: 100rel and the session timer like
+// asterisk, the caller in PAI only (no Remote-Party-ID) (CMP-009).
+// req: CMP-009
+func TestFreeSWITCHProfileOnBLeg(t *testing.T) {
+	g := newB2BWith(t, true, 0, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "freeswitch"}]}`)
+	})
+	_, bInv, _, _ := g.connect(t)
+	for _, want := range []string{"Supported: 100rel", "Session-Expires: 1800;refresher=uac", "Min-SE: 90", "P-Asserted-Identity: <tel:+15550100>"} {
+		if !strings.Contains(bInv, want) {
+			t.Fatalf("freeswitch B leg without %q:\n%s", want, bInv)
+		}
+	}
+	if strings.Contains(bInv, "Remote-Party-ID") {
+		t.Fatalf("freeswitch B leg with RPID:\n%s", bInv)
+	}
+}
+
+// Where a diverted call was headed and why: Diversion's last entry, else
+// History-Info's first with the cause of the next (VBG-028).
+// req: VBG-028
+func TestDiversionOf(t *testing.T) {
+	m := func(h string) *syntax.Message {
+		msg, err := syntax.ParseMessage([]byte("INVITE sip:bot@x SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.9;branch=z9hG4bKd\r\nMax-Forwards: 70\r\n"+
+			"From: <sip:a@x>;tag=f\r\nTo: <sip:bot@x>\r\nCall-ID: d@x\r\nCSeq: 1 INVITE\r\n"+h+"Content-Length: 0\r\n\r\n"), syntax.DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	for _, c := range []struct{ h, from, why string }{
+		{"Diversion: <sip:0215551000@pbx>;reason=no-answer, <sip:0215552000@pbx>;reason=unconditional\r\n", "0215552000", "unconditional"},
+		{"History-Info: <sip:0215553000@pbx>;index=1, <sip:bot@x;cause=302>;index=1.1\r\n", "0215553000", "302"},
+		{"History-Info: <sip:bot@x>;index=1\r\n", "", ""},
+		{"", "", ""},
+	} {
+		if f, w := diversionOf(m(c.h)); f != c.from || w != c.why {
+			t.Errorf("%q: %q %q, want %q %q", c.h, f, w, c.from, c.why)
+		}
+	}
+}
+
+// G.722 is offered only where the trunk lists it, in the profile's order
+// (COD-009, D-54).
+// req: COD-009
+func TestTrunkCodecsG722(t *testing.T) {
+	names := func(cs []sdp.Codec) string {
+		var s []string
+		for _, c := range cs {
+			s = append(s, c.Name)
+		}
+		return strings.Join(s, ",")
+	}
+	for _, c := range []struct {
+		t    *sbc.Trunk
+		want string
+	}{
+		{&sbc.Trunk{}, ""},
+		{&sbc.Trunk{Prof: sbc.FreeSWITCH}, "PCMU,PCMA"},
+		{&sbc.Trunk{Codecs: []string{"G722", "PCMA"}}, "PCMA,G722"},
+		{&sbc.Trunk{Codecs: []string{"G722", "PCMA"}, Prof: sbc.FreeSWITCH}, "PCMA,G722"},
+		{&sbc.Trunk{Codecs: []string{"G722"}}, "G722"},
+	} {
+		if got := names(trunkCodecs(c.t)); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.t.Codecs, got, c.want)
+		}
 	}
 }

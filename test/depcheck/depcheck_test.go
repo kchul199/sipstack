@@ -25,9 +25,10 @@ var allowed = map[string][]string{
 	"sipstack/internal/certs":          {},
 	"sipstack/internal/certs/certtest": {},
 	"sipstack/internal/tlsflag":        {"sipstack/internal/certs", "sipstack/transport"},
-	"sipstack/obs":                     {"sipstack/syntax"},
+	"sipstack/obs":                     {"sipstack/syntax", "sipstack/internal/rtmetrics"},
 	// test tools: sipsim must stay independent of the stack (it checks the stack from outside)
 	"sipstack/tools/sipsim": {},
+	"sipstack/tools/soak":   {},
 	"sipstack/tools/mkcert": {},
 	"sipstack/cmd/echouas": {
 		"sipstack/syntax", "sipstack/transport", "sipstack/transaction", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/ua",
@@ -45,13 +46,14 @@ var allowed = map[string][]string{
 	"sipstack/vbg/grpc":       {},
 	"sipstack/vbg":            {"sipstack/vbg/pb", "sipstack/vbg/ws", "sipstack/vbg/grpc"},
 	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc", "sipstack/cdr", "sipstack/internal/adminapi", "sipstack/auth"},
-	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg", "sipstack/internal/certs", "sipstack/srtp"},
+	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg", "sipstack/internal/certs", "sipstack/srtp", "sipstack/internal/rtmetrics"},
 	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl", "sipstack/sbc", "sipstack/cdr", "sipstack/obs"},
 	// records: obs for the masking rules only
-	"sipstack/cdr":               {"sipstack/obs"},
-	"sipstack/internal/adminapi": {"sipstack/obs"},
-	"sipstack/internal/wsframe":  {},
-	"sipstack/stun":              {},
+	"sipstack/cdr":                {"sipstack/obs"},
+	"sipstack/internal/adminapi":  {"sipstack/obs", "sipstack/internal/certs"},
+	"sipstack/internal/wsframe":   {},
+	"sipstack/internal/rtmetrics": {},
+	"sipstack/stun":               {},
 	// the proxy is a transaction user of its own: no UA code (design chapter 3)
 	"sipstack/proxy":        {"sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/resolve", "sipstack/internal/shard", "sipstack/obs", "sipstack/sbc"},
 	"sipstack/cmd/sipproxy": {"sipstack/proxy", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sbc", "sipstack/internal/adminapi"},
@@ -103,7 +105,7 @@ func TestPackageDependencies(t *testing.T) {
 // links no RTP or bot code, vbgw-media no SIP code (D-24). vbgw-media is
 // checked against an allow list, so a new dependency cannot slip in
 // (design review D7).
-// req: MCT-001
+// req: MCT-001, OPS-014
 func TestProcessSplit(t *testing.T) {
 	deps := func(bin string) []string {
 		out, err := exec.Command("go", "list", "-deps", bin).Output()
@@ -118,7 +120,7 @@ func TestProcessSplit(t *testing.T) {
 		}
 		return mod
 	}
-	mediaOK := map[string]bool{"sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true, "sipstack/stun": true,
+	mediaOK := map[string]bool{"sipstack/internal/rtmetrics": true, "sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true, "sipstack/stun": true,
 		"sipstack/internal/wsframe": true, // framing only, no SIP (WSK-012)
 		"sipstack/vbg":              true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
 	for _, d := range deps("sipstack/cmd/vbgw-media") {
@@ -126,11 +128,17 @@ func TestProcessSplit(t *testing.T) {
 			t.Errorf("sipstack/cmd/vbgw-media links %s (allowed: media, mediasrv, mctl, vbg, srtp, stun, internal/certs, internal/wsframe)", d)
 		}
 	}
+	// vbgw is checked against an allow list too, so media code such as srtp
+	// cannot come in through a shared package (OPS-014, design review D9).
+	// stun is here for SIP keepalives (OUT-004), wsframe for SIP over WS.
+	sigOK := map[string]bool{}
+	for _, p := range []string{"auth", "syntax", "obs", "cdr", "internal/clock", "internal/shard", "mctl", "sbc", "sdp", "resolve",
+		"internal/certs", "internal/wsframe", "internal/rtmetrics", "stun", "transport", "transaction", "ua", "b2b", "internal/adminapi", "internal/tlsflag"} {
+		sigOK["sipstack/"+p] = true
+	}
 	for _, d := range deps("sipstack/cmd/vbgw") {
-		for _, b := range []string{"sipstack/media", "sipstack/mediasrv", "sipstack/vbg", "sipstack/bot"} {
-			if d == b || strings.HasPrefix(d, b+"/") {
-				t.Errorf("sipstack/cmd/vbgw links %s", d)
-			}
+		if !sigOK[d] {
+			t.Errorf("sipstack/cmd/vbgw links %s, which is not on its allow list", d)
 		}
 	}
 }

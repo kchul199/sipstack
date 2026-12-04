@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -149,5 +151,30 @@ func TestRegistrationReadiness(t *testing.T) {
 	c, err := regConfig(regEntry{Registrar: "sip:pbx", AOR: "sip:1@pbx", NextHop: "127.0.0.1:5060", Transport: "tcp"}, 1, "sip:x@1.2.3.4")
 	if err != nil || c.RegID != 2 || c.Name != "reg2" || c.NextHop.Remote.String() != "127.0.0.1:5060" {
 		t.Fatal(c, err)
+	}
+}
+
+// Registration names are unique (REG-021, service review V11).
+// req: REG-021
+func TestUniqueRegName(t *testing.T) {
+	seen := map[string]bool{}
+	if uniqueName(seen, "pbx") != nil || uniqueName(seen, "pbx2") != nil || uniqueName(seen, "pbx") == nil {
+		t.Fatal("duplicate name not refused")
+	}
+}
+
+// SIGTERM with a drain removes the bindings before the drain; SIGINT and
+// -drain 0 end the calls without either (REG-022, F9).
+// req: REG-022
+func TestStopCallsOrder(t *testing.T) {
+	var got []string
+	unreg := func() { got = append(got, "unregister") }
+	drain := func() { got = append(got, "drain") }
+	end := func() int { got = append(got, "end"); return 0 }
+	stopCalls(syscall.SIGTERM, time.Minute, unreg, drain, end)
+	stopCalls(os.Interrupt, time.Minute, unreg, drain, end)
+	stopCalls(syscall.SIGTERM, 0, unreg, drain, end)
+	if fmt.Sprint(got) != "[unregister drain end end]" {
+		t.Fatal(got)
 	}
 }

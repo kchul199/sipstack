@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 
+	"sipstack/internal/certs"
 	"sipstack/obs"
 )
 
@@ -40,7 +41,8 @@ func (f Flags) TLSConfig() (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin TLS: %w", err)
 	}
-	c := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	c := certs.Base() // TLS 1.2+ with AEAD suites only, as SIP TLS (ADM-011, security review S10)
+	c.Certificates = []tls.Certificate{pair}
 	if f.ClientCA != "" {
 		b, err := os.ReadFile(f.ClientCA) //nolint:gosec // G304: the operator names the CA file
 		if err != nil {

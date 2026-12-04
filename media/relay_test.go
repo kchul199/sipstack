@@ -109,7 +109,7 @@ func TestRelayTranscodes(t *testing.T) {
 	if g.r.Stats.Transcoded[0].Load() != 1 {
 		t.Fatal("not counted")
 	}
-	if _, err := Bridge(g.a, newSess(t, pool(t, 1), netip.MustParseAddrPort("127.0.0.1:9"), func(c *Config) { c.PT = 9 })); err != ErrCodec {
+	if _, err := Bridge(g.a, newSess(t, pool(t, 1), netip.MustParseAddrPort("127.0.0.1:9"), func(c *Config) { c.PT = 18 })); err != ErrCodec {
 		t.Fatalf("G.722 bridged: %v", err)
 	}
 }
