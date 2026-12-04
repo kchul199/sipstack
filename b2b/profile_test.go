@@ -79,7 +79,10 @@ func TestInfoDTMF(t *testing.T) {
 		g := newB2BWith(t, true, 0, func(cf *Config) {
 			cf.SBC = sbcEngine(t, `{"profiles": {"p": {"dtmf": "`+c.dtmf+`"}}, "trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "p"}]}`)
 		})
-		_, _, ok, _ := g.connect(t)
+		_, bInv, ok, _ := g.connect(t)
+		if strings.Contains(bInv, "telephone-event") == c.info { // an info trunk is not offered RFC 4733 too (review F13)
+			t.Fatalf("dtmf %s: B offer:\n%s", c.dtmf, bInv)
+		}
 		g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), infoReq(g, 5, toTag(ok), "application/dtmf-relay", "Signal=11\r\n"))
 		recv(t, g.caller, "SIP/2.0 200")
 		if c.info {

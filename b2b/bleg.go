@@ -56,8 +56,9 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 			if bt != nil { // outbound policy of the B leg's trunk (SBC-007, SBC-008, SBC-013)
 				applyProfile(&o, sbc.ProfileOf(bt), st.a.Req) // the trunk's equipment (F10)
 				o.Headers = b.cfg.SBC.StripOutPairs(bt, o.Headers)
-				o.Edit = func(m *syntax.Message) {
-					st.numbers = append(st.numbers, b.cfg.SBC.Translate(bt, sbc.Out, m)...)
+				base := len(st.numbers)
+				o.Edit = func(m *syntax.Message) { // runs again for each retry: the changes are set, not added (review D7, F10)
+					st.numbers = append(st.numbers[:base:base], b.cfg.SBC.Translate(bt, sbc.Out, m)...)
 					b.cfg.SBC.StripOut(bt, m)
 				}
 			}
@@ -244,6 +245,8 @@ func aStatus(code int) int {
 	case 401, 407:
 		return 403
 	case 503:
+		return 500
+	case 420, 421: // about extensions we asked of B, not of A (review F7)
 		return 500
 	}
 	return code

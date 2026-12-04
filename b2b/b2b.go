@@ -221,6 +221,9 @@ func (b *B2B) caps(t *sbc.Trunk, addr netip.Addr, port int) sdp.Caps {
 			c.SRTP = p
 		}
 		c.Codec = trunkCodecs(t)
+		if sbc.ProfileOf(t).DTMF == "info" { // digits come and go as INFO: not twice (review F13)
+			c.TelephoneEvent = 0
+		}
 	}
 	if c.SRTP != sdp.SRTPOff {
 		c.SRTPKey = make([]byte, sdp.SRTPKeyLen)

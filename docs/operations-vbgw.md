@@ -89,7 +89,7 @@
 | `-record-min-free` | vbgw-media | 1 GiB | 이 아래면 새 녹취를 시작하지 않는다 |
 | `-transfer-to` | vbgw | 없음 | 봇 전환 대상 호스트(고객 쪽, `-agent`, `-bot-lost`, `-bot-hangup` 호스트는 자동으로 허용) |
 | `-bot-lost`, `-bot-hangup` | vbgw | 없음(BYE) | 봇 엔진을 잃었을 때, 봇이 끊었을 때 고객을 넘길 상담사 URI |
-| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다(인증 없음) |
+| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다. `/healthz`·`/readyz`·`/metrics`는 인증 없음, 관리 경로는 토큰(1-2장) |
 | `-drain`, `-drain-soft`, `-drain-agent` | vbgw | 120 s, 60 s, 5 min | 2장 |
 | `-drain` | vbgw-media | 6 min | vbgw `-drain-agent`보다 길게 |
 | `-tls-listen`, `-tls-cert`, `-tls-key`, `-tls-ca` | vbgw, sipproxy | 없음(TLS 끔) | SIP over TLS(M5 F1). 인증서는 PEM, SIGHUP 으로 재시작 없이 다시 읽는다. 상대 인증서는 RFC 5922 로 확인한다(SAN의 SIP URI, 그다음 DNS 이름, 와일드카드는 `-tls-allow-wildcard` 일 때만) |
