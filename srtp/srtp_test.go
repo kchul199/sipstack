@@ -325,3 +325,26 @@ func BenchmarkProtectUnprotect(b *testing.B) {
 		}
 	}
 }
+
+// Forged packets of many SSRCs do not take the receive table: only an
+// authenticated packet makes an SSRC known (SRT-006).
+// req: SRT-006
+func TestForgedSSRCsDoNotFillTable(t *testing.T) {
+	tx, rx := pair(t, AESCM128HMACSHA180)
+	for i := uint32(0); i < 2*MaxStreams; i++ {
+		tx, _ := New(AESCM128HMACSHA180, master()) // a sender per SSRC: its own table has a limit too
+		forged, _ := tx.ProtectRTP(nil, rtp(1, 1000+i, "x"))
+		forged[len(forged)-1] ^= 1
+		if _, err := rx.UnprotectRTP(nil, forged); !errors.Is(err, ErrAuth) {
+			t.Fatalf("forged %d: %v", i, err)
+		}
+		rtcp := []byte{0x80, 200, 0, 1, 0, 0, 0x10, byte(i)}
+		f2, _ := tx.ProtectRTCP(nil, rtcp)
+		f2[len(f2)-1] ^= 1
+		_, _ = rx.UnprotectRTCP(nil, f2)
+	}
+	good, _ := tx.ProtectRTP(nil, rtp(1, 7, "voice"))
+	if _, err := rx.UnprotectRTP(nil, good); err != nil {
+		t.Fatalf("real SSRC refused after forgeries: %v", err)
+	}
+}

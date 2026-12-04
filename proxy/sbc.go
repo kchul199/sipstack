@@ -15,8 +15,12 @@ import (
 // sbcIn runs the SBC on a request from src (SBC-001..006, SBC-010): an
 // initial INVITE is admitted or refused (refused is the answer to send) and
 // gets the trunk's inbound header and number rules; other requests from a
-// trunk get its header rules. release is never nil.
-func (p *Proxy) sbcIn(tx transaction.ServerTx, src netip.Addr, req *syntax.Message) (*sbc.Trunk, func(), *syntax.Message) {
+// trunk get its header rules. A source of no trunk may only send what
+// belongs to a dialog through us (our Route was on it: routed), ACK and
+// CANCEL; and an INVITE that names a dialog but did not come through our
+// Route is admitted like a new one, so a forged To tag does not skip
+// admission (review S3). release is never nil.
+func (p *Proxy) sbcIn(tx transaction.ServerTx, src netip.Addr, req *syntax.Message, routed bool) (*sbc.Trunk, func(), *syntax.Message) {
 	none := func() {}
 	e := p.cfg.SBC
 	if !e.Enabled() {
@@ -28,8 +32,16 @@ func (p *Proxy) sbcIn(tx transaction.ServerTx, src netip.Addr, req *syntax.Messa
 		name = peer.Name // the verified client certificate domain (TLS-016)
 	}
 	to, _ := req.To()
-	if req.Method != "INVITE" || to.Tag() != "" {
+	inDialog := to.Tag() != "" && routed
+	if req.Method != "INVITE" || inDialog {
 		t := e.Rules().Match(src, name)
+		if t == nil && !inDialog && req.Method != "ACK" && req.Method != "CANCEL" {
+			d := e.Admit(src, name, "", time.Now()) // counted as a refusal of no trunk
+			if d.Release != nil {
+				d.Release()
+			}
+			return nil, none, p.local(req, 403)
+		}
 		e.NormalizeIn(t, req)
 		return t, none, nil
 	}
@@ -73,7 +85,7 @@ func (p *Proxy) sbcOut(req *syntax.Message, dst netip.AddrPort) {
 // ours on top; responses get the rest back from the server transaction),
 // headers that name inner hosts go, and an initial request's Record-Route
 // entries are sealed into a token for our own entry.
-func (p *Proxy) hideOut(req *syntax.Message) string {
+func (p *Proxy) hideOut(req *syntax.Message, inner []string) string {
 	req.Headers.Del("Via")
 	for _, h := range sbc.HiddenHeaders {
 		req.Headers.Del(h)
@@ -81,12 +93,12 @@ func (p *Proxy) hideOut(req *syntax.Message) string {
 	if !p.cfg.RecordRoute || !recordRoutes(req) {
 		return ""
 	}
-	rr := req.Headers.Values("Record-Route")
+	rr := append(inner, req.Headers.Values("Record-Route")...)
 	if len(rr) == 0 {
 		return ""
 	}
 	req.Headers.Del("Record-Route")
-	return p.seal.Seal(rr)
+	return p.seal.Seal(rr) // inner first: a response gets [out, inner, upstream...]
 }
 
 // hideIn puts the hidden topology back on a response going up: the Vias of
@@ -168,4 +180,23 @@ func (p *Proxy) upward(c *rctx, resp *syntax.Message) bool {
 		p.cfg.SBC.StripOut(c.trunk, resp)
 	}
 	return true
+}
+
+// changedParties gives the caller's From and To header values (To without a
+// tag: the request has none) where the SBC's rules changed them, else "".
+func changedParties(in, req *syntax.Message) (from, to string) {
+	if a, _ := in.Headers.Get("From"); a != first(req, "From") {
+		from = a
+	}
+	if a, _ := in.Headers.Get("To"); a != first(req, "To") {
+		if t, err := in.To(); err == nil && t.Tag() == "" {
+			to = a
+		}
+	}
+	return from, to
+}
+
+func first(m *syntax.Message, name string) string {
+	v, _ := m.Headers.Get(name)
+	return v
 }

@@ -160,4 +160,10 @@ func TestStripPAI(t *testing.T) {
 	if m.Headers.Count("P-Asserted-Identity") != 0 {
 		t.Fatal("kept toward an untrusted hop")
 	}
+	// Remote-Party-ID is an assertion too (design review D5)
+	m = reqWith(t, "Remote-Party-ID: <tel:+15550050>;party=calling;screen=yes\r\n")
+	StripPAI(m, netip.MustParseAddrPort("192.0.2.1:5060"), trust)
+	if m.Headers.Count("Remote-Party-ID") != 0 {
+		t.Fatal("RPID kept toward an untrusted hop")
+	}
 }

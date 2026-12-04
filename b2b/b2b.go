@@ -221,6 +221,9 @@ func (b *B2B) caps(t *sbc.Trunk, addr netip.Addr, port int) sdp.Caps {
 			c.SRTP = p
 		}
 		c.Codec = trunkCodecs(t)
+		if sbc.ProfileOf(t).DTMF == "info" { // digits come and go as INFO: not twice (review F13)
+			c.TelephoneEvent = 0
+		}
 	}
 	if c.SRTP != sdp.SRTPOff {
 		c.SRTPKey = make([]byte, sdp.SRTPKeyLen)
@@ -375,7 +378,9 @@ func (b *B2B) admit(c *ua.Call, st *state) bool {
 		b.emitRefused(c, 488, cdr.Refused, "policy: "+sbc.ReasonCodecs, d.Trunk, nil)
 		return false
 	}
-	e.NormalizeIn(d.Trunk, c.Req)
-	st.numbers = e.Translate(d.Trunk, sbc.In, c.Req)
+	c.Rewrite(func(m *syntax.Message) { // the caller's own dialog keeps what it sent (review F2)
+		e.NormalizeIn(d.Trunk, m)
+		st.numbers = e.Translate(d.Trunk, sbc.In, m)
+	})
 	return true
 }

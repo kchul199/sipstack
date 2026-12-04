@@ -222,3 +222,43 @@ func TestAdminCalls(t *testing.T) {
 		t.Fatalf("record %v", r)
 	}
 }
+
+// Inbound number rules change what the B leg sees, not the caller's dialog:
+// A's answer keeps the From the caller sent (RFC 3261 §8.2.6.2; review F2).
+// req: SBC-010
+func TestNumbersInKeepCallerDialog(t *testing.T) {
+	g, _ := cdrRig(t, true, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"trunks": [{"name": "lo", "sources": ["127.0.0.0/8"],
+		  "numbers_in": [{"field": "from", "match": "^caller$", "replace": "+8210"}]}]}`)
+	})
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 486, "", ""))
+	resp, _ := recv(t, g.caller, "SIP/2.0 486")
+	if f := hdr(resp, "From"); strings.Contains(f, "+8210") || !strings.Contains(f, "caller") {
+		t.Fatalf("A's answer From: %s", f)
+	}
+}
+
+// The B leg's INVITE is built again after a 422: its number change is in
+// the record once (design review D7, function review F10).
+// req: CDR-002
+func TestCDRNumbersOnceAfterRetry(t *testing.T) {
+	g, read := cdrRig(t, true, func(c *Config) {
+		c.SBC = sbcEngine(t, `{"trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "asterisk",
+		  "numbers_out": [{"field": "ruri", "match": "^1002$", "replace": "+8230"}]}]}`)
+	})
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv")))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 422, "Min-SE: 3600\r\n", ""))
+	bInv2, from := recv(t, g.agent, "INVITE")
+	if !strings.Contains(bInv2, "Session-Expires: 3600") {
+		t.Fatalf("no retry after 422:\n%s", bInv2)
+	}
+	g.send(g.agent, from.String(), reply(bInv2, 486, "", ""))
+	recv(t, g.caller, "SIP/2.0 486")
+	r := one(t, read())
+	if ns, _ := r["numbers"].([]any); len(ns) != 1 {
+		t.Fatalf("numbers %v", r["numbers"])
+	}
+}

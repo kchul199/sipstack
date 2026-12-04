@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"sipstack/mctl"
+	"sipstack/sbc"
+	"sipstack/syntax"
+	"sipstack/ua"
 )
 
 func infoReq(g *rig, cseq int, tag, ct, body string) string {
@@ -76,7 +79,10 @@ func TestInfoDTMF(t *testing.T) {
 		g := newB2BWith(t, true, 0, func(cf *Config) {
 			cf.SBC = sbcEngine(t, `{"profiles": {"p": {"dtmf": "`+c.dtmf+`"}}, "trunks": [{"name": "lo", "sources": ["127.0.0.0/8"], "profile": "p"}]}`)
 		})
-		_, _, ok, _ := g.connect(t)
+		_, bInv, ok, _ := g.connect(t)
+		if strings.Contains(bInv, "telephone-event") == c.info { // an info trunk is not offered RFC 4733 too (review F13)
+			t.Fatalf("dtmf %s: B offer:\n%s", c.dtmf, bInv)
+		}
 		g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), infoReq(g, 5, toTag(ok), "application/dtmf-relay", "Signal=11\r\n"))
 		recv(t, g.caller, "SIP/2.0 200")
 		if c.info {
@@ -93,5 +99,39 @@ func TestInfoDTMF(t *testing.T) {
 		} else {
 			waitFor(t, "RFC 4733 out of B", func() bool { return g.media.has("dtmf c-5-2 #") == 1 })
 		}
+	}
+}
+
+// pai+rpid asserts only an identity that was asserted to us: a caller
+// without PAI gets no Remote-Party-ID (its From is its own choice), nor
+// does one that asked for privacy (rfc review R4, design review D5).
+// req: CMP-005
+func TestRPIDOnlyAsserted(t *testing.T) {
+	inv := func(extra string) *syntax.Message {
+		m, err := syntax.ParseMessage([]byte("INVITE sip:bot@x SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.9;branch=z9hG4bKr\r\nMax-Forwards: 70\r\n"+
+			"From: <sip:+82212345678@evil.example>;tag=f\r\nTo: <sip:bot@x>\r\nCall-ID: r@x\r\nCSeq: 1 INVITE\r\n"+extra+"Content-Length: 0\r\n\r\n"), syntax.DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	rpid := func(a *syntax.Message) string {
+		var o ua.InviteOpts
+		applyProfile(&o, sbc.Asterisk, a)
+		for _, h := range o.Headers {
+			if h[0] == "Remote-Party-ID" {
+				return h[1]
+			}
+		}
+		return ""
+	}
+	if v := rpid(inv("")); v != "" {
+		t.Fatalf("RPID from an unasserted From: %s", v)
+	}
+	if v := rpid(inv("P-Asserted-Identity: <tel:+15550100>\r\nPrivacy: id\r\n")); v != "" {
+		t.Fatalf("RPID for a private caller: %s", v)
+	}
+	if v := rpid(inv("P-Asserted-Identity: <tel:+15550100>\r\n")); v != "<tel:+15550100>;party=calling;screen=yes;privacy=off" {
+		t.Fatalf("RPID from PAI: %q", v)
 	}
 }

@@ -51,10 +51,12 @@ type Writer struct {
 	done chan struct{}
 	hdne chan struct{}
 	stop chan struct{} // closed by Close: give up hook retries
-	once sync.Once
+	mu   sync.RWMutex  // closed and the close of q against Emit (review D1)
+	shut bool
 
 	f       *os.File
 	bw      *bufio.Writer
+	pend    uint64 // records in bw not yet flushed: Written counts them once on disk
 	size    int64
 	opened  time.Time
 	lastErr time.Time
@@ -134,6 +136,12 @@ func (w *Writer) Emit(r *Record) {
 		w.Dropped.Add(1)
 		return
 	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.shut { // a record that arrives after Close (a late media answer) is dropped, counted
+		w.Dropped.Add(1)
+		return
+	}
 	select {
 	case w.q <- b:
 		w.Queued.Add(1)
@@ -148,7 +156,12 @@ func (w *Writer) Close(ctx context.Context) int {
 	if w == nil {
 		return 0
 	}
-	w.once.Do(func() { close(w.q) })
+	w.mu.Lock()
+	if !w.shut {
+		w.shut = true
+		close(w.q)
+	}
+	w.mu.Unlock()
 	left := 0
 	select {
 	case <-w.done:
@@ -224,21 +237,27 @@ func (w *Writer) write(b []byte) {
 		return
 	}
 	w.size += int64(len(b)) + 1
-	w.Written.Add(1)
+	w.pend++
 }
 
+// flush puts the buffer on disk; only then are its records written
+// (review V2: the counter said more than the file held).
 func (w *Writer) flush() {
 	if w.bw != nil {
 		if err := w.bw.Flush(); err != nil {
 			w.fail(err)
+			return
 		}
+		w.Written.Add(w.pend)
+		w.pend = 0
 	}
 }
 
 // fail counts a write that did not happen and logs at most once a minute
 // (CDR-009). The bufio writer stays failed until the file is reopened.
 func (w *Writer) fail(err error) {
-	w.WriteFailed.Add(1)
+	w.WriteFailed.Add(max(w.pend, 1))
+	w.pend = 0
 	if now := w.cfg.Now(); now.Sub(w.lastErr) >= time.Minute {
 		w.lastErr = now
 		w.cfg.Log.Error("cdr: write failed", "err", err.Error())
@@ -250,17 +269,51 @@ func (w *Writer) fail(err error) {
 }
 
 func (w *Writer) open() error {
-	f, err := os.OpenFile(filepath.Join(w.cfg.Dir, current), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filepath.Join(w.cfg.Dir, current), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("cdr: %w", err)
 	}
-	fi, err := f.Stat()
+	size, err := cutPartial(f)
 	if err != nil {
 		_ = f.Close()
 		return fmt.Errorf("cdr: %w", err)
 	}
-	w.f, w.bw, w.size, w.opened = f, bufio.NewWriterSize(f, 64<<10), fi.Size(), w.cfg.Now()
+	w.f, w.bw, w.size, w.opened = f, bufio.NewWriterSize(f, 64<<10), size, w.cfg.Now()
 	return nil
+}
+
+// cutPartial drops a last line that a failed write (a full disk) left
+// without its newline, so the next record starts a line of its own
+// (review V2). It gives the size after.
+func cutPartial(f *os.File) (int64, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size := fi.Size()
+	if size == 0 {
+		return 0, nil
+	}
+	buf := make([]byte, 64<<10)
+	end := size
+	for end > 0 {
+		n := int64(len(buf))
+		if n > end {
+			n = end
+		}
+		if _, err := f.ReadAt(buf[:n], end-n); err != nil {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			cut := end - n + int64(i) + 1
+			if cut == size {
+				return size, nil
+			}
+			return cut, f.Truncate(cut)
+		}
+		end -= n
+	}
+	return 0, f.Truncate(0)
 }
 
 // rotate closes the current file under the name of its end time and opens
@@ -336,14 +389,18 @@ func (w *Writer) hookLoop() {
 		if len(batch) == 0 {
 			return
 		}
-		if err := w.post(batch); err != nil {
+		for { // the same batch again after each wait, new records or not (review V1)
+			err := w.post(batch)
+			if err == nil {
+				break
+			}
 			w.HookFailed.Add(1)
 			gap = min(max(2*gap, time.Second), w.cfg.HookMaxGap)
 			w.cfg.Log.Warn("cdr: hook failed", "err", err.Error(), "records", len(batch), "retry_in", gap.String())
 			select {
 			case <-time.After(gap):
-				continue
 			case <-w.stop:
+				w.HookDropped.Add(uint64(len(batch))) // given up at Close: counted (review V14)
 				return
 			}
 		}

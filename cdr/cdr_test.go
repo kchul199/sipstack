@@ -244,3 +244,72 @@ func TestHookTLS(t *testing.T) {
 		t.Fatalf("wrong name accepted: %v", err)
 	}
 }
+
+// A collector that fails once gets the same batch again after the wait
+// without any new record arriving (review V1).
+// req: CDR-006
+func TestHookRetriesAlone(t *testing.T) {
+	var calls, got atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			rw.WriteHeader(503)
+			return
+		}
+		got.Add(1)
+	}))
+	defer srv.Close()
+	w, err := Open(Config{Hook: srv.URL, HookBatch: 100, HookWait: 10 * time.Millisecond, HookMaxGap: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		w.Close(ctx)
+	}()
+	w.Emit(rec("once"))
+	deadline := time.Now().Add(5 * time.Second)
+	for got.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got.Load() != 1 || w.HookSent.Load() != 1 {
+		t.Fatalf("retry: calls %d delivered %d", calls.Load(), got.Load())
+	}
+}
+
+// A record that arrives after Close is dropped and counted, not a panic
+// (a late media answer at shutdown; review D1).
+// req: CDR-008
+func TestEmitAfterClose(t *testing.T) {
+	w, err := Open(Config{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close(context.Background())
+	w.Emit(rec("late"))
+	if w.Dropped.Load() != 1 {
+		t.Fatalf("dropped %d", w.Dropped.Load())
+	}
+}
+
+// A line a full disk cut short is dropped when the file opens again, so the
+// next record is a line of its own; Written counts only what reached the file
+// (review V2).
+// req: CDR-009
+func TestPartialLineCut(t *testing.T) {
+	dir := t.TempDir()
+	good, _ := json.Marshal(map[string]string{"call_id": "ok"})
+	if err := os.WriteFile(filepath.Join(dir, current), append(append(good, '\n'), `{"call_id":"cu`...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := Open(Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Emit(rec("next"))
+	w.Close(context.Background())
+	ls := lines(t, filepath.Join(dir, current))
+	if len(ls) != 2 || ls[0]["call_id"] != "ok" || ls[1]["call_id"] != "next" || w.Written.Load() != 1 {
+		t.Fatalf("lines %v written %d", ls, w.Written.Load())
+	}
+}

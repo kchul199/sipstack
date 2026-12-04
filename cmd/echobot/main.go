@@ -576,10 +576,7 @@ func jitterCfg(n int) *media.JitterConfig {
 
 // tlsContact is our Contact on TLS, "" without TLS.
 func tlsContact(f tlsflag.Flags, user string) string {
-	if !f.On() {
-		return ""
-	}
-	return "sip:" + user + "@" + f.SentBy()
+	return f.Contact(user)
 }
 
 // setupTLS adds SIP over TLS (-tls-listen, F1) and over WebSocket

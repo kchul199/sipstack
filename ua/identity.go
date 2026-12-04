@@ -184,10 +184,13 @@ func trustedHop(addr netip.AddrPort, list []netip.Prefix) bool {
 // StripPAI removes P-Asserted-Identity from m when next is outside the trust
 // domain (RFC 3325 §5, PAI-006). B2BUA and proxy code call it on every
 // request and response they send.
+// Remote-Party-ID, the older form some trunks read, is an asserted identity
+// too and goes the same way (design review D5).
 func StripPAI(m *syntax.Message, next netip.AddrPort, trusted []netip.Prefix) {
-	if m.Headers.Count("P-Asserted-Identity") == 0 || trustedHop(next, trusted) {
+	if m.Headers.Count("P-Asserted-Identity")+m.Headers.Count("Remote-Party-ID") == 0 || trustedHop(next, trusted) {
 		return
 	}
 	m.Headers.Del("P-Asserted-Identity")
+	m.Headers.Del("Remote-Party-ID")
 	PAIStripped.Add(1)
 }

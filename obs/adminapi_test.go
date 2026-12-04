@@ -81,8 +81,16 @@ func TestAPILimitsAndAudit(t *testing.T) {
 	if c := call(h, "GET", "/calls", "s3cret", nil, "192.0.2.3:1").Code; c != 200 {
 		t.Fatalf("other source: %d", c)
 	}
+	// wrong tokens are limited like the rest: no guessing at full speed (service review V5)
+	bad := map[int]int{}
+	for i := 0; i < 15; i++ {
+		bad[call(h, "GET", "/calls", "guess", nil, "192.0.2.4:1").Code]++
+	}
+	if bad[429] == 0 || bad[401] > APIRate {
+		t.Fatalf("wrong tokens: %v", bad)
+	}
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
-	if len(lines) != 17 || strings.Contains(log.String(), "s3cret") || !strings.Contains(lines[0], `"path":"/echo"`) || !strings.Contains(lines[0], `"status":413`) {
+	if len(lines) != 32 || strings.Contains(log.String(), "s3cret") || !strings.Contains(lines[0], `"path":"/echo"`) || !strings.Contains(lines[0], `"status":413`) {
 		t.Fatalf("audit (%d):\n%s", len(lines), log.String())
 	}
 	l := &rateLimit{rate: APIRate, by: map[string]*bucket{}}

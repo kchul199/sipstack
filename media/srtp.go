@@ -15,21 +15,24 @@ type SRTPKeys struct {
 	Tx, Rx []byte // 30 bytes each
 }
 
-// srtpState is the SRTP state of a session. Each context has one user: rxRTP the
-// receive goroutine, rxRTCP the RTCP goroutine, txRTP the writer (under
-// Session.mu), txRTCP the reporter (under txc).
+// srtpState is the SRTP state of a session. rxRTP has one user, the receive
+// goroutine; rxRTCP is taken under rxc (the RTCP goroutine, and the receive
+// goroutine with rtcp-mux); txRTP the writer (under Session.mu); txRTCP the
+// reporter (under txc). The locks are pointers: a state made for new keys of
+// one direction shares the other direction's contexts and their lock.
 type srtpState struct {
 	keys          SRTPKeys
 	rxRTP, rxRTCP *srtp.Context
+	rxc           *sync.Mutex
 	txRTP         *srtp.Context
-	txc           sync.Mutex
+	txc           *sync.Mutex
 	txRTCP        *srtp.Context
-	rbuf, cbuf    []byte // decrypted packets (one per receiving goroutine)
+	rbuf          []byte // decrypted RTP (the receive goroutine's)
 	wbuf, wcbuf   []byte // encrypted packets
 }
 
 func newSec(k SRTPKeys, warn func()) (*srtpState, error) {
-	x := &srtpState{keys: k, rbuf: make([]byte, 0, 1500), cbuf: make([]byte, 0, 1500), wbuf: make([]byte, 0, 1500), wcbuf: make([]byte, 0, 1500)}
+	x := &srtpState{keys: k, rxc: &sync.Mutex{}, txc: &sync.Mutex{}, rbuf: make([]byte, 0, 1500), wbuf: make([]byte, 0, 1500), wcbuf: make([]byte, 0, 1500)}
 	var err error
 	mk := func(key []byte) *srtp.Context {
 		if err != nil {
@@ -55,18 +58,30 @@ func (k SRTPKeys) equal(o SRTPKeys) bool {
 
 // SetSRTP turns SRTP on with keys, or off with nil. The same keys again keep
 // the contexts (their rollover counters and replay windows); new keys start
-// new ones (SRT-016, a re-INVITE with a new a=crypto).
+// new ones (SRT-016, a re-INVITE with a new a=crypto). Each direction is
+// judged on its own: when only the peer's key changed, our sending contexts
+// go on with their indexes, since restarting them under the same key would
+// send the same keystream twice (RFC 3711 §9.1).
 func (s *Session) SetSRTP(k *SRTPKeys) error {
 	if k == nil {
 		s.sec.Store(nil)
 		return nil
 	}
-	if old := s.sec.Load(); old != nil && old.keys.equal(*k) {
+	old := s.sec.Load()
+	if old != nil && old.keys.equal(*k) {
 		return nil
 	}
 	x, err := newSec(*k, func() { s.Stats.SRTPKeyWarn.Add(1) })
 	if err != nil {
 		return err
+	}
+	if old != nil && old.keys.Suite == k.Suite {
+		if bytes.Equal(old.keys.Tx, k.Tx) {
+			x.txRTP, x.txRTCP, x.txc = old.txRTP, old.txRTCP, old.txc
+		}
+		if bytes.Equal(old.keys.Rx, k.Rx) {
+			x.rxRTP, x.rxRTCP, x.rxc = old.rxRTP, old.rxRTCP, old.rxc
+		}
 	}
 	s.sec.Store(x)
 	return nil
@@ -90,7 +105,9 @@ func (s *Session) unprotectRTCP(b []byte) ([]byte, bool) {
 	if x == nil {
 		return b, true
 	}
-	out, err := x.rxRTCP.UnprotectRTCP(x.cbuf[:0], b)
+	x.rxc.Lock() // the RTCP goroutine, and with rtcp-mux the receive goroutine
+	out, err := x.rxRTCP.UnprotectRTCP(nil, b)
+	x.rxc.Unlock()
 	return out, s.srtpErr(err)
 }
 

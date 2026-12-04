@@ -68,7 +68,7 @@ func TestSessionSRTP(t *testing.T) {
 }
 
 // The same keys again keep the contexts; new keys replace them (a re-INVITE
-// with a new a=crypto).
+// with a new a=crypto), each direction on its own.
 // req: SRT-016
 func TestSetSRTPKeepsOrReplaces(t *testing.T) {
 	s := newSess(t, pool(t, 1), netip.AddrPort{}, nil)
@@ -84,8 +84,19 @@ func TestSetSRTPKeepsOrReplaces(t *testing.T) {
 	}
 	other := SRTPKeys{Suite: k.Suite, Tx: keyOf(1), Rx: keyOf(3)}
 	_ = s.SetSRTP(&other)
-	if s.sec.Load() == first {
-		t.Fatal("new keys kept the old contexts")
+	x := s.sec.Load()
+	if x == first || x.rxRTP == first.rxRTP {
+		t.Fatal("new peer key kept the old receive contexts")
+	}
+	// only the peer's key changed: our sending contexts (indexes, rollover)
+	// go on, or the same key would send the same keystream again (RFC 3711 §9.1)
+	if x.txRTP != first.txRTP || x.txRTCP != first.txRTCP || x.txc != first.txc {
+		t.Fatal("our sending contexts restarted under the same key")
+	}
+	ours := SRTPKeys{Suite: k.Suite, Tx: keyOf(4), Rx: keyOf(3)}
+	_ = s.SetSRTP(&ours)
+	if y := s.sec.Load(); y.txRTP == x.txRTP || y.rxRTP != x.rxRTP {
+		t.Fatal("our new key: new sending contexts, the same receiving ones")
 	}
 	_ = s.SetSRTP(nil)
 	if s.SRTP() {

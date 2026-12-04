@@ -9,6 +9,7 @@ import (
 	"sipstack/sbc"
 	"sipstack/syntax"
 	"sipstack/transaction"
+	"sipstack/transport"
 )
 
 func engine(t *testing.T, js string) *sbc.Engine {
@@ -51,11 +52,14 @@ func TestProxySBC(t *testing.T) {
 		t.Fatalf("limit: %v", busy.codes())
 	}
 	sent := g.st.sent[len(g.st.sent)-1]
-	g.resp(sent, 486, "")
+	g.resp(sent, 200, "") // the answer frees the slot; the context lives on for Timer L (review F1)
+	if e.Calls("up") != 0 {
+		t.Fatalf("slot held after the answer: %d", e.Calls("up"))
+	}
 	g.end(sent)
 	g.p.OnTerminated(first)
 	if e.Calls("up") != 0 {
-		t.Fatalf("slot held: %d", e.Calls("up"))
+		t.Fatalf("slot given back twice or held: %d", e.Calls("up"))
 	}
 	if s := send("10.0.0.5:5060", "sip:bob@example.com"); len(s.codes()) != 0 {
 		t.Fatalf("after release: %v", s.codes())
@@ -113,5 +117,101 @@ func TestHideTopology(t *testing.T) {
 	bs := g.in(bad)
 	if fmt.Sprint(bs.codes()) != "[403]" || g.p.Stats().TopologyBad.Load() != 1 {
 		t.Fatalf("forged token: %v", bs.codes())
+	}
+}
+
+// A source of no trunk cannot slip past admission: an INVITE with a forged
+// To tag, or a MESSAGE outside a dialog, gets 403; a request of a dialog
+// through our Record-Route passes.
+// req: SBC-001
+func TestProxySBCNoBypass(t *testing.T) {
+	e := engine(t, `{"trunks": [{"name": "up", "sources": ["10.0.0.0/24"]}]}`)
+	g := newRig(t, func(c *Config) { c.SBC = e; c.Relay = true })
+	g.route = []Target{{URI: uri("sip:bob@10.0.1.2")}}
+	send := func(m *syntax.Message, src string) *fakeServer {
+		s := &fakeServer{key: transaction.Key{Branch: fmt.Sprint("z9hG4bKnb", len(g.st.sent), m.Method, src), Method: m.Method}, req: m}
+		g.p.OnRequest(peerServer{s, netip.MustParseAddrPort(src)}, m)
+		return s
+	}
+	forged := g.req("INVITE", "sip:bob@example.com", "")
+	forged.Headers.Set("To", "<sip:bob@example.com>;tag=forged")
+	if s := send(forged, "192.0.2.9:5060"); fmt.Sprint(s.codes()) != "[403]" {
+		t.Fatalf("forged To tag: %v", s.codes())
+	}
+	msg := g.req("MESSAGE", "sip:bob@example.com", "")
+	if s := send(msg, "192.0.2.9:5060"); fmt.Sprint(s.codes()) != "[403]" {
+		t.Fatalf("MESSAGE of no trunk: %v", s.codes())
+	}
+	n := len(g.st.sent)
+	bye := g.req("BYE", "sip:bob@10.0.1.2", "Route: <sip:"+me+";lr>\n")
+	bye.Headers.Set("To", "<sip:bob@example.com>;tag=b1")
+	if s := send(bye, "192.0.2.9:5060"); len(s.codes()) != 0 || len(g.st.sent) != n+1 {
+		t.Fatalf("in-dialog BYE through our route: %v", s.codes())
+	}
+}
+
+// Hiding on a multi-homed proxy: the INVITE leaves with one Record-Route
+// (the outside one, token inside), no inner interface address; the 200 going
+// up has [outside, inside, upstream] in that order; the callee's BYE skips
+// both of our entries and goes to the hidden upstream (review F3).
+// req: SBC-016, SBC-017, PRX-016
+func TestHideMultiHomed(t *testing.T) {
+	outside := Iface{Proto: transport.ProtoUDP, SentBy: "203.0.113.1:5060", Local: netip.MustParseAddrPort("203.0.113.1:5060")}
+	inside := Iface{Proto: transport.ProtoUDP, SentBy: "10.0.0.1:5060", Local: netip.MustParseAddrPort("10.0.0.1:5060"), Nets: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	g := newRig(t, func(c *Config) { c.HideTopology = true; c.Ifaces = []Iface{outside, inside} })
+	g.route = []Target{{URI: uri("sip:bob@198.51.100.9")}}
+	m := parse(t, "INVITE sip:bob@example.com SIP/2.0\nVia: SIP/2.0/UDP 10.0.0.8:5060;branch=z9hG4bKmhh\n"+
+		"Max-Forwards: 70\nRecord-Route: <sip:10.0.0.8;lr>\nFrom: <sip:alice@x>;tag=a1\nTo: <sip:bob@example.com>\n"+
+		"Call-ID: hidemh@x\nCSeq: 1 INVITE\nContact: <sip:alice@10.0.0.9>\nContent-Length: 0\n\n")
+	s := &fakeServer{key: transaction.Key{Branch: "z9hG4bKmhh", Method: "INVITE"}, req: m}
+	g.p.OnRequest(fromServer{s, transport.Addr{Proto: transport.ProtoUDP, Remote: netip.MustParseAddrPort("10.0.0.8:5060"), Local: inside.Local}}, m)
+	out := g.st.sent[0]
+	if b := string(out.req.Bytes()); strings.Contains(b, "10.0.0.1:") || strings.Contains(b, "10.0.0.8") {
+		t.Fatalf("inner address forwarded:\n%s", b)
+	}
+	rr := out.req.Headers.Values("Record-Route")
+	if len(rr) != 1 || !strings.Contains(rr[0], "203.0.113.1") || !strings.Contains(rr[0], ";ht=") {
+		t.Fatalf("RR out: %v", rr)
+	}
+	r := syntax.NewResponse(out.req, 200, "")
+	r.EnsureToTag("b1")
+	r.Headers.SetValues("Record-Route", rr)
+	g.p.OnResponse(fakeClient{key: transaction.Key{Branch: out.ref.Branch, Method: "INVITE"}, req: out.req}, r)
+	urr := s.resps[len(s.resps)-1].Headers.Values("Record-Route")
+	if fmt.Sprint(urr) != "[<sip:203.0.113.1:5060;lr> <sip:10.0.0.1:5060;lr> <sip:10.0.0.8;lr>]" {
+		t.Fatalf("RR up: %v", urr)
+	}
+	bye := parse(t, "BYE sip:alice@10.0.0.9 SIP/2.0\nVia: SIP/2.0/UDP 198.51.100.9;branch=z9hG4bKmhbye\nMax-Forwards: 70\nRoute: "+rr[0]+
+		"\nFrom: <sip:bob@example.com>;tag=b1\nTo: <sip:alice@x>;tag=a1\nCall-ID: hidemh@x\nCSeq: 2 BYE\nContent-Length: 0\n\n")
+	bs := &fakeServer{key: transaction.Key{Branch: "z9hG4bKmhbye", Method: "BYE"}, req: bye}
+	g.p.OnRequest(fromServer{bs, transport.Addr{Proto: transport.ProtoUDP, Remote: netip.MustParseAddrPort("198.51.100.9:5060"), Local: outside.Local}}, bye)
+	fb := g.st.sent[len(g.st.sent)-1]
+	if fb.hop.Dst.Remote.Addr().String() != "10.0.0.8" || len(bs.codes()) != 0 {
+		t.Fatalf("BYE to %v %v:\n%s", fb.hop.Dst.Remote, bs.codes(), fb.req.Bytes())
+	}
+}
+
+// Inbound number rules on From and To reach the callee; the responses going
+// up carry what the caller sent, with the callee's To tag (review F2).
+// req: SBC-010
+func TestProxyNumbersKeepCallerParties(t *testing.T) {
+	e := engine(t, `{"trunks": [{"name": "up", "sources": ["10.0.0.0/24"],
+	   "numbers_in": [{"field": "from", "match": "^alice$", "replace": "+8210"}, {"field": "to", "match": "^bob$", "replace": "+8220"}]}]}`)
+	g := newRig(t, func(c *Config) { c.SBC = e })
+	g.route = []Target{{URI: uri("sip:bob@10.0.1.2")}}
+	m := g.req("INVITE", "sip:bob@example.com", "")
+	wantFrom, _ := m.Headers.Get("From")
+	wantTo, _ := m.Headers.Get("To")
+	s := &fakeServer{key: transaction.Key{Branch: "z9hG4bKnum", Method: "INVITE"}, req: m}
+	g.p.OnRequest(peerServer{s, netip.MustParseAddrPort("10.0.0.5:5060")}, m)
+	out := g.st.sent[len(g.st.sent)-1]
+	if f, _ := out.req.From(); f.URI.User != "+8210" {
+		t.Fatalf("forwarded From: %s", hdr(out.req, "From"))
+	}
+	g.resp(out, 180, "")
+	up := s.resps[len(s.resps)-1]
+	to, _ := up.To()
+	if hdr(up, "From") != wantFrom || !strings.HasPrefix(hdr(up, "To"), wantTo+";tag=") || to.Tag() == "" {
+		t.Fatalf("up: From %q To %q, want %q %q", hdr(up, "From"), hdr(up, "To"), wantFrom, wantTo)
 	}
 }

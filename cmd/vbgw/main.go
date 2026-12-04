@@ -129,6 +129,10 @@ func main() {
 	var wsF tlsflag.WSFlags
 	wsF.RegisterWS(flag.CommandLine)
 	flag.Parse()
+	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
+	// taken and dropped (the watchers that reload add their own channel;
+	// service review V3)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 
 	if *mediaToken == "" {
 		*mediaToken = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11
@@ -190,7 +194,7 @@ func main() {
 	}
 	stp, cols = bt.T, append(cols, bt.Cols...)
 	if bt.TLS != nil {
-		protos, contactTLS = append(protos, resolve.TLS), "sip:vbgw@"+tlsF.SentBy()
+		protos, contactTLS = append(protos, resolve.TLS), tlsF.Contact("vbgw")
 	}
 	if bt.Store != nil {
 		reload = append(reload, adminapi.Item{Name: "tls", Fn: bt.Store.Reload})
@@ -241,7 +245,7 @@ func main() {
 			tus[i] = t
 			return t
 		}}, stp, clock.Real{}, nil)
-	regs = loadRegs(*regFile, *instanceFile, "sip:vbgw@"+adv, st, stp, sched0)
+	regs = loadRegs(*regFile, *instanceFile, "sip:vbgw@"+adv, st, stp, sched0, lg)
 	dialer := ua.NewDialer(st, uacs)
 	wire(tus, dialer, ua.NewShards(*shards, post))
 	mm.OnEvent = func(callID, mid, op string, a json.RawMessage) {

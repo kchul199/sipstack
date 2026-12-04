@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,24 @@ func (c *regClient) Send(req *syntax.Message, dst netip.AddrPort, tu transaction
 }
 func (c *regClient) SendRef(req *syntax.Message, _ netip.AddrPort, _ transaction.TU) (transaction.Ref, error) {
 	c.sent = append(c.sent, req.Clone())
-	return transaction.Ref{}, nil
+	return transaction.Ref{Branch: regBranch(len(c.sent) - 1)}, nil
 }
+
+func regBranch(i int) string { return "z9hG4bKreg" + strconv.Itoa(i) }
+
+// regTx is the client transaction of the i-th REGISTER sent.
+type regTx struct {
+	i   int
+	req *syntax.Message
+}
+
+func (x regTx) Key() transaction.Key {
+	return transaction.Key{Branch: regBranch(x.i), Method: "REGISTER"}
+}
+func (x regTx) State() transaction.State                                       { return 0 }
+func (x regTx) Request() *syntax.Message                                       { return x.req }
+func (c *regClient) tx(i int) regTx                                            { return regTx{i, c.sent[i]} }
+func (c *regClient) lastTx() regTx                                             { return c.tx(len(c.sent) - 1) }
 func (c *regClient) Cancel(transaction.Ref, transaction.TU, func(error)) error { return nil }
 func (c *regClient) SendACK(*syntax.Message, netip.AddrPort) error             { return nil }
 func (c *regClient) last() *syntax.Message                                     { return c.sent[len(c.sent)-1] }
@@ -56,7 +73,7 @@ func (g *regRig) answer(code int, hdrs ...string) {
 	for i := 0; i+1 < len(hdrs); i += 2 {
 		r.Headers.Add(hdrs[i], hdrs[i+1])
 	}
-	g.r.OnResponse(nil, r)
+	g.r.OnResponse(g.cl.lastTx(), r)
 }
 
 // The REGISTER: To and From the AOR, the registrar as Request-URI, our
@@ -140,7 +157,7 @@ func TestRegisterBackoff(t *testing.T) {
 	if len(g.cl.sent) != n+1 {
 		t.Fatal("no retry after the backoff")
 	}
-	g.r.OnTimeout(nil) // no answer counts as a failure
+	g.r.OnTimeout(g.cl.lastTx()) // no answer counts as a failure
 	if g.r.State() != RegFailed {
 		t.Fatal("timeout")
 	}
@@ -223,9 +240,66 @@ func TestTwoFlows(t *testing.T) {
 	stopped := 0
 	b.r.Stop(func() { stopped++ })
 	b.answer(200)
-	a.r.Stop(func() { stopped++ }) // not registered: done at once, nothing sent
-	if stopped != 2 || hdr(b.cl.last(), "Expires") != "0" {
-		t.Fatal("stop")
+	if stopped != 1 || hdr(b.cl.last(), "Expires") != "0" {
+		t.Fatal("stop b")
+	}
+	// a is registering again over a new flow: Stop lets that REGISTER end,
+	// then removes the binding the registrar may hold (review F5)
+	a.r.Stop(func() { stopped++ })
+	if stopped != 1 {
+		t.Fatal("a done before its REGISTER ended")
+	}
+	a.answer(200, "Expires", "600")
+	if hdr(a.cl.last(), "Expires") != "0" || stopped != 1 {
+		t.Fatalf("a: no removal:\n%s", a.cl.last().Bytes())
+	}
+	a.answer(200)
+	if stopped != 2 {
+		t.Fatal("stop a")
+	}
+}
+
+// A refresh in flight and a flow failure: no second REGISTER at the same
+// time, and the old transaction's end does not undo the new answer
+// (RFC 3261 §10.2; review F4).
+// req: REG-002, OUT-005
+func TestRegisterOneAtATime(t *testing.T) {
+	g := newRegRig(t, func(c *RegConfig) {
+		c.Outbound, c.InstanceID = true, "urn:uuid:00000000-0000-4000-8000-000000000000"
+	})
+	g.r.Start()
+	g.answer(200, "Supported", "outbound", "Expires", "100", "Flow-Timer", "90")
+	g.e.run(80 * time.Second) // the refresh is out
+	n := len(g.cl.sent)
+	old := g.cl.lastTx()
+	g.pings[len(g.pings)-1](false) // the flow fails while it is in flight
+	if len(g.cl.sent) != n {
+		t.Fatalf("second REGISTER while one is in flight: %d", len(g.cl.sent))
+	}
+	g.answer(200, "Supported", "outbound", "Expires", "100")
+	g.r.OnTimeout(old) // a late end of an ended transaction
+	g.r.OnTimeout(regTx{0, g.cl.sent[0]})
+	if g.r.State() != RegRegistered || !g.r.Outbound() {
+		t.Fatalf("state %v outbound %v", g.r.State(), g.r.Outbound())
+	}
+}
+
+// Stop while the first REGISTER is being answered with credentials: the
+// REGISTER ends, and its binding is removed (review F5).
+// req: REG-020
+func TestStopDuringChallenge(t *testing.T) {
+	g := newRegRig(t, nil)
+	g.r.Start()
+	g.answer(401, "WWW-Authenticate", `Digest realm="pbx", nonce="n1"`)
+	done := false
+	g.r.Stop(func() { done = true })
+	g.answer(200, "Expires", "600")
+	if done || hdr(g.cl.last(), "Expires") != "0" {
+		t.Fatalf("no removal after Stop:\n%s", g.cl.last().Bytes())
+	}
+	g.answer(200)
+	if !done {
+		t.Fatal("not done")
 	}
 }
 
@@ -239,5 +313,22 @@ func TestServes(t *testing.T) {
 	}
 	if g.r.State() != RegIdle || g.r.State().String() != "idle" {
 		t.Fatal(g.r.State())
+	}
+}
+
+// Registered stays true after a later failure: readiness waits for the
+// first registration only (REG-019; service review V6).
+// req: REG-019
+func TestRegisteredOnce(t *testing.T) {
+	g := newRegRig(t, nil)
+	g.r.Start()
+	if g.r.Registered() {
+		t.Fatal("registered before any answer")
+	}
+	g.answer(200, "Expires", "600")
+	g.e.run(480 * time.Second) // the refresh
+	g.answer(503)
+	if g.r.State() != RegFailed || !g.r.Registered() {
+		t.Fatalf("state %v registered %v", g.r.State(), g.r.Registered())
 	}
 }

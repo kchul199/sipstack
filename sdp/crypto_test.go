@@ -33,8 +33,8 @@ func TestParseCrypto(t *testing.T) {
 	}
 }
 
-// A line with two keys (MKI) is refused; a short lifetime or session
-// parameters make a line unusable.
+// A line with two keys (MKI) is refused; an MKI, a short lifetime or
+// session parameters make a line unusable.
 // req: SRT-017
 func TestCryptoUsable(t *testing.T) {
 	if _, err := ParseCrypto("1 AES_CM_128_HMAC_SHA1_80 inline:PS1uQCVeeCFCanVmcjkpPywjNWhcYD0mXXtxaVBR|2^20|1:4;inline:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIz|2^20|2:4"); err == nil {
@@ -46,6 +46,7 @@ func TestCryptoUsable(t *testing.T) {
 		"1 aes_cm_128_hmac_sha1_32 " + k:                       true,
 		"1 AES_CM_128_HMAC_SHA1_80 " + k + "|2^31":             true,
 		"1 AES_CM_128_HMAC_SHA1_80 " + k + "|2^20":             false,
+		"1 AES_CM_128_HMAC_SHA1_80 " + k + "|2^31|1:1":         false, // an MKI in every packet: not our transform
 		"1 AES_CM_128_HMAC_SHA1_80 " + k + " UNENCRYPTED_SRTP": false,
 		"1 F8_128_HMAC_SHA1_80 " + k:                           false,
 		"1 AES_CM_128_HMAC_SHA1_80 inline:QUJD":                false,

@@ -147,7 +147,7 @@ func (s *Server) dialogInfo(callID, local, remote string) DialogInfo {
 		if c := s.ringingCall(callID, local, remote); c != nil {
 			// an early dialog we received (we rang, not answered): RFC 3891 §3
 			// says 481 for it; it is reported so the caller can tell (RFR-018)
-			from, _ := c.Req.Headers.Get("From")
+			from, _ := c.sent().Headers.Get("From")
 			return DialogInfo{Found: true, State: Early, RemoteURI: from, PeerAddr: c.Source()}
 		}
 		gone := s.UAS.gone.has(key) || (s.UAC != nil && s.UAC.gone.has(key))

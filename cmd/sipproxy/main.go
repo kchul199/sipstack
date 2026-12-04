@@ -105,6 +105,10 @@ func main() {
 	var admF adminapi.Flags
 	admF.Register(flag.CommandLine)
 	flag.Parse()
+	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
+	// taken and dropped (the watchers that reload add their own channel;
+	// service review V3)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 	var peers []netip.Prefix
 	for _, c := range strings.Split(*trusted, ",") {
 		if c = strings.TrimSpace(c); c == "" {

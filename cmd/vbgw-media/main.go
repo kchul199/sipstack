@@ -49,6 +49,10 @@ func main() {
 	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off (service review V11; bind to loopback or the management network)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
 	flag.Parse()
+	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
+	// taken and dropped (the watchers that reload add their own channel;
+	// service review V3)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 
 	if *token == "" {
 		*token = os.Getenv("VBGW_MEDIA_TOKEN") // security review S11

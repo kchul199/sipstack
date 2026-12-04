@@ -87,14 +87,14 @@ func (a *Admin) guard(fn APIFunc) http.Handler {
 }
 
 func (a *Admin) serve(src string, fn APIFunc, w http.ResponseWriter, r *http.Request) (int, any) {
+	if !a.limiter().allow(src, time.Now()) { // before the token: guesses are limited too (service review V5)
+		w.Header().Set("Retry-After", "1")
+		return http.StatusTooManyRequests, map[string]string{"error": "rate"}
+	}
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) != 1 {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="admin"`)
 		return http.StatusUnauthorized, map[string]string{"error": "token"}
-	}
-	if !a.limiter().allow(src, time.Now()) {
-		w.Header().Set("Retry-After", "1")
-		return http.StatusTooManyRequests, map[string]string{"error": "rate"}
 	}
 	if r.ContentLength > APIMaxBody {
 		return http.StatusRequestEntityTooLarge, map[string]string{"error": "body"}

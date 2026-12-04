@@ -127,7 +127,8 @@ func TestDNSServers(t *testing.T) {
 	}
 }
 
-// /readyz waits for every registration (reason "registration"); the
+// /readyz waits for every registration's first success (reason
+// "registration <trunk>"); the
 // registration file is checked at start.
 // req: REG-019
 func TestRegistrationReadiness(t *testing.T) {

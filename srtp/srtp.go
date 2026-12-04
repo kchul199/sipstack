@@ -229,6 +229,28 @@ func (c *Context) tag(k *keys, parts ...[]byte) []byte {
 	return k.mac.Sum(c.sum[:0])
 }
 
+// peek is the receive state of ssrc without creating it: a new SSRC gets a
+// fresh state that keep stores only once a packet of it authenticated, so
+// forged packets cannot fill the table (SRT-006).
+func (c *Context) peek(ssrc uint32) (*stream, bool) {
+	if s, ok := c.streams[ssrc]; ok {
+		return s, true
+	}
+	return &stream{}, false
+}
+
+// keep stores the state of a new SSRC whose packet authenticated.
+func (c *Context) keep(ssrc uint32, s *stream, known bool) error {
+	if known {
+		return nil
+	}
+	if len(c.streams) >= MaxStreams {
+		return ErrTooManySSRC
+	}
+	c.streams[ssrc] = s
+	return nil
+}
+
 func (c *Context) stream(ssrc uint32) (*stream, error) {
 	if s, ok := c.streams[ssrc]; ok {
 		return s, nil

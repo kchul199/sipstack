@@ -317,6 +317,11 @@ func (s *Session) Params() (remote netip.AddrPort, pt, dtmfPT uint8) {
 // SetRemote changes the peer address, for a re-INVITE that moved the media
 // (REL-003). A zero address or an invalid one pauses sending.
 func (s *Session) SetRemote(a netip.AddrPort) {
+	if ice := s.ice.Load(); ice != nil {
+		if n := ice.Nominated(); n.IsValid() {
+			a = n // the nominated path stands until an ICE restart (design review D3)
+		}
+	}
 	s.mu.Lock()
 	if a != s.remote {
 		s.latched = false

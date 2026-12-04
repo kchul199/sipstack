@@ -348,11 +348,12 @@ func TestBLegMaxForwards(t *testing.T) {
 	recv(t, g2.caller, "SIP/2.0 483")
 }
 
-// B's 401/407 and 503 mean something else on A's side: A gets 403 and 500
-// (rfc review R6); other codes go on as they are.
+// B's 401/407, 503 and 420/421 mean something else on A's side: A gets
+// 403 and 500 (rfc review R6, function review F7); other codes go on as
+// they are.
 // req: B2B-007
 func TestAgentStatusMapping(t *testing.T) {
-	for _, c := range []struct{ b, a int }{{407, 403}, {401, 403}, {503, 500}, {486, 486}, {603, 603}} {
+	for _, c := range []struct{ b, a int }{{407, 403}, {401, 403}, {503, 500}, {420, 500}, {421, 500}, {486, 486}, {603, 603}} {
 		if got := aStatus(c.b); got != c.a {
 			t.Errorf("%d -> %d, want %d", c.b, got, c.a)
 		}

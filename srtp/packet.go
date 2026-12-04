@@ -138,10 +138,7 @@ func (c *Context) UnprotectRTP(dst, p []byte) ([]byte, error) {
 	}
 	ssrc := binary.BigEndian.Uint32(p[8:])
 	seq := binary.BigEndian.Uint16(p[2:])
-	s, err := c.stream(ssrc)
-	if err != nil {
-		return dst, err
-	}
+	s, known := c.peek(ssrc)
 	v := s.estimate(seq)
 	index := uint64(v)<<16 | uint64(seq)
 	if replayed(s.top, &s.seen, index, s.init) {
@@ -152,6 +149,9 @@ func (c *Context) UnprotectRTP(dst, p []byte) ([]byte, error) {
 	t := c.tag(&c.rtp, body, c.roc[:])
 	if subtle.ConstantTimeCompare(t[:tl], p[len(p)-tl:]) != 1 {
 		return dst, ErrAuth
+	}
+	if err := c.keep(ssrc, s, known); err != nil {
+		return dst, err
 	}
 	if err := c.use(false); err != nil {
 		return dst, err
@@ -199,10 +199,7 @@ func (c *Context) UnprotectRTCP(dst, p []byte) ([]byte, error) {
 		return dst, ErrShort
 	}
 	ssrc := binary.BigEndian.Uint32(p[4:])
-	s, err := c.stream(ssrc)
-	if err != nil {
-		return dst, err
-	}
+	s, known := c.peek(ssrc)
 	n := len(p) - rtcpTag
 	t := c.tag(&c.rtcp, p[:n])
 	if subtle.ConstantTimeCompare(t[:rtcpTag], p[n:]) != 1 {
@@ -212,6 +209,9 @@ func (c *Context) UnprotectRTCP(dst, p []byte) ([]byte, error) {
 	idx := uint64(ei & 0x7fffffff)
 	if replayed(uint64(s.rtcpTop), &s.rtcpWin, idx, s.rtcpOK) {
 		return dst, ErrReplay
+	}
+	if err := c.keep(ssrc, s, known); err != nil {
+		return dst, err
 	}
 	if err := c.use(true); err != nil {
 		return dst, err

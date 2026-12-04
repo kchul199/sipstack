@@ -39,21 +39,21 @@
 | `POST /drain` | SIGTERM과 같은 드레인. **M5부터 토큰이 필요하다**(M4에서는 인증 없이 열렸다) |
 
 - 요청: `curl -H "Authorization: Bearer $VBGW_ADMIN_TOKEN" http://127.0.0.1:9100/calls`
-- 제한: 본문 64 KB(413), 출발지마다 초당 10건(429). 요청마다 감사 로그 한 줄(`module: admin`, 출발지, 메서드, 경로, 상태). 토큰과 본문은 남기지 않는다.
+- 제한: 본문 64 KB(413), 출발지마다 초당 10건(429). 속도 제한은 토큰 검사보다 먼저라 틀린 토큰도 초당 10건까지만 401을 받는다. 요청마다 감사 로그 한 줄(`module: admin`, 출발지, 메서드, 경로, 상태). 토큰과 본문은 남기지 않는다.
 
 ## 1-3. SBC 규칙, CDR, WebSocket, ICE-lite (M5 F4, F5, F7, F9)
 
 | 플래그 | 프로세스 | 뜻 |
 | --- | --- | --- |
 | `-sbc-rules file.json` | vbgw, sipproxy | 트렁크(출발지 CIDR 또는 TLS 도메인), 동시 호·CPS 상한, 차단 목록, 헤더 정리, 번호 변환, 코덱·SRTP 정책. SIGHUP이나 `POST /reload`로 다시 읽고, 틀린 파일이면 옛 규칙을 쓴다. 상한을 넘으면 503 + `Retry-After: 5`, 트렁크가 없거나 차단이면 403 |
-| `-hide-topology` | sipproxy(stateful만) | 다음 구간에 우리 Via 하나와 우리 Record-Route 하나만 보인다. 안쪽 Record-Route는 키가 프로세스마다 다른 토큰에 담기므로 재시작하면 이전 대화의 대화 안 요청은 403이다(D-45) |
+| `-hide-topology` | sipproxy(stateful만) | 다음 구간에 우리 Via 하나와 우리 Record-Route 하나만 보인다. 안쪽 Record-Route(다중 인터페이스면 안쪽 인터페이스 항목도)는 토큰에 담긴다. 키는 `-hide-key` 파일이고, 없으면 프로세스마다 무작위라 재시작하면 이전 대화의 대화 안 요청은 403이다(D-45) |
 | `-cdr-dir dir` | vbgw | 호마다 JSON 한 줄(`cdr.jsonl`). `-cdr-max-mb`(기본 100), `-cdr-max-age`(기본 1h)로 `cdr-<끝 시각>.jsonl`로 바꾼다. 번호는 가린다(`-cdr-raw-numbers`로 원문, 개인정보) |
 | `-cdr-hook URL` | vbgw | 레코드를 100개 또는 1초씩 묶어 POST(JSON lines). 토큰은 `VBGW_CDR_TOKEN`. 실패하면 1초부터 두 배씩 최대 60초 간격으로 다시 보내고, 큐(1만 건)가 넘치면 버리고 센다 |
 | `-ws-listen`, `-wss-listen`, `-ws-origins` | vbgw, echobot | 브라우저용 SIP over WebSocket. wss는 `-tls-cert`를 쓴다. Origin 목록이 비면 Origin 없는 클라이언트만 받는다. 우리는 WebSocket을 걸지 않으므로 그 클라이언트에게 가는 요청은 클라이언트가 연 연결로만 간다 |
 | `-ice` | vbgw | ICE를 제안한 호(브라우저)에 ICE-lite로 답한다. 소리는 DTLS-SRTP(M6) 전까지 브라우저와는 나지 않는다 |
 
 - 트렁크 프로파일(F10): 규칙 파일의 트렁크에 `"profile": "asterisk"`처럼 준다. 내장은 `generic`(기본: 프로파일 전과 같다)과 `asterisk`(B 레그에 100rel, Session-Expires 1800·refresher uac, Remote-Party-ID, ulaw 먼저). 파일의 `"profiles"`에 `base`를 바탕으로 `rel100`(require, supported, off), `dtmf`(rfc4733, info), `caller_id`(pai, pai+rpid, from), `session_expires`, `min_se`, `refresher`, `codec_order`를 바꾼 프로파일을 더한다. `dtmf: info`면 그 트렁크와는 DTMF를 `application/dtmf-relay` INFO로 주고받는다(지표 `vbgw_info_digits_total`, `vbgw_info_digits_sent_total`). 브리지 중에는 미디어 프로세스가 RFC 4733 패킷도 그대로 넘기므로 INFO 트렁크 쪽이 두 방식을 다 받을 수 있다
-- sipproxy `-hide-key file`: 은닉 토큰 키(64자리 16진수 한두 줄, 새 키 먼저, 0600). 노드들이 같은 파일을 쓰면 재시작·다른 노드에서도 대화 안 요청이 통한다. 키를 바꿀 때는 새 키를 첫 줄, 옛 키를 둘째 줄로 두고 SIGHUP(또는 `POST /reload`), 진행 중 대화가 끝난 뒤 옛 줄을 지운다. 없으면 시작 때 무작위 키와 경고 한 줄(D-45). 이 프로세스의 슬롯 지표는 `sbc_pending_invites`다
+- sipproxy `-hide-key file`: 은닉 토큰 키(64자리 16진수 한두 줄, 새 키 먼저, 0600). 노드들이 같은 파일을 쓰면 재시작·다른 노드에서도 대화 안 요청이 통한다. 첫 줄 키로 봉인하고 두 줄 모두로 연다. 노드마다 다시 읽는 시점이 다르므로 키는 세 단계로 바꾼다(서비스 검수 V9): ① 모든 노드의 파일을 "옛 키, 새 키"로 바꾸고 다시 읽기(SIGHUP 또는 `POST /reload`). 새 키는 열기만 한다 ② 모든 노드가 ①을 마친 뒤 "새 키, 옛 키"로 바꾸고 다시 읽기 ③ 진행 중 대화가 끝난 뒤(가장 긴 호 시간 이상) 옛 줄을 지우고 다시 읽기. 한 번에 "새 키, 옛 키"로 바꾸면 아직 다시 읽지 않은 노드가 새 키 토큰을 열지 못해 대화 안 요청이 403을 받는다. 없으면 시작 때 무작위 키와 경고 한 줄(D-45). 이 프로세스의 슬롯 지표는 `sbc_pending_invites`다
 - 지표: `sbc_*`(트렁크별 거절 이유, 정리한 헤더, 규칙 적중, 다시 읽기), `sip_proxy_topology_bad_total`, `cdr_*`(쌓임, 씀, 버림, 쓰기 실패, 회전, 훅 성공·실패·버림), `sip_ws_*`·`sip_wss_*`(업그레이드, Origin 거절, 프로토콜 오류, 1009), 미디어 `ice_nominated`, `ice_consent_lost`
 - CDR 원인 값: `caller_bye`, `callee_bye`, `b_failed`, `no_answer`, `cancelled`, `refused`, `transfer`, `bot_hangup`, `bot_lost`, `media_lost`, `drain`, `admin`, `overload`, `timeout`. 미디어 품질(`media`)과 녹취 파일 이름(`record`)은 미디어 프로세스가 레그를 풀 때 준 값이다. 미디어 프로세스가 답하지 않으면 비어 있다.
 
@@ -71,9 +71,9 @@
 
 - 비밀번호는 파일에 두지 않는다. `password_env`가 가리키는 환경 변수에서 읽고, 비어 있으면 시작을 거부한다(종료 코드 2). `next_hop`의 이름은 시작할 때 한 번 찾는다.
 - 갱신은 허가된 시간의 80 %에서 한다. 실패하면 30초부터 두 배씩 최대 30분까지(흔들림 포함) 기다리고, 503의 Retry-After는 그대로 따른다.
-- 등록이 하나라도 안 된 동안 `/readyz`는 503 `registration`이다. SIGTERM(드레인 뒤)에 모든 바인딩을 Expires 0으로 지운다(최대 5초).
+- 시작한 뒤 등록마다 첫 성공이 올 때까지 `/readyz`는 503 `registration <트렁크>`이다. 그 뒤 갱신이 실패해도 `/readyz`는 바뀌지 않는다. 모든 노드가 같은 PBX에 등록하므로 PBX 재시작 때 모든 노드가 한꺼번에 빠지지 않게 하려는 것이다(서비스 검수 V6). 운영 중 등록 실패는 `vbgw_registered{trunk}` 0과 로그 `registration: failed`(code, retry_in)로 본다. SIGTERM(드레인 뒤)에 바인딩이 있을 수 있는 모든 등록을 Expires 0으로 지운다. 진행 중인 REGISTER가 있으면 그것이 끝난 뒤 지운다(최대 5초).
 - `outbound: true`: Contact에 `+sip.instance`(`-instance-file`, 기본 `vbgw.instance`에 저장해 재시작해도 같다)와 `reg-id`, REGISTER에 `Supported: outbound, path`. 레지스트라가 outbound를 받으면 그 흐름으로 가는 B 레그 Contact에 `;ob`를 붙이고, Flow-Timer(없으면 UDP 25초, 연결 120초)의 80~100 % 간격으로 keepalive(UDP는 SIP 소켓에서 STUN Binding, TCP·TLS는 CRLF)를 보낸다. 10초 안에 답이 없으면 흐름이 끊긴 것으로 보고 다시 등록한다.
-- 지표: `vbgw_registered{trunk}`, `vbgw_registration_outbound{trunk}`, `vbgw_registration_failures_total{trunk}`, `vbgw_registration_flow_failures_total{trunk}`, `sip_udp_pings_total`, `sip_udp_pings_lost_total`, `sip_tcp_pings_total`, `sip_tcp_pings_lost_total`.
+- 지표: `vbgw_registered{trunk}`, `vbgw_registration_outbound{trunk}`, `vbgw_registration_failures_total{trunk}`, `vbgw_registration_flow_failures_total{trunk}`, `sip_udp_pings_total`, `sip_udp_pings_lost_total`, `sip_tcp_pings_total`, `sip_tcp_pings_lost_total`(TLS 트렁크는 `sip_tls_` 접두사). WebSocket 리스너가 답한 Ping은 `sip_ws_pings_answered_total`, `sip_wss_pings_answered_total`이다.
 - 레지스트라 역할(REG-006~017)은 아직 없다. 우리는 등록하는 쪽만 한다.
 
 ## 1-1. 시작 검증과 보안 설정 (M4 게이트 검수, D-37, D-38)
@@ -89,10 +89,11 @@
 | `-record-min-free` | vbgw-media | 1 GiB | 이 아래면 새 녹취를 시작하지 않는다 |
 | `-transfer-to` | vbgw | 없음 | 봇 전환 대상 호스트(고객 쪽, `-agent`, `-bot-lost`, `-bot-hangup` 호스트는 자동으로 허용) |
 | `-bot-lost`, `-bot-hangup` | vbgw | 없음(BYE) | 봇 엔진을 잃었을 때, 봇이 끊었을 때 고객을 넘길 상담사 URI |
-| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다(인증 없음) |
+| `-admin` | vbgw, vbgw-media, sipproxy | 없음 | loopback이나 관리망에만 연다. `/healthz`·`/readyz`·`/metrics`는 인증 없음, 관리 경로는 토큰(1-2장) |
 | `-drain`, `-drain-soft`, `-drain-agent` | vbgw | 120 s, 60 s, 5 min | 2장 |
 | `-drain` | vbgw-media | 6 min | vbgw `-drain-agent`보다 길게 |
 | `-tls-listen`, `-tls-cert`, `-tls-key`, `-tls-ca` | vbgw, sipproxy | 없음(TLS 끔) | SIP over TLS(M5 F1). 인증서는 PEM, SIGHUP 으로 재시작 없이 다시 읽는다. 상대 인증서는 RFC 5922 로 확인한다(SAN의 SIP URI, 그다음 DNS 이름, 와일드카드는 `-tls-allow-wildcard` 일 때만) |
+| `-tls-contact` | vbgw, echobot | `sips` | TLS 호의 우리 Contact. `sips`는 `sips:vbgw@host:port`, `transport`는 `sip:vbgw@host:port;transport=tls`(sips를 받지 않는 상대용). 포트만 있는 `sip:` URI는 RFC 3263을 따르는 상대가 UDP로 보내므로 쓰지 않는다(RFC 검수 R3) |
 | `-tls-client-auth` | vbgw, sipproxy | `none` | `request` 또는 `require` 면 상대의 클라이언트 인증서를 `-tls-ca` 로 확인한다 |
 | `-tls-cert-warn` | vbgw, sipproxy | 30일 | 만료가 이 안이면 하루 한 번 경고. 지표 `sip_tls_cert_expiry_seconds` |
 | `-prefer-tls` | vbgw, sipproxy | 끔 | DNS 가 TLS(NAPTR `SIPS+D2T`, `_sips._tcp`)를 주면 `sip:` 대상도 TLS 로 간다 |
@@ -116,6 +117,18 @@
 상담사(B 레그)의 실패 코드는 대부분 그대로 고객에게 간다. 다만 401/407은 403으로, 503은 500으로 바꾼다. 앞단이 우리 노드를 장애로 보지 않게 하기 위해서다.
 
 과부하와 공격 대비: `-max-tx`(샤드당 트랜잭션 상한, 0이면 기본 50000), `-src-rate`/`-src-burst`(출처별 초당 메시지), `-src-exempt`(제한하지 않을 PBX·SBC). 값은 `sizing.md`를 따른다.
+
+## 1-5. M4에서 M5로 올릴 때 바뀌는 동작
+
+배포 자동화와 감시 설정을 올리기 전에 확인한다(서비스 검수 V19).
+
+| 바뀐 것 | M4 | M5 | 할 일 |
+| --- | --- | --- | --- |
+| `POST /drain` | 인증 없음 | 토큰 필요. `VBGW_ADMIN_TOKEN`이 없으면 경로 자체가 없어 **404** | 롤링 업그레이드 스크립트에 토큰을 넣는다. 404를 성공으로 보지 않는다. SIGTERM으로도 같은 드레인이 된다 |
+| SIGHUP | 다시 읽을 것이 없으면 프로세스 종료(Go 기본 동작) | 언제나 "다시 읽기". 다시 읽을 것이 없으면 아무 일도 없다 | logrotate 등이 SIGHUP을 보내도 된다 |
+| `/readyz` | 등록 없음 | 등록이 있으면 각 등록의 첫 성공까지 503 `registration <트렁크>` | 시작 대기 시간에 등록 시간을 더한다 |
+| TLS Contact | `sip:vbgw@host:5061` | `sips:vbgw@host:5061`(`-tls-contact transport`면 `;transport=tls`) | sips를 받지 않는 상대면 `-tls-contact transport` |
+| WebSocket 지표 | 없음 | 보낸 keepalive `sip_ws_pings_total`, 받은 Ping에 답한 수 `sip_ws_pings_answered_total` | 대시보드 이름 확인 |
 
 ## 2. 드레인과 종료 (HAA-003, HAA-004, D-36)
 
