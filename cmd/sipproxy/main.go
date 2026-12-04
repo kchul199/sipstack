@@ -118,7 +118,7 @@ func main() {
 		peers = append(peers, pre)
 	}
 
-	sbcEng, sealer := sbcSetup(*mode, *sbcRules, *hide, *hideKey)
+	sbcEng, sealer, reload := sbcSetup(*mode, *sbcRules, *hide, *hideKey) // reload: POST /reload (ADM-006, ADM-010)
 	admTLS := admF.MustTLS()
 	tbl, err := table(rs)
 	if err != nil {
@@ -162,12 +162,7 @@ func main() {
 	}
 	var tlsTP *transport.TCP
 	var tlsCols []obs.Collector
-	reload := adminapi.FileItem("sbc", *sbcRules, sbcEng.Reload) // POST /reload (ADM-006, ADM-010)
-	if sealer != nil && *hideKey != "" {
-		reload = append(reload, adminapi.FileItem("hide_key", *hideKey, sealer.Reload)...)
-		go watchKey(sealer, *hideKey, func(m string) { say("%s", m) })
-	}
-	if tlsF.On() {                                               // SIP over TLS (F1): sips requests go only here (TLS-017)
+	if tlsF.On() { // SIP over TLS (F1): sips requests go only here (TLS-017)
 		var tlsStore *certs.Store
 		if tlsTP, tlsStore, err = tlsF.Build(transport.TCPConfig{Clock: clock.Real{}, Log: lg}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -272,7 +267,7 @@ func main() {
 
 // sbcSetup loads the SBC rules and makes the topology key (M5 F4); both
 // need the stateful mode (D-45). It exits on a bad setting.
-func sbcSetup(mode, rules string, hide bool, keyFile string) (*sbc.Engine, *sbc.Sealer) {
+func sbcSetup(mode, rules string, hide bool, keyFile string) (*sbc.Engine, *sbc.Sealer, []adminapi.Item) {
 	if keyFile != "" && !hide {
 		fmt.Fprintln(os.Stderr, "-hide-key needs -hide-topology")
 		os.Exit(2)
@@ -287,8 +282,9 @@ func sbcSetup(mode, rules string, hide bool, keyFile string) (*sbc.Engine, *sbc.
 		os.Exit(2)
 	}
 	e.Pending = true // max_calls counts INVITE transactions here (D-45)
+	items := adminapi.FileItem("sbc", rules, e.Reload)
 	if !hide {
-		return e, nil
+		return e, nil, items
 	}
 	if keyFile != "" {
 		s, err := sbc.LoadSealer(keyFile)
@@ -296,7 +292,8 @@ func sbcSetup(mode, rules string, hide bool, keyFile string) (*sbc.Engine, *sbc.
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		return e, s
+		go watchKey(s, keyFile, func(m string) { say("%s", m) })
+		return e, s, append(items, adminapi.FileItem("hide_key", keyFile, s.Reload)...)
 	}
 	s, err := sbc.NewSealer()
 	if err != nil {
@@ -304,7 +301,7 @@ func sbcSetup(mode, rules string, hide bool, keyFile string) (*sbc.Engine, *sbc.
 		os.Exit(1)
 	}
 	say("sipproxy: -hide-topology with a random key: in-dialog requests after a restart, or on another node, get 403 (give -hide-key to share a key)")
-	return e, s
+	return e, s, items
 }
 
 // watchKey reloads the topology key file on SIGHUP; a bad file keeps the
