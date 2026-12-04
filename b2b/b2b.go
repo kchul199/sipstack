@@ -100,6 +100,7 @@ type LegStats struct {
 	BFailed4xx, BFailed5xx, BFailed6xx     atomic.Uint64
 	BNoAnswer, RingTimeouts                atomic.Uint64 // 408: no response, or rang too long
 	Orphans, Replaced, MediaLost, BotCalls atomic.Uint64
+	InfoDigits, InfoDigitsSent             atomic.Uint64 // DTMF in INFO (CMP-004)
 	// graceful stop (drain.go)
 	DrainRejected, BotNotified, HandedOff, HandoffFailed, Farewells atomic.Uint64
 	TransfersRefused                                                atomic.Uint64
@@ -130,14 +131,15 @@ type state struct {
 	trunk       *sbc.Trunk
 	release     func()
 	numbers     []sbc.Change
-	aRemote     string    // A was replaced (RFC 3891): the new A leg lives on the shard of this Call-ID
-	moving      bool      // a Replaces INVITE is taking A over
-	ringOut     bool      // the B leg rang too long: we cancelled it (B2B-015)
-	orphanSince time.Time // first seen with one live leg (B2B-018)
-	handoff     int       // drain: 1 the agent call is being handed to the caller's side, 2 that failed
-	botLost     bool      // the bot engine is gone; a bridge to BotLostTarget is the call's last chance
-	farewell    bool      // drain: the farewell is playing, BYE follows
-	callFacts             // for the call's record (M5 F5)
+	aRemote     string     // A was replaced (RFC 3891): the new A leg lives on the shard of this Call-ID
+	moving      bool       // a Replaces INVITE is taking A over
+	ringOut     bool       // the B leg rang too long: we cancelled it (B2B-015)
+	orphanSince time.Time  // first seen with one live leg (B2B-018)
+	handoff     int        // drain: 1 the agent call is being handed to the caller's side, 2 that failed
+	botLost     bool       // the bot engine is gone; a bridge to BotLostTarget is the call's last chance
+	farewell    bool       // drain: the farewell is playing, BYE follows
+	callFacts              // for the call's record (M5 F5)
+	bTrunk      *sbc.Trunk // the B leg's trunk (its profile, F10)
 }
 
 // xferKind is the transfer a B leg was placed for.
@@ -302,14 +304,20 @@ func (b *B2B) lg(st *state) *slog.Logger {
 // trunkCodecs are our codecs the trunk allows, in our order (SBC-021); nil
 // when it has no list (the default set).
 func trunkCodecs(t *sbc.Trunk) []sdp.Codec {
-	if t == nil || len(t.Codecs) == 0 {
+	if t == nil || (len(t.Codecs) == 0 && len(sbc.ProfileOf(t).CodecOrder) == 0) {
 		return nil
 	}
-	out := []sdp.Codec{}
+	have := map[string]sdp.Codec{}
+	var names []string
 	for _, c := range []sdp.Codec{sdp.PCMU, sdp.PCMA} {
 		if t.CodecAllowed(c.Name) {
-			out = append(out, c)
+			have[c.Name] = c
+			names = append(names, c.Name)
 		}
+	}
+	out := []sdp.Codec{}
+	for _, n := range sbc.ProfileOf(t).OrderCodecs(names) { // the profile's order (CMP-007)
+		out = append(out, have[n])
 	}
 	return out
 }

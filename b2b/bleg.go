@@ -32,6 +32,7 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 				return
 			}
 			bt := b.outTrunk(st, target)
+			st.bTrunk = bt
 			st.capsB = b.caps(bt, addr, port)
 			st.negB = sdp.NewNegotiator(uint64(len(bID)) + 7)
 			o := ua.InviteOpts{Target: target, From: from, To: target, CallID: bID}
@@ -50,6 +51,7 @@ func (b *B2B) placeB(st *state, aCallID, target, from string) {
 				}
 			}
 			if bt != nil { // outbound policy of the B leg's trunk (SBC-007, SBC-008, SBC-013)
+				applyProfile(&o, sbc.ProfileOf(bt), st.a.Req) // the trunk's equipment (F10)
 				o.Headers = b.cfg.SBC.StripOutPairs(bt, o.Headers)
 				o.Edit = func(m *syntax.Message) {
 					st.numbers = append(st.numbers, b.cfg.SBC.Translate(bt, sbc.Out, m)...)

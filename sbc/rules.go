@@ -25,6 +25,9 @@ type File struct {
 	// default) or the name of a trunk to treat it as.
 	Default string      `json:"default,omitempty"`
 	Trunks  []TrunkFile `json:"trunks"`
+	// Profiles adds vendor profiles to the built-in generic and asterisk
+	// (F10, CMP-002).
+	Profiles map[string]ProfileFile `json:"profiles,omitempty"`
 }
 
 // TrunkFile is one trunk as written.
@@ -85,6 +88,7 @@ type Trunk struct {
 	SRTP                  string
 	PlainBridge           bool
 	Profile               string
+	Prof                  *Profile // resolved (CMP-002); generic when Profile is empty
 }
 
 // NumberRule is a compiled number rule.
@@ -142,11 +146,22 @@ func Parse(b []byte) (*Rules, error) {
 // Compile checks f and builds the rules.
 func Compile(f File) (*Rules, error) {
 	r := &Rules{}
+	profs, err := compileProfiles(f.Profiles)
+	if err != nil {
+		return nil, fmt.Errorf("sbc rules: %w", err)
+	}
 	seen := map[string]bool{}
 	for i, tf := range f.Trunks {
 		t, err := compileTrunk(tf)
 		if err != nil {
 			return nil, fmt.Errorf("sbc rules: trunk %d (%q): %w", i+1, tf.Name, err)
+		}
+		name := tf.Profile
+		if name == "" {
+			name = "generic"
+		}
+		if t.Prof = profs[name]; t.Prof == nil {
+			return nil, fmt.Errorf("sbc rules: trunk %d (%q): profile %q is not defined", i+1, tf.Name, name)
 		}
 		if seen[t.Name] {
 			return nil, fmt.Errorf("sbc rules: trunk name %q twice", t.Name)

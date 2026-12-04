@@ -443,3 +443,32 @@ func TestPendingGaugeName(t *testing.T) {
 		}
 	}
 }
+
+// Profiles: built-in generic (the default) and asterisk, file profiles on a
+// base, refused values and names; the codec order puts listed ones first.
+// req: CMP-002, CMP-007
+func TestProfiles(t *testing.T) {
+	r, err := Parse([]byte(`{"profiles": {"a": {"base": "asterisk", "dtmf": "info"}, "b": {"base": "a", "codec_order": ["PCMA"]}},
+	  "trunks": [{"name": "x", "sources": ["10.0.0.0/8"], "profile": "b"}, {"name": "y", "sources": ["10.1.0.0/16"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := r.Trunk("x").Prof, r.Trunk("y").Prof
+	if x.DTMF != "info" || x.CallerID != "pai+rpid" || x.SessionExpires != 1800 || x.CodecOrder[0] != "PCMA" || y != Generic || ProfileOf(nil) != Generic {
+		t.Fatalf("x %+v y %+v", x, y)
+	}
+	if got := x.OrderCodecs([]string{"PCMU", "G729", "PCMA"}); strings.Join(got, ",") != "PCMA,PCMU,G729" {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{
+		`{"trunks": [{"name": "x", "sources": ["10.0.0.0/8"], "profile": "nope"}]}`,
+		`{"profiles": {"a": {"dtmf": "inband"}}, "trunks": []}`,
+		`{"profiles": {"a": {"session_expires": 30}}, "trunks": []}`,
+		`{"profiles": {"a": {"base": "b"}, "b": {"base": "a"}}, "trunks": []}`,
+		`{"profiles": {"a": {"refresher": "both"}}, "trunks": []}`,
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

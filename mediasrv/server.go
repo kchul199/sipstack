@@ -285,6 +285,25 @@ var callOps = map[string]func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error
 		}
 		return nil, nil
 	},
+	mctl.OpDigitIn: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) { // digits that came as INFO (CMP-004)
+		var a mctl.DTMFArgs
+		if e := decode(m, &a); e != nil {
+			return nil, e
+		}
+		if len(a.Digits) > 32 {
+			return nil, bad("too many digits")
+		}
+		bot := x.bot.Load()
+		for i := 0; i < len(a.Digits); i++ {
+			if !strings.ContainsRune("0123456789*#ABCD", rune(a.Digits[i])) {
+				return nil, bad("not a DTMF digit")
+			}
+			if bot != nil {
+				bot.Digit(a.Digits[i], 100)
+			}
+		}
+		return nil, nil
+	},
 	mctl.OpBridge: func(s *Server, x *call, m *mctl.Msg) (any, *mctl.Error) {
 		var a mctl.BridgeArgs
 		if e := decode(m, &a); e != nil {

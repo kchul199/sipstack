@@ -204,10 +204,10 @@ func TestAdminCalls(t *testing.T) {
 	if len(cs) != 1 || cs[0].ID != "call-1@x" || cs[0].State != "answered" || cs[0].Legs != 2 || cs[0].From == "caller" || cs[0].Start.IsZero() {
 		t.Fatalf("calls %+v", cs)
 	}
-	res := make(chan bool, 2)
-	_ = g.st.Post("nope@x", func() { res <- g.b2bOf("nope@x").EndCall("nope@x") })
-	_ = g.st.Post("call-1@x", func() { res <- b.EndCall("call-1@x") })
-	if <-res || !<-res {
+	none, found := make(chan bool, 1), make(chan bool, 1) // shards answer in any order
+	_ = g.st.Post("nope@x", func() { none <- g.b2bOf("nope@x").EndCall("nope@x") })
+	_ = g.st.Post("call-1@x", func() { found <- b.EndCall("call-1@x") })
+	if <-none || !<-found {
 		t.Fatal("EndCall results")
 	}
 	byeA, _ := recv(t, g.caller, "BYE")
