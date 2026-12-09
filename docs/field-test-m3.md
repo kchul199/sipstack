@@ -469,6 +469,18 @@ cd test/interop
 
 기대 결과(`out/summary.txt`): `판정: PASS 14, FAIL 0`, `bot engine sessions: [('websockets', 'bridged', True, …), ('websockets', 'bot_hangup', None, …)]`, `start decoded by the other implementation: version 0.2, rate 8000`. 스크립트 자체는 `BOT_IMPL=go-ws ./run_interop.sh` 로 확인한다.
 
+### 14.5 TLS 교차 확인 (wss, grpcs, BTL-010, 2026-12-09 추가)
+
+같은 두 서버를 TLS로 띄우고 클라이언트 인증서를 요구하게 한다. 스크립트가 시험 CA, 봇 서버 인증서(SAN `127.0.0.1`), vbgw-media 클라이언트 인증서를 `out/certs`에 새로 만든다(`tools/mkcert`). vbgw-media는 `-bot wss://…` 또는 `grpcs://…`와 `-bot-ca`, `-bot-cert`, `-bot-key`로 붙는다.
+
+```bash
+cd test/interop
+BOT_TLS=1 ./run_ws.sh       # websockets, wss://127.0.0.1:8090/v0/session
+BOT_TLS=1 ./run_grpcio.sh   # grpcio, grpcs://127.0.0.1:50051
+```
+
+기대 결과: `판정: PASS 15, FAIL 0`, 마지막 PASS 줄이 `TLS on both sessions with our client certificate`다. `BOT_IMPL=go BOT_TLS=1`, `BOT_IMPL=go-ws BOT_TLS=1`은 Go 시험 봇 엔진으로 스크립트를 확인한다(13개). 2026-12-09 처음 돌려 BTL-010을 닫았다. 이때 판정의 봇 규격 버전 기대값을 0.3에서 0.4로 고쳤다(M6 S3, 평문 판도 같이 고침).
+
 ### 14.3 막힐 때
 
 | 증상 | 확인 |
