@@ -10,9 +10,9 @@
 | --- | --- |
 | S1 F0 (M5 P2 10건) | ICE-018, ADM-011·012, REG-021·022, SBC-029·030, CDR-014·015, OPS-014 자동 시험 |
 | S1 F1·F2 (SOK, PRF) | SOK-001·002·008·009, PRF-001~003 자동 시험과 짧은 소크. SOK-003~007(24시간 소크)은 소크 장소(D-53)에서 실행 대기 |
-| S2 (IOP, CMP) | CMP-009·010, IOP-005. IOP-001~003은 12/09 FreeSWITCH 랩으로 닫음(`evidence.md`). IOP-004(SBC 랩)는 실행 대기 |
+| S2 (IOP, CMP) | CMP-009·010, IOP-005. IOP-001~003은 12/09 FreeSWITCH 랩으로 닫음(`evidence.md`). IOP-004는 12/09 SBC 랩으로 닫음 |
 | S3 (UAC, RSN, SDP, COD, VBG) | UAC-018·019, RSN-001~003, VBG-028~030, SDP-020·021, COD-007·009~011 자동 시험. COD-008(ITU 벡터) 대기 |
-| `reqcheck -strict` | 864건 중 841 연결(12/09). RSN 접두어를 켰다. 열린 23건(-skip): M5에서 이월된 16건, IOP-004, SOK-003~007, COD-008 |
+| `reqcheck -strict` | 864건 중 842 연결(12/09). RSN 접두어를 켰다. 열린 22건(-skip): M5에서 이월된 16건, SOK-003~007, COD-008 |
 
 10-X장의 SOK은 M6에서 CI에 들어갔다. "요구사항 표에 아직 없는 RFC 기능" 가운데 G.722, multipart SDP, 3xx 다시 걸기는 M6 S3에서 구현했다.
 

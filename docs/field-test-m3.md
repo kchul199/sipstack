@@ -696,4 +696,6 @@ LAB_FS=1 LAB_FS_CONTACT=sips ./up.sh   # 두 번째 실행: sips: Contact (D-47 
 
 ### 20-4. SBC 랩 다시 (IOP-004)
 
+2026-12-09 M6 코드로 돌려 IOP-004 를 닫았다(`evidence.md`, Kamailio 5.6.3, rtpengine 10.5.3). 우리가 끊는 2차 시험은 같은 실행에서 두 번째 호를 건 뒤 `docker stop fieldlab-echobot` 으로 했다. 이 모드의 sniffer 는 echobot 의 네트워크를 함께 쓰므로(`network_mode: service:echobot`) echobot 이 멈출 때 같이 멈춰, 우리 BYE 는 캡처에 남지 않는다. BYE 의 Route 와 200 OK 는 `echobot.log.jsonl` 에서 본다.
+
 9장의 `LAB_SBC=1 ./up.sh`(Kamailio + rtpengine)를 M6 코드로 한 번 더 돌린다. 판정은 9장과 같다. 결과는 `docs/interop.md`의 SBC 행에 적는다.

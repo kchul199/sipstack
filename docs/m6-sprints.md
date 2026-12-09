@@ -55,3 +55,4 @@
 | 12/09 | 랩 | `LAB_SECURE=1`(Asterisk 23.5): TLS-026, SRT-025 닫음. 틀린 SAN 인증서는 양쪽 모두 거부. 결함 수정: `sip:...;transport=tls` 대상을 `-prefer-tls` 없이 버림(TLS-019, `TestLocateTLS` 보강, 변이 확인). 7090 에코 경로의 DTMF 패킷 폭주는 HANDOFF에 남김 | `9e2eceb` |
 | 12/09 | 랩 | `LAB_M5=1`(Asterisk 23.5): OUT-009, CMP-008 닫음. 판정 스크립트 `analyze_m5.py` 고침: 등록 Contact는 Request-URI host:port로 세고(Asterisk가 사용자부를 번호로 바꿈), Remote-Party-ID는 A 레그에 PAI가 있을 때만 요구 | |
 | 12/09 | 랩 | `LAB_PROXY=1 LAB_HIDE=1`: SBC-028 닫음(은닉은 사용자 호, 트렁크 상한 503은 Asterisk에서 건 호로 확인) | |
+| 12/09 | 랩 | `LAB_SBC=1`(Kamailio 5.6.3 + rtpengine 10.5.3): IOP-004 닫음, `summary.txt` 22항목 PASS, 우리 BYE는 SBC Route로 감 | |
