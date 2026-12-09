@@ -19,3 +19,6 @@
 | PRF-002 | 문서 `sizing.md` "M6: 호당 실측"(측정 환경·표·해석, `test/perf/measure.sh` 결과 50·100·200·400호) | 12/04 |
 | IOP-005 | 문서 `docs/interop.md`(장비 × 기능 표, 근거 증빙과 랩 장) | 12/04 |
 | CMP-010 | 문서 `operations-vbgw.md` 1-3장(내장 프로파일 세 개, 새 장비 프로파일 작성법), `docs/interop.md` 2장 | 12/04 |
+| IOP-001 | 랩 FreeSWITCH 1.11.3 20261209-112606: 7100 봇 호 200, 양방향 RTP, BYE, 봇 호에서 9로 7090 브리지. 20261209-130601: 7000 상담사 브리지 양방향 RTP, 사용자가 들어 확인 | 12/09 |
+| IOP-002 | 같은 랩 20261209-130601: vbgw REGISTER 401 뒤 200, 등록 Contact로 온 7300 호 200(24초 통화)과 BYE | 12/09 |
+| IOP-003 | 같은 랩 20261209-124225: 7400 TLS 5091 레코드, SRTP 흐름 1·평문 0, Contact `;transport=tls`(기본). FreeSWITCH의 BYE가 TLS로 옴(UDP 캡처에 이 호의 SIP 0건, vbgw 로그에 BYE) | 12/09 |

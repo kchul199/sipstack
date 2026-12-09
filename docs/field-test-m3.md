@@ -638,7 +638,13 @@ LAB_PROXY=1 LAB_HIDE=1 ./up.sh
 
 ## 20. M6 S2: FreeSWITCH 상호 운용 (랩, IOP-001~004, CMP-009)
 
-Asterisk 자리에 FreeSWITCH를 두고 VBGW를 붙인다. 목적은 "Asterisk 말고 다른 PBX에도 붙는가"를 보는 것이다(D-51). 이 모드는 Docker 없는 환경에서 만들었다. FreeSWITCH 이미지(`safarov/freeswitch`)와 설정(`lab/freeswitch/freeswitch.xml`)은 첫 실행에서 손볼 수 있으니, 막히면 `docker logs fieldlab-freeswitch`를 공유한다.
+Asterisk 자리에 FreeSWITCH를 두고 VBGW를 붙인다. 목적은 "Asterisk 말고 다른 PBX에도 붙는가"를 보는 것이다(D-51). 이 모드는 Docker 없는 환경에서 만들었고, 2026-12-09 사용자 Mac에서 처음 돌려 IOP-001~003을 닫았다(FreeSWITCH 1.11.3). 그때 설정을 고친 것: 소프트폰 등록을 랩 도메인 하나로 받기, 소프트폰 NAT 처리, 바깥 주소는 소프트폰에게만(`autonat:`), 7400 레그에 SRTP 강제.
+
+막힐 때:
+- 1001과 1002는 **서로 다른 앱**에 등록한다(예: Linphone과 Zoiper). 한 앱에 두 계정을 넣으면 1002에서 받는 순간 앱이 1001의 거는 호를 끊는다(CANCEL·BYE `ORIGINATOR_CANCEL`).
+- 랩을 다시 올린 뒤 소프트폰이 등록되지 않으면 앱을 완전히 종료했다 다시 연다. Docker Desktop의 UDP 포워딩이 예전 출발 포트를 기억해 패킷이 컨테이너에 닿지 않는다.
+- vbgw가 FreeSWITCH보다 먼저 떠서 첫 등록이 503이면 5분 뒤에 다시 등록한다. 기다리지 않으려면 `docker restart fieldlab-vbgw`.
+- 같은 Mac의 두 소프트폰은 마이크와 스피커를 함께 쓰므로 귀로는 소리 방향을 가리기 어렵다. 방향은 캡처로 본다.
 
 ### 20-1. 올리기
 
