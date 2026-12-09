@@ -25,4 +25,5 @@
 | SRT-025 | 같은 랩 20261209-133805: PBX↔미디어 RTP는 182바이트 SRTP 15,177개, 평문 172바이트 0개. 세 호 모두 양방향 흐름(7090·7000은 A·B 레그 네 방향) | 12/09 |
 | OUT-009 | 랩 Asterisk 23.5 등록 20261209-140119: vbgw가 고정 contact 없는 aor에 REGISTER(200 67번), PBX가 등록 주소로 새 INVITE 5개(7090·7000·7100), `flap.sh`로 90초 떼자 갱신 3번 실패 뒤 다시 등록, 그 뒤 7090 호 200. Asterisk가 Outbound를 광고하지 않아 Outbound 없이 등록(`vbgw_registration_outbound 0`). 판정은 고친 `analyze_m5.py`로 다시 냄(처음 요약은 `summary.orig.txt`) | 12/09 |
 | CMP-008 | 같은 실행: 트렁크 프로파일 `asterisk`로 B 레그 INVITE 4개 모두 100rel, Session-Expires 1800, ulaw 먼저. Remote-Party-ID는 PAI가 온 호 3개에 있고 PAI 없는 시험 호 1개에는 없음(받은 PAI로만 만든다, 게이트 R4) | 12/09 |
+| SBC-028 | 랩 proxy 은닉 모드 20261209-150819: proxy → echobot 메시지 59개, Via·Record-Route·Route·장비 이름 헤더에 PBX 주소 0, 요청의 Via 1개(7000 세 호). 20261209-153246: 7203이 울리는 동안 온 7000 INVITE를 503(Retry-After)으로 거부, 7203은 Timer C 10초 뒤 487 | 12/09 |
 | IOP-003 | 같은 랩 20261209-124225: 7400 TLS 5091 레코드, SRTP 흐름 1·평문 0, Contact `;transport=tls`(기본). FreeSWITCH의 BYE가 TLS로 옴(UDP 캡처에 이 호의 SIP 0건, vbgw 로그에 BYE) | 12/09 |

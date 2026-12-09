@@ -643,7 +643,16 @@ LAB_PROXY=1 LAB_HIDE=1 ./up.sh
 | 1 | 1001 에서 7000, 몇 초 뒤 끊음 | 에코가 들리고 정상 종료 |
 | 2 | 1001 에서 7203(Timer C 동안 울림)을 걸어 둔 채, 두 번째 줄(또는 1002)에서 7000 | 두 번째 호가 바로 실패한다(503) |
 
-`summary.txt` 판정: proxy → echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개, 503 이 1건 이상. From, To, Contact 와 SDP 는 proxy 가 바꾸지 않는다(그것까지 가리는 것은 B2BUA 다).
+`summary.txt` 판정: proxy → echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개, 503 이 1건 이상.
+
+2026-12-09 처음 돌려 SBC-028 을 닫았다(`evidence.md`, 실행 두 번). 상한 시험(2번)은 소프트폰 없이 Asterisk 에서 걸어도 된다. 7203 을 건 뒤 10초 안에 7000 을 건다.
+
+```bash
+docker exec fieldlab-asterisk asterisk -rx "channel originate Local/7203@lab-in application Wait 20"
+docker exec fieldlab-asterisk asterisk -rx "channel originate Local/7000@lab-in application Wait 4"   # 503 이어야 한다
+```
+
+이 실행만으로는 proxy → echobot 메시지가 없어 은닉 판정이 FAIL 로 나온다. 은닉은 1번(7000 이 연결된 호)이 있는 실행에서 본다. From, To, Contact 와 SDP 는 proxy 가 바꾸지 않는다(그것까지 가리는 것은 B2BUA 다).
 
 ## 20. M6 S2: FreeSWITCH 상호 운용 (랩, IOP-001~004, CMP-009)
 

@@ -12,7 +12,7 @@
 | S1 F1·F2 (SOK, PRF) | SOK-001·002·008·009, PRF-001~003 자동 시험과 짧은 소크. SOK-003~007(24시간 소크)은 소크 장소(D-53)에서 실행 대기 |
 | S2 (IOP, CMP) | CMP-009·010, IOP-005. IOP-001~003은 12/09 FreeSWITCH 랩으로 닫음(`evidence.md`). IOP-004(SBC 랩)는 실행 대기 |
 | S3 (UAC, RSN, SDP, COD, VBG) | UAC-018·019, RSN-001~003, VBG-028~030, SDP-020·021, COD-007·009~011 자동 시험. COD-008(ITU 벡터) 대기 |
-| `reqcheck -strict` | 864건 중 840 연결(12/09). RSN 접두어를 켰다. 열린 24건(-skip): M5에서 이월된 17건, IOP-004, SOK-003~007, COD-008 |
+| `reqcheck -strict` | 864건 중 841 연결(12/09). RSN 접두어를 켰다. 열린 23건(-skip): M5에서 이월된 16건, IOP-004, SOK-003~007, COD-008 |
 
 10-X장의 SOK은 M6에서 CI에 들어갔다. "요구사항 표에 아직 없는 RFC 기능" 가운데 G.722, multipart SDP, 3xx 다시 걸기는 M6 S3에서 구현했다.
 
@@ -26,7 +26,7 @@ main 기준이다(S1~S5와 게이트 검수 수정은 merge됨). 진행 기록�
 | F1 TLS (26건) | TLS-001~025 자동 시험 연결. TLS-026은 12/09 `LAB_SECURE=1` 랩으로 닫음 |
 | F2 BTL (10건) | BTL-001~009 자동 시험·스모크 연결. BTL-010(Mac에서 Python websockets·grpcio TLS 교차 확인) 대기 |
 | F3 SRT (26건) | SRT-001~024 자동 시험 연결(RFC 3711 벡터, 퍼저, 스모크). SRT-025는 12/09 랩으로 닫음, SRT-026(키 수명 재협상)은 M6으로 미룸(D-46) |
-| F4 SBC (28건) | SBC-001~027 자동 시험 연결(B2BUA와 proxy, 은닉 모드, 퍼저). SBC-028(은닉 모드 랩 캡처) 대기 |
+| F4 SBC (28건) | SBC-001~027 자동 시험 연결(B2BUA와 proxy, 은닉 모드, 퍼저). SBC-028은 12/09 랩으로 닫음 |
 | F5 CDR (13건) | CDR-001~012 자동 시험, CDR-013 CI 스모크(`vbgw_bot.py`)로 닫음 |
 | F6 ADM (10건) | ADM-001~010 자동 시험과 스모크(`vbgw_config.py`) |
 | F7 WSK (13건) | WSK-001~012 자동 시험과 스모크(`ws.py`). WSK-013(브라우저 교차 확인, `test/webrtc`) 대기 |
