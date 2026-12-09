@@ -586,7 +586,14 @@ docker exec fieldlab-asterisk asterisk -rx "core show channels verbose" | head
 - TLS 레코드(핸드셰이크와 데이터)가 있다
 - PBX <-> 미디어 RTP 가 182바이트(SRTP, 80비트 태그)이고 평문 172바이트가 0건
 
-**(선택) 틀린 인증서**: `down.sh` 뒤 `./certs` 를 지우고, 다른 CA 로 만든 `vbgw.pem` 을 넣어 다시 올리면(`certs` 서비스는 파일이 있으면 만들지 않는다) Asterisk 가 TLS 연결을 거부해 호가 실패해야 한다(TLS-026 둘째 조건). 끝나면 `./certs` 를 지워 원래대로 돌린다.
+**틀린 인증서(TLS-026 둘째 조건)**: `down.sh` 뒤 `./certs` 를 복사해 두고, 같은 CA 로 SAN 이 틀린 인증서를 만들어 다시 올린다(`certs` 서비스는 파일이 있으면 만들지 않는다). 소프트폰 없이 `docker exec fieldlab-asterisk asterisk -rx "channel originate Local/7090@lab-in application Wait 6"` 로 건다. 끝나면 복사해 둔 인증서로 되돌린다.
+
+```bash
+go run ./tools/mkcert -dir test/field/lab/certs -name pbx -san 172.29.77.99,wrong.lab   # vbgw 가 B 레그를 거부: sip_tls_handshake_failed_total{reason="name"}
+go run ./tools/mkcert -dir test/field/lab/certs -name vbgw -san 172.29.77.99,wrong.lab  # Asterisk 가 거부: server identity does not match
+```
+
+2026-12-09 처음 돌려 TLS-026, SRT-025 를 닫았다(`evidence.md`). 이때 vbgw 가 `sip:...;transport=tls` 상담사 주소를 `-prefer-tls` 없이는 버리던 결함을 고쳤다(TLS-019, 커밋 `9e2eceb`).
 
 막힐 때:
 - Asterisk 로그에 `res_srtp` 나 `SRTP` 를 못 찾는다는 줄이 있으면 이미지에 SRTP 모듈이 없다. `docker exec fieldlab-asterisk asterisk -rx "module show like srtp"` 로 확인하고 결과를 공유한다(이미지를 바꿔야 한다).

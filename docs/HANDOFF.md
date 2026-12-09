@@ -11,7 +11,7 @@
   - 스모크 15개 통과(`vbgw_config.py`에 `-bot-rate` 잘못된 값 검사 추가).
   - `reqcheck -strict` 833/864(RSN 접두어를 켬, 열린 31건은 아래).
 - 결정: D-48~D-55 모두 확정(D-49~D-55는 12/09, 임시 적용안 그대로). D-51의 상용 장비 이름은 아직 없다. D-53은 Mac에서 먼저 돌리고 Linux 서버가 생기면 다시 돌린다.
-- 12/09 브랜치 `m6-s4`(main `3c53b60`에서 땀): 결정 확정, 랩 스크립트 실행 권한, FreeSWITCH 랩 설정 고침, IOP-001~003 닫음(`reqcheck -strict` 836/864). 사용자 Mac의 `go test -race`는 `transport` 하나만 실패한다(`TestTCP_PerSourceLimit`이 127.0.0.2를 쓰는데 macOS 루프백에 없음, CI는 통과).
+- 12/09 브랜치 `m6-s4`(main `3c53b60`에서 땀): 결정 확정, 랩 스크립트 실행 권한, FreeSWITCH 랩 설정 고침, IOP-001~003, TLS-026, SRT-025 닫음(`reqcheck -strict` 838/864). TLS 랩에서 찾은 결함을 고쳤다: `sip:...;transport=tls` 대상을 `-prefer-tls` 없이는 버려 B 레그가 500으로 실패했다(TLS-019, `ua/uac_locate.go`). 사용자 Mac의 `go test -race`는 `transport` 하나만 실패한다(`TestTCP_PerSourceLimit`이 127.0.0.2를 쓰는데 macOS 루프백에 없음, CI는 통과).
 
 ## 이번에 한 일 (M6 S1~S3, 12/04)
 
@@ -39,12 +39,13 @@
 2. **랩(사용자, Mac Docker)**: 결과 `summary.txt`를 받아 `docs/evidence.md`로 닫는다.
    - ~~`LAB_FS=1 ./up.sh`: IOP-001~003~~ 12/09 닫음. 남은 것은 `LAB_FS=1 LAB_FS_CONTACT=sips`(D-47 `sips:` 형식, 7400만).
    - SBC 랩 다시: IOP-004.
-   - M5에서 이월: `LAB_SECURE=1`(TLS-026, SRT-025, D-47 두 형식), `LAB_M5=1`(CMP-008, OUT-009), `LAB_PROXY=1 LAB_HIDE=1`(SBC-028), Mac 교차 확인(BTL-010, WSK-013, ICE-017).
+   - M5에서 이월: ~~`LAB_SECURE=1`(TLS-026, SRT-025)~~ 12/09 닫음(D-47 `sips:` 형식은 이 랩에 전환 설정이 없어 남음), `LAB_M5=1`(CMP-008, OUT-009), `LAB_PROXY=1 LAB_HIDE=1`(SBC-028), Mac 교차 확인(BTL-010, WSK-013, ICE-017).
    - 가능하면 FreeSWITCH 랩에서 G.722 트렁크(`codecs`에 `G722`)로 한 통 걸어 본다.
 3. **소크(D-53)**: 별도 Linux 서버에서 24시간(`docs/soak.md`). SOK-003~007을 닫는다.
-4. **정리할 것**: vbgw 첫 등록이 503이면 5분 뒤에야 다시 등록한다(랩마다 재시작으로 피함). 랩은 FreeSWITCH가 준비된 뒤 vbgw를 띄우고, 운영 재시도 간격이 맞는지 본다. macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
-5. **COD-008**: ITU-T G.722 시험 벡터를 구하면 비트 단위로 맞춘다. 지금은 왕복 SNR로만 확인했다.
-6. **M6 S4 이후**: `m6-plan.md`의 다음 스프린트(DTLS-SRTP 등). 시작 전에 `requirements/m6.md`에 S4 요구사항을 쓴다.
+4. **볼 것**: `LAB_SECURE` 7090 호(Asterisk Echo를 거쳐 돌아오는 경로)에서 키 한 번에 RFC 4733 패킷이 약 1초 동안 초당 약 1,500개 돌았다(`evidence/20261209-133805`, 26바이트 SRTP, 이벤트 2개). Asterisk가 vbgw A 레그에서 받은 DTMF를 1 ms 안에 같은 레그로 다시 보내고, vbgw-media는 그대로 중계했다. 원인이 Asterisk 설정인지 정하고, 미디어 중계에 DTMF 속도 상한이 필요한지 본다.
+5. **정리할 것**: vbgw 첫 등록이 503이면 5분 뒤에야 다시 등록한다(랩마다 재시작으로 피함). 랩은 FreeSWITCH가 준비된 뒤 vbgw를 띄우고, 운영 재시도 간격이 맞는지 본다. macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
+6. **COD-008**: ITU-T G.722 시험 벡터를 구하면 비트 단위로 맞춘다. 지금은 왕복 SNR로만 확인했다.
+7. **M6 S4 이후**: `m6-plan.md`의 다음 스프린트(DTLS-SRTP 등). 시작 전에 `requirements/m6.md`에 S4 요구사항을 쓴다.
 
 ## 막힌 것
 
@@ -63,7 +64,6 @@
 | IOP-004 | SBC 랩 대기(20-4장) |
 | SOK-003~007 | 24시간 소크 대기(D-53) |
 | COD-008 | G.722 ITU 시험 벡터 대기 |
-| TLS-026, SRT-025 | Asterisk TLS·SDES 랩 대기(18장) |
 | BTL-010 | Mac 교차 확인 대기 |
 | SBC-028 | 은닉 모드 랩 대기(19-2장) |
 | CMP-008, OUT-009 | 등록·프로파일 랩 대기(19-1장) |

@@ -21,4 +21,6 @@
 | CMP-010 | 문서 `operations-vbgw.md` 1-3장(내장 프로파일 세 개, 새 장비 프로파일 작성법), `docs/interop.md` 2장 | 12/04 |
 | IOP-001 | 랩 FreeSWITCH 1.11.3 20261209-112606: 7100 봇 호 200, 양방향 RTP, BYE, 봇 호에서 9로 7090 브리지. 20261209-130601: 7000 상담사 브리지 양방향 RTP, 사용자가 들어 확인 | 12/09 |
 | IOP-002 | 같은 랩 20261209-130601: vbgw REGISTER 401 뒤 200, 등록 Contact로 온 7300 호 200(24초 통화)과 BYE | 12/09 |
+| TLS-026 | 랩 Asterisk 23.5 TLS 20261209-133805(커밋 `9e2eceb`): 7090·7000·7100 세 호, PBX↔vbgw 평문 SIP 0, TLS 핸드셰이크 7·데이터 69. SAN이 틀린 인증서: -134921 PBX 인증서(SAN 172.29.77.99) → vbgw가 B 레그 TLS를 거부(`sip_tls_handshake_failed_total{reason="name"}` 1, 평문 송신 0), -135013 vbgw 인증서 → Asterisk가 거부(`server identity does not match`) | 12/09 |
+| SRT-025 | 같은 랩 20261209-133805: PBX↔미디어 RTP는 182바이트 SRTP 15,177개, 평문 172바이트 0개. 세 호 모두 양방향 흐름(7090·7000은 A·B 레그 네 방향) | 12/09 |
 | IOP-003 | 같은 랩 20261209-124225: 7400 TLS 5091 레코드, SRTP 흐름 1·평문 0, Contact `;transport=tls`(기본). FreeSWITCH의 BYE가 TLS로 옴(UDP 캡처에 이 호의 SIP 0건, vbgw 로그에 BYE) | 12/09 |

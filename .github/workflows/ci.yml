@@ -24,7 +24,7 @@ jobs:
       - name: test (race)
         run: go test -race -count=1 ./...
       - name: requirement coverage
-        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,OVL,PRF,SOK,IOP,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK,TLS,BTL,SRT,SBC,CDR,ADM,WSK,ICE,CMP,REG,OUT,RSN -skip COD-008,IOP-004,SOK-003,SOK-004,SOK-005,SOK-006,SOK-007,TLS-026,BTL-010,SRT-025,SRT-026,SBC-028,WSK-013,ICE-017,CMP-008,OUT-009,REG-006,REG-007,REG-008,REG-009,REG-010,REG-011,REG-012,REG-013,REG-014,REG-015,REG-016,REG-017
+        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,OVL,PRF,SOK,IOP,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK,TLS,BTL,SRT,SBC,CDR,ADM,WSK,ICE,CMP,REG,OUT,RSN -skip COD-008,IOP-004,SOK-003,SOK-004,SOK-005,SOK-006,SOK-007,BTL-010,SRT-026,SBC-028,WSK-013,ICE-017,CMP-008,OUT-009,REG-006,REG-007,REG-008,REG-009,REG-010,REG-011,REG-012,REG-013,REG-014,REG-015,REG-016,REG-017
       - name: statement coverage floor (80 %)
         run: |
           # libraries only: the executables (cmd/) and test tools are covered by the smoke tests below
