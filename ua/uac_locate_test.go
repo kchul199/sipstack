@@ -147,6 +147,14 @@ func TestLocateTLS(t *testing.T) {
 	if c := run("sip:agent@pbx.example", UACConfig{TLS: true, PreferTLS: true}); len(c.targets) != 2 {
 		t.Fatalf("PreferTLS: %d targets", len(c.targets))
 	}
+	// transport=tls names TLS without PreferTLS (a B leg to sip:x@pbx:5061;transport=tls),
+	// and never falls back to the UDP target
+	if c := run("sip:agent@pbx.example;transport=tls", UACConfig{TLS: true}); c.hop.Proto != transport.ProtoTLS || len(c.targets) != 1 {
+		t.Fatalf("transport=tls: %+v %d targets", c.hop, len(c.targets))
+	}
+	if c := run("sip:agent@pbx.example;transport=tls", UACConfig{}); len(c.targets) != 0 {
+		t.Fatalf("transport=tls without TLS: %d targets", len(c.targets))
+	}
 	if p := ProtoOfURI(syntax.URI{Scheme: "sip", Host: "h", Params: []syntax.Param{{Name: "transport", Value: "TLS", HasValue: true}}}); p != transport.ProtoTLS {
 		t.Fatalf("transport=tls: %v", p)
 	}

@@ -54,9 +54,9 @@ func (u *UAC) located(c *OutCall, ts []resolve.Target, err error) {
 	}
 	target, _ := syntax.ParseURI(c.opts.Target)
 	sips := target.Scheme == "sips"
-	for _, t := range ts { // the transports the stack has (RSV-002); sips only on TLS (TLS-017)
-		tls := t.Transport == resolve.TLS
-		if (sips && tls) || (!sips && (t.Transport == u.transport() || (tls && u.cfg.TLS && u.cfg.PreferTLS))) {
+	explicitTLS := !sips && ProtoOfURI(target) == transport.ProtoTLS
+	for _, t := range ts { // the transports the stack has (RSV-002)
+		if u.usable(t, sips, explicitTLS) {
 			c.targets = append(c.targets, t)
 		}
 	}
@@ -71,6 +71,22 @@ func (u *UAC) located(c *OutCall, ts []resolve.Target, err error) {
 	}
 	c.setTarget(0)
 	u.start(c)
+}
+
+// usable reports whether an INVITE may go to t. sips goes only on TLS
+// (TLS-017). A sip URI with transport=tls names TLS (RFC 3263 §4.1, TLS-019),
+// so it goes only on TLS and only when the stack has TLS. Other sip URIs go
+// on the stack's transport, or on TLS when PreferTLS is set.
+func (u *UAC) usable(t resolve.Target, sips, explicitTLS bool) bool {
+	tls := t.Transport == resolve.TLS
+	switch {
+	case sips:
+		return tls
+	case explicitTLS:
+		return tls && u.cfg.TLS
+	default:
+		return t.Transport == u.transport() || (tls && u.cfg.TLS && u.cfg.PreferTLS)
+	}
 }
 
 // nextTarget sends the INVITE to the next resolved target after a failure
