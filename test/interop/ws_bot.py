@@ -8,8 +8,9 @@ a transfer (--mode, default bridge) to --transfer, 8 attended, 7 refer, #
 hangs up. One JSON line per ended session on stdout (counts and reasons).
 
   python3 ws_bot.py --listen 127.0.0.1:8090 --token t0k --transfer sip:agent@127.0.0.1:5298
+  add --tls-cert C --tls-key K [--tls-client-ca CA] for wss:// (BTL-010; with a CA, client certificates are required)
 """
-import argparse, asyncio, json, math, struct, sys
+import argparse, asyncio, json, math, ssl, struct, sys
 
 
 def beep(ms):
@@ -23,7 +24,18 @@ async def main():
     ap.add_argument("--token", default="")
     ap.add_argument("--transfer", default="")
     ap.add_argument("--mode", default="bridge")
+    ap.add_argument("--tls-cert", default="")
+    ap.add_argument("--tls-key", default="")
+    ap.add_argument("--tls-client-ca", default="")
     a = ap.parse_args()
+    ctx = None
+    if a.tls_cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(a.tls_cert, a.tls_key)
+        if a.tls_client_ca:
+            ctx.load_verify_locations(a.tls_client_ca)
+            ctx.verify_mode = ssl.CERT_REQUIRED
     import websockets
     from websockets.asyncio.server import serve
     count = [0]
@@ -38,6 +50,9 @@ async def main():
     async def session(ws):
         rec = {"transport": "websockets", "frames_in": 0, "frames_out": 0, "digits": 0, "marks": 0, "transfer_results": 0,
                "end": None, "subprotocol": ws.subprotocol}
+        so = getattr(getattr(ws, "transport", None), "get_extra_info", lambda _k: None)("ssl_object")
+        if so is not None:
+            rec["tls"], rec["client_cert"] = so.version(), bool(so.getpeercert())
         try:
             first = json.loads(await ws.recv())
             if first.get("type") != "start":
@@ -81,8 +96,8 @@ async def main():
         print(json.dumps(rec), flush=True)
 
     host, port = a.listen.rsplit(":", 1)
-    async with serve(session, host, int(port), subprotocols=["vbgw.v0"], process_request=check, compression=None):
-        print("websockets bot listening on", a.listen, "websockets", websockets.__version__, file=sys.stderr, flush=True)
+    async with serve(session, host, int(port), subprotocols=["vbgw.v0"], process_request=check, compression=None, ssl=ctx):
+        print("websockets bot listening on", a.listen, "websockets", websockets.__version__, "tls" if ctx else "plain", file=sys.stderr, flush=True)
         await asyncio.get_running_loop().create_future()
 
 
