@@ -15,12 +15,12 @@
 | 상담사 B2BUA 브리지 | O. B2B-020, 12/02 | O. 7000, 12/09(`-130601`, 사용자가 들어 확인) | — |
 | 봇 연결(WS, gRPC) | O. VBG-027, 12/02 | O. 7100, 12/09(`-112606`) | — |
 | REFER, 주의 깊은 전환(Replaces) | O. RFR-022, 12/02 | 시험하지 않음(봇의 브리지 전환만 20장) | — |
-| 계정 등록(REGISTER, 인증) | 대기. 19장(OUT-009) | O. IOP-002, 12/09(401 뒤 200, 7300, `-130601`) | — |
-| Outbound(RFC 5626) | 대기. 19장 | — (FreeSWITCH는 기본 설정에서 Outbound를 쓰지 않는다) | — |
+| 계정 등록(REGISTER, 인증) | O. OUT-009, 12/09(`-140119`, 망 끊긴 뒤 다시 등록) | O. IOP-002, 12/09(401 뒤 200, 7300, `-130601`) | — |
+| Outbound(RFC 5626) | — (Asterisk 23.5가 Outbound를 광고하지 않아 vbgw가 Outbound 없이 등록, 12/09) | — (FreeSWITCH는 기본 설정에서 Outbound를 쓰지 않는다) | — |
 | SIP over TLS | O. TLS-026, 12/09(`-133805`, 틀린 SAN은 양쪽 모두 거부) | O. IOP-003, 12/09(7400, 상대 BYE도 TLS, `-124225`) | — |
 | TLS Contact 두 형식(D-47) | `;transport=tls` O(12/09, `-133805`). `sips:`는 랩에 전환 설정이 아직 없다 | `;transport=tls` O(12/09, `-124225`). `sips:` 대기(`LAB_FS_CONTACT=sips`) | — |
 | SDES-SRTP | O. SRT-025, 12/09(`-133805`) | O. 7400 평문 0, 12/09(`-124225`). 3장 참고 | — |
-| 100rel(PRACK) | 대기. 19장(asterisk 프로파일) | B 레그 INVITE의 100rel 표시만 O(CMP-009, 12/09). FreeSWITCH가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | — |
+| 100rel(PRACK) | B 레그 INVITE의 100rel 표시만 O(CMP-008, 12/09). Asterisk가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | B 레그 INVITE의 100rel 표시만 O(CMP-009, 12/09). FreeSWITCH가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | — |
 | 세션 타이머 | O. M3 게이트 랩(장비의 re-INVITE 갱신, `m3-gate.md` 8.4) | B 레그 Session-Expires 표시만 O(CMP-009, 12/09). 갱신은 짧은 호라 보지 않았다 | — |
 | DTMF RFC 4733 | O. M3 게이트 랩 | O. 봇 호의 9로 7090 브리지, 12/09(`-112606`) | — |
 | DTMF INFO | 대기. 19장(CMP-008) | — | — |
@@ -34,7 +34,7 @@
 | 프로파일 | 맞는 장비 | 근거 |
 | --- | --- | --- |
 | `generic` | 모르는 장비(기본). B 레그에 100rel과 세션 타이머를 요구하지 않는다 | CMP-002 |
-| `asterisk` | Asterisk chan_pjsip | CMP-008 랩 대기 |
+| `asterisk` | Asterisk chan_pjsip | CMP-008, 12/09 랩(`-140119`) |
 | `freeswitch` | FreeSWITCH mod_sofia(enable-100rel, enable-timer, caller-id-type pid) | CMP-009 |
 
 상용 장비(Cisco CUBE, Avaya, 통신사 SBC 등)는 아직 정해지지 않았다(D-21, D-51). 이름이 정해지면 그 장비 문서를 보고 프로파일 파일을 만든다. 작성법은 `operations-vbgw.md` 1-3장을 본다. 실물이 있으면 이 표에 열을 더한다.

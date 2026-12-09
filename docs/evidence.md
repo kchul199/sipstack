@@ -23,4 +23,6 @@
 | IOP-002 | 같은 랩 20261209-130601: vbgw REGISTER 401 뒤 200, 등록 Contact로 온 7300 호 200(24초 통화)과 BYE | 12/09 |
 | TLS-026 | 랩 Asterisk 23.5 TLS 20261209-133805(커밋 `9e2eceb`): 7090·7000·7100 세 호, PBX↔vbgw 평문 SIP 0, TLS 핸드셰이크 7·데이터 69. SAN이 틀린 인증서: -134921 PBX 인증서(SAN 172.29.77.99) → vbgw가 B 레그 TLS를 거부(`sip_tls_handshake_failed_total{reason="name"}` 1, 평문 송신 0), -135013 vbgw 인증서 → Asterisk가 거부(`server identity does not match`) | 12/09 |
 | SRT-025 | 같은 랩 20261209-133805: PBX↔미디어 RTP는 182바이트 SRTP 15,177개, 평문 172바이트 0개. 세 호 모두 양방향 흐름(7090·7000은 A·B 레그 네 방향) | 12/09 |
+| OUT-009 | 랩 Asterisk 23.5 등록 20261209-140119: vbgw가 고정 contact 없는 aor에 REGISTER(200 67번), PBX가 등록 주소로 새 INVITE 5개(7090·7000·7100), `flap.sh`로 90초 떼자 갱신 3번 실패 뒤 다시 등록, 그 뒤 7090 호 200. Asterisk가 Outbound를 광고하지 않아 Outbound 없이 등록(`vbgw_registration_outbound 0`). 판정은 고친 `analyze_m5.py`로 다시 냄(처음 요약은 `summary.orig.txt`) | 12/09 |
+| CMP-008 | 같은 실행: 트렁크 프로파일 `asterisk`로 B 레그 INVITE 4개 모두 100rel, Session-Expires 1800, ulaw 먼저. Remote-Party-ID는 PAI가 온 호 3개에 있고 PAI 없는 시험 호 1개에는 없음(받은 PAI로만 만든다, 게이트 R4) | 12/09 |
 | IOP-003 | 같은 랩 20261209-124225: 7400 TLS 5091 레코드, SRTP 흐름 1·평문 0, Contact `;transport=tls`(기본). FreeSWITCH의 BYE가 TLS로 옴(UDP 캡처에 이 호의 SIP 0건, vbgw 로그에 BYE) | 12/09 |

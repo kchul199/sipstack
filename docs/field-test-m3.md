@@ -625,6 +625,8 @@ docker exec fieldlab-asterisk asterisk -rx "pjsip show contacts"   # echobot aor
 
 `./down.sh` 의 `summary.txt` 가 REGISTER·200 수, Outbound 표시, 등록 Contact 로 온 INVITE, B 레그 프로파일 표시, 재등록 여부를 판정한다.
 
+- 2026-12-09 처음 돌려 OUT-009, CMP-008 을 닫았다(`evidence.md`). Asterisk 23.5 는 Outbound 를 광고하지 않았다. Asterisk 는 `Dial(PJSIP/7090@echobot)` 에서 등록 Contact 의 사용자부를 번호로 바꿔 보낸다(`INVITE sip:7090@172.29.77.20:5090`). 그래서 `analyze_m5.py` 는 Request-URI 의 host:port 가 등록 Contact 와 같은지로 센다. 이 랩의 aor 에는 고정 contact 가 없어서(up.sh 가 확인) 그 주소로 온 호는 등록에서 온 것이다. 소프트폰 없이 건 시험 호(Asterisk `channel originate`)는 PAI 가 없어 B 레그에 Remote-Party-ID 가 붙지 않는 것이 맞다.
+- 망을 다시 붙여도 vbgw 는 바로 등록하지 않고 재시도 대기(이번에는 1분 42초)가 끝나야 등록한다. `flap.sh` 의 2분 기다림 안에 들어오지만 아슬아슬하다.
 - Asterisk(pjsip)는 RFC 5626 Outbound 를 광고하지 않을 수 있다. 그러면 vbgw 는 Outbound 없이 등록하고(`vbgw_registration_outbound 0`) keepalive 를 보내지 않는다. 그래도 재등록은 갱신 실패 → 대기 → 재시도로 일어난다. 결과를 그대로 공유한다.
 - Asterisk 는 이 랩에서 등록에 비밀번호를 묻지 않는다(트렁크 endpoint 가 IP 로 식별되기 때문). 401 응답 경로는 CI 스모크 `vbgw_register.py` 가 본다.
 
