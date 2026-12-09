@@ -69,6 +69,10 @@
           <node type="allow" cidr="172.29.77.20/32"/>
           <node type="allow" cidr="172.29.77.21/32"/>
         </list>
+        <!-- Contacts treated as behind NAT: everything except the lab network (vbgw is reachable as it says) -->
+        <list name="softphones" default="allow">
+          <node type="deny" cidr="172.29.77.0/24"/>
+        </list>
       </network-lists>
     </configuration>
 
@@ -97,6 +101,18 @@
             <param name="caller-id-type" value="pid"/>
             <param name="rtp-timeout-sec" value="60"/>
             <param name="local-network-acl" value="localnet.auto"/>
+            <!-- softphones on the Mac register as 1001@127.0.0.1 (LAB_EXTERNAL_IP), not @172.29.77.10:
+                 store and look them up in the one lab domain -->
+            <param name="force-register-domain" value="$${domain}"/>
+            <param name="force-register-db-domain" value="$${domain}"/>
+            <param name="force-subscription-domain" value="$${domain}"/>
+            <!-- softphones reach us through Docker's port forward; their Contact and SDP (127.0.0.1 or a LAN
+                 address) are not reachable from the container. Send to the received address and port instead
+                 (what rewrite_contact/force_rport/rtp_symmetric do on the Asterisk side) -->
+            <param name="apply-nat-acl" value="softphones"/>
+            <param name="aggressive-nat-detection" value="true"/>
+            <param name="NDLB-force-rport" value="true"/>
+            <param name="NDLB-received-in-nat-reg-contact" value="true"/>
             <param name="tls" value="true"/>
             <param name="tls-sip-port" value="5061"/>
             <param name="tls-cert-dir" value="/etc/freeswitch/tls"/>
