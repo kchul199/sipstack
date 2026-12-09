@@ -223,6 +223,13 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - 영향: 동작 변경은 ②의 플래그 추가뿐이다(기본 동작은 같다). 공수 약 0.5일, S5-06(밀린 항목)에 넣는다. 요구사항은 SBC-018에 "키 파일과 두 키 교체" 합격 기준을 더한다.
 - 2026-12-04 사용자 승인. S5-06에서 구현한다.
 
+## D-56 (M5→M6) 브라우저 교차 확인(WSK-013, ICE-017)은 DTLS-SRTP와 함께 M6 S4에서 — 결정 2026-12-09 (사용자 확정)
+- 배경: 12/09 Mac에서 `test/webrtc` 페이지(JsSIP 3.10.1, Chrome 헤드리스)로 echobot과 vbgw(`-ice`, `-wss-listen`)에 걸었다. WSS 신호(INVITE, 100, 180, 488, ACK)는 오갔지만 둘 다 488로 거절했다. Chrome은 음성을 `UDP/TLS/RTP/SAVPF`(DTLS-SRTP, `a=fingerprint`, `a=setup:actpass`, `a=group:BUNDLE 0`, `a=rtcp-mux`)로만 제안하고 PCMU·PCMA도 그 안에 있다. 우리 SDP는 `RTP/AVP`와 `RTP/SAVP`만 받는다.
+- M5 계획(`m5-plan.md` 위험 표, `status.md` 10-X)은 "DTLS 없이도 브라우저 신호와 ICE까지는 된다"고 가정했다. 그 가정이 틀렸다. 표준 브라우저와는 DTL-001(SAVPF 제안·응답)이 있어야 대화가 성립하고, ICE 점검도 그 뒤에 시작된다.
+- 결정: WSK-013과 ICE-017은 M6 S4(F7 DTLS-SRTP)로 옮겨 DTL-010과 같은 브라우저 실행으로 닫는다. 그때까지 `-skip`에 둔다. ICE만 따로 pion 클라이언트로 닫는 안은 쓰지 않는다.
+- 같이 고친 것: 이 488의 원인 문구가 `sdp: no codec in common`이라 운영자가 코덱 문제로 오해할 수 있었다. 이제 `sdp: media protocol UDP/TLS/RTP/SAVPF not supported (RTP/AVP and RTP/SAVP only)`다(`sdp.ProtoError`, `errors.Is(err, ErrNoCommonCodec)`는 그대로라 응답 코드 488은 같다, `TestAnswerCodecs`).
+- 시험 페이지 고친 것: JsSIP 3.10.1은 npm에 `dist/` 빌드가 없어 페이지가 JsSIP을 불러오지 못하고 있었다. jsDelivr의 ES 모듈 빌드로 바꾸고, jsDelivr가 만들지 못하는 `sdp-transform`만 import map으로 esm.sh의 같은 버전을 쓴다. 헤드리스 실행용 `#url=…&target=…&auto=N&tone=1&debug=1`, ICE 상태 로그를 더했다.
+
 ## D-48~D-55 (M6) 계획의 열린 결정 — 2026-12-04 임시 적용, 2026-12-09 모두 사용자 확정
 
 사용자가 "M6 S1, S2, S3 진행"을 지시했다. 그래서 D-48(지금 시작)은 확정이다. 나머지는 Claude 제안대로 임시 적용해 진행했고, 2026-12-09 사용자가 아래 내용 그대로 모두 확정했다(D-51의 상용 장비 이름은 아직 없다). 자세한 근거는 `m6-plan.md` 9장이다. 바꾸면 그 스프린트를 다시 짠다.

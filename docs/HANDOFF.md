@@ -39,8 +39,8 @@
 2. **랩(사용자, Mac Docker)**: 결과 `summary.txt`를 받아 `docs/evidence.md`로 닫는다.
    - ~~`LAB_FS=1 ./up.sh`: IOP-001~003~~ 12/09 닫음. ~~`LAB_FS=1 LAB_FS_CONTACT=sips`~~ 12/09 D-47 `sips:` 형식 확인(`decisions.md` D-47 결과).
    - ~~SBC 랩 다시: IOP-004~~ 12/09 닫음.
-   - M5에서 이월: ~~`LAB_SECURE=1`(TLS-026, SRT-025)~~ 12/09 닫음, ~~`LAB_M5=1`(CMP-008, OUT-009)~~ 12/09 닫음, ~~`LAB_PROXY=1 LAB_HIDE=1`(SBC-028)~~ 12/09 닫음, Mac 교차 확인 중 ~~BTL-010~~ 12/09 닫음(`run_interop.sh`에 `BOT_TLS=1`을 더함), WSK-013, ICE-017은 남음.
-   - **M5 게이트 판정(G-02)**: M5 랩 항목(G-00)이 12/09에 닫혔다. 교차 확인 세 건을 마치면 `m5-gate.md`를 쓴다.
+   - M5에서 이월: ~~`LAB_SECURE=1`(TLS-026, SRT-025)~~ 12/09 닫음, ~~`LAB_M5=1`(CMP-008, OUT-009)~~ 12/09 닫음, ~~`LAB_PROXY=1 LAB_HIDE=1`(SBC-028)~~ 12/09 닫음, Mac 교차 확인: ~~BTL-010~~ 12/09 닫음(`run_interop.sh`에 `BOT_TLS=1`을 더함). WSK-013, ICE-017은 D-56으로 M6 S4(브라우저가 DTLS-SRTP로만 제안해 지금은 488).
+   - **M5 게이트 판정(G-02)**: M5 랩 항목(G-00)이 12/09에 닫혔다. 교차 확인은 BTL-010을 닫았고 나머지 두 건은 D-56으로 옮겼으니 `m5-gate.md`를 쓸 수 있다.
    - 가능하면 FreeSWITCH 랩에서 G.722 트렁크(`codecs`에 `G722`)로 한 통 걸어 본다.
 3. **소크(D-53)**: 별도 Linux 서버에서 24시간(`docs/soak.md`). SOK-003~007을 닫는다.
 4. **볼 것**: `LAB_SECURE` 7090 호(Asterisk Echo를 거쳐 돌아오는 경로)에서 키 한 번에 RFC 4733 패킷이 약 1초 동안 초당 약 1,500개 돌았다(`evidence/20261209-133805`, 26바이트 SRTP, 이벤트 2개). Asterisk가 vbgw A 레그에서 받은 DTMF를 1 ms 안에 같은 레그로 다시 보내고, vbgw-media는 그대로 중계했다. 원인이 Asterisk 설정인지 정하고, 미디어 중계에 DTMF 속도 상한이 필요한지 본다.
@@ -65,6 +65,6 @@
 | --- | --- |
 | SOK-003~007 | 24시간 소크 대기(D-53) |
 | COD-008 | G.722 ITU 시험 벡터 대기 |
-| WSK-013, ICE-017 | 브라우저 교차 확인 대기 |
+| WSK-013, ICE-017 | M6 S4로 옮김(D-56, DTLS-SRTP와 함께) |
 | SRT-026 | M6으로 미룸(D-46, 확정) |
 | REG-006~017 | 레지스트라 역할, 범위 밖(D-52) |

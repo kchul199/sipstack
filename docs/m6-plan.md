@@ -61,7 +61,7 @@ M6은 이 셋을 닫는 마일스톤이다. 브라우저 단말의 소리(DTLS-S
 | F4 | FreeSWITCH 프로파일, 사용자가 정한 상용 장비 1~2종의 프로파일(문서 기반) | 장비마다 별도 코드 경로 |
 | F5 | UAC 3xx를 받으면 Contact로 다시 걸기(상한, 루프 방지), Reason 헤더의 Q.850 원인을 CDR과 봇 종료 이유에 넣기, History-Info·Diversion에서 원래 착신 번호를 봇 `start`에 넣기, `multipart/mixed`에서 SDP 꺼내기 | ISUP 해석, Preconditions(RFC 3312), P-Early-Media |
 | F6 | ITU-T G.722 SB-ADPCM 부호기·복호기(ITU 시험 벡터), SDP·프로파일 코덱 순서, 봇 오디오 16 kHz 선택(규격 v0.4, 기존 8 kHz는 그대로), G.711↔G.722 브리지 변환 | Opus, AMR-WB |
-| F7 | DTLS 1.2(ECDHE-ECDSA, AES-128-GCM), fingerprint·setup, use_srtp, exporter 키, 재전송·조각, 같은 포트 다중화(DTL-001~010), 키 수명 도달 때 재협상(SRT-026) | DTLS 1.3, SCTP 데이터 채널, BUNDLE, TURN |
+| F7 | DTLS 1.2(ECDHE-ECDSA, AES-128-GCM), fingerprint·setup, use_srtp, exporter 키, 재전송·조각, 같은 포트 다중화(DTL-001~010), 키 수명 도달 때 재협상(SRT-026). 브라우저 교차 확인 WSK-013·ICE-017을 DTL-010과 같은 실행으로(D-56). 브라우저 제안의 `a=group:BUNDLE`(m= 하나)과 RTCP 피드백(SAVPF)은 받아 넘기는 정도로 | DTLS 1.3, SCTP 데이터 채널, BUNDLE, TURN |
 | F8 | `vbgw`·`vbgw-media`·`sipproxy` 이미지(distroless, 비root), systemd 단위와 보안 옵션, 버전 플래그(`-version`), 태그별 릴리스 노트, 설정 예시 묶음 | Helm 차트, 패키지 저장소 |
 | F9 | 30분 안에 호 한 통을 걸어 보는 빠른 시작, 장비별 연동 안내(F3 결과), 운영 런북(장애·드레인·키 교체·인증서) 한 권으로 | 웹 관리 화면 |
 
