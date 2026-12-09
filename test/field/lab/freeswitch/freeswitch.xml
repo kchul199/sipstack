@@ -84,8 +84,10 @@
             <param name="context" value="lab"/>
             <param name="sip-ip" value="172.29.77.10"/>
             <param name="rtp-ip" value="172.29.77.10"/>
-            <param name="ext-sip-ip" value="__EXTERNAL_IP__"/>
-            <param name="ext-rtp-ip" value="__EXTERNAL_IP__"/>
+            <!-- autonat: the external address only toward peers outside local-network-acl (the softphones).
+                 Without it vbgw got Contact/Via 127.0.0.1 and sent ACK and BYE to itself (408 ACK Timeout) -->
+            <param name="ext-sip-ip" value="autonat:__EXTERNAL_IP__"/>
+            <param name="ext-rtp-ip" value="autonat:__EXTERNAL_IP__"/>
             <param name="sip-port" value="5060"/>
             <param name="auth-calls" value="true"/>
             <param name="apply-inbound-acl" value="vbgw"/>
