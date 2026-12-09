@@ -171,8 +171,9 @@
       </extension>
       <extension name="vbgw-tls-srtp">
         <condition field="destination_number" expression="^7400$">
-          <action application="set" data="rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80"/>
-          <action application="bridge" data="sofia/lab/7100@$${vbgw}:5091;transport=tls"/>
+          <!-- SRTP on the outgoing leg itself: "set" applied it to 1001's plain leg, and the profile's
+               "optional" offers RTP/AVP with a=crypto, which vbgw answers as plain RTP (it takes SDES only in RTP/SAVP) -->
+          <action application="bridge" data="{rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80}sofia/lab/7100@$${vbgw}:5091;transport=tls"/>
         </condition>
       </extension>
     </context>
