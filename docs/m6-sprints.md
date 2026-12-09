@@ -56,3 +56,4 @@
 | 12/09 | 랩 | `LAB_M5=1`(Asterisk 23.5): OUT-009, CMP-008 닫음. 판정 스크립트 `analyze_m5.py` 고침: 등록 Contact는 Request-URI host:port로 세고(Asterisk가 사용자부를 번호로 바꿈), Remote-Party-ID는 A 레그에 PAI가 있을 때만 요구 | |
 | 12/09 | 랩 | `LAB_PROXY=1 LAB_HIDE=1`: SBC-028 닫음(은닉은 사용자 호, 트렁크 상한 503은 Asterisk에서 건 호로 확인) | |
 | 12/09 | 랩 | `LAB_SBC=1`(Kamailio 5.6.3 + rtpengine 10.5.3): IOP-004 닫음, `summary.txt` 22항목 PASS, 우리 BYE는 SBC Route로 감 | |
+| 12/09 | 랩 | `LAB_FS=1 LAB_FS_CONTACT=sips`: D-47 `sips:` 형식 확인(Contact `<sips:vbgw@...:5091>`, BYE가 TLS로 옴). 이로써 M5 랩 항목(G-00) 모두 닫음 | |

@@ -246,6 +246,7 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
   - `-tls-contact sips`를 고르면 `sips:` 형식을 쓴다.
   - 우리에게 `sips:` URI로 온 요청에는 설정과 관계없이 `sips:` Contact를 쓰고, 이때 `transport=tls`는 붙이지 않는다(TLS-018).
 - 확인: G-00 랩(TLS-026)에서 두 형식 모두로 Asterisk가 보낸 BYE가 TLS로 오는지 본다.
+- 결과(2026-12-09): `;transport=tls`는 Asterisk 23.5(`evidence/20261209-133805`)와 FreeSWITCH 1.11.3(`-124225`)에서 확인했다. `sips:`는 FreeSWITCH(`LAB_FS_CONTACT=sips`, `-155344`)에서 확인했다. FreeSWITCH가 저장한 우리 Contact는 `<sips:vbgw@172.29.77.20:5091>`(`transport=tls` 없음)였고, 시험 호 3개와 소프트폰 7400 호의 BYE가 모두 TLS로 왔다(UDP 캡처에 호 SIP 0건). Asterisk 랩에는 `sips:` 전환 설정이 없어 Asterisk와는 `sips:`를 보지 않았다.
 
 ## D-46 (M5) SRT-026(SRTP 키 수명 재협상)은 M6으로 — 결정 2026-12-04 (사용자 확정)
 - SRTP 키 상한은 2^48 패킷(SRTCP 2^31)이다. 한 레그가 초당 50 패킷을 보내면 2^48 에 닿는 데 약 18만 년이 걸리고, SRTCP 2^31 도 5초 간격 보고로 약 340년이다. 실제 호에서 닿지 않는다.

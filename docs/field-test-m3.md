@@ -672,6 +672,12 @@ LAB_FS=1 ./up.sh            # TLS Contact 기본(;transport=tls)
 LAB_FS=1 LAB_FS_CONTACT=sips ./up.sh   # 두 번째 실행: sips: Contact (D-47 두 형식 확인)
 ```
 
+두 번째 실행에서는 7400만 건다. `summary.txt`의 IOP-003 두 줄만 보고 나머지 FAIL은 걸지 않은 번호다. vbgw는 SIP 메시지 본문을 로그에 남기지 않으므로, 우리 Contact는 통화 중 FreeSWITCH에서 본다(2026-12-09 확인).
+
+```bash
+docker exec fieldlab-freeswitch fs_cli -x "uuid_dump <uuid>" | grep sip_recover_contact   # <sips:vbgw@172.29.77.20:5091>
+```
+
 - 소프트폰은 FreeSWITCH에 등록한다. 서버는 `LAB_EXTERNAL_IP`, 포트 5060, UDP, 1001/lab1001pw다. 상담사 폰은 1002/lab1002pw다.
 - vbgw는 FreeSWITCH의 사용자 `vbgw`로 등록한다(`lab/fs/regs.json`). 확인은 `docker exec fieldlab-freeswitch fs_cli -x "sofia status profile lab reg"`로 한다.
 - 트렁크 프로파일은 `freeswitch`다(`lab/fs/sbc.json`).

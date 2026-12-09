@@ -18,7 +18,7 @@
 | 계정 등록(REGISTER, 인증) | O. OUT-009, 12/09(`-140119`, 망 끊긴 뒤 다시 등록) | O. IOP-002, 12/09(401 뒤 200, 7300, `-130601`) | — |
 | Outbound(RFC 5626) | — (Asterisk 23.5가 Outbound를 광고하지 않아 vbgw가 Outbound 없이 등록, 12/09) | — (FreeSWITCH는 기본 설정에서 Outbound를 쓰지 않는다) | — |
 | SIP over TLS | O. TLS-026, 12/09(`-133805`, 틀린 SAN은 양쪽 모두 거부) | O. IOP-003, 12/09(7400, 상대 BYE도 TLS, `-124225`) | — |
-| TLS Contact 두 형식(D-47) | `;transport=tls` O(12/09, `-133805`). `sips:`는 랩에 전환 설정이 아직 없다 | `;transport=tls` O(12/09, `-124225`). `sips:` 대기(`LAB_FS_CONTACT=sips`) | — |
+| TLS Contact 두 형식(D-47) | `;transport=tls` O(12/09, `-133805`). `sips:`는 랩에 전환 설정이 아직 없다 | 두 형식 모두 O. `;transport=tls` 12/09(`-124225`), `sips:` 12/09(`-155344`, BYE가 TLS로 옴) | — |
 | SDES-SRTP | O. SRT-025, 12/09(`-133805`) | O. 7400 평문 0, 12/09(`-124225`). 3장 참고 | — |
 | 100rel(PRACK) | B 레그 INVITE의 100rel 표시만 O(CMP-008, 12/09). Asterisk가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | B 레그 INVITE의 100rel 표시만 O(CMP-009, 12/09). FreeSWITCH가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | — |
 | 세션 타이머 | O. M3 게이트 랩(장비의 re-INVITE 갱신, `m3-gate.md` 8.4) | B 레그 Session-Expires 표시만 O(CMP-009, 12/09). 갱신은 짧은 호라 보지 않았다 | — |
