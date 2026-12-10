@@ -42,6 +42,25 @@
 | S3-06 | G.722 통합 | SDP, 세션, 재표본화, 브리지 변환 | `sdp`, `media`, `b2b` | COD-009~011 | 1.5 |
 | S3-07 | 봇 16 kHz | 규격 v0.4, `-bot-rate`, 봇 엔진 시험 도구 | `vbg`, `mediasrv`, `docs/vbgw-protocol.md` | VBG-029·030 | 1 |
 
+## 3a. S4 — DTLS-SRTP (초안 2026-12-10)
+
+**완료 기준**: 13.9의 U·V·L·T·B 항목이 자동 시험과 연결되고 DTL 접두어를 CI `reqcheck -prefix`에 켠다. OpenSSL 교차 확인(DTL-023)이 통과한다. 브라우저 랩(DTL-010, WSK-013, ICE-017)은 사용자 몫이다. 결정 D-57(제안). 일정이 밀리면 D-50대로 F7을 M7로 넘긴다.
+
+| 번호 | 작업 | 내용 | 파일 | 요구사항 | 공수 |
+| --- | --- | --- | --- | --- | --- |
+| S4-01 | SDP | SAVPF 제안·응답, fingerprint, setup 역할, m= 하나 BUNDLE, rtcp-mux 요구, `-dtls` 정책(vbgw, echobot), re-INVITE 유지 판단 | `sdp`, `b2b`, `cmd/echobot` | DTL-001·003·016·017 | 1.5 |
+| S4-02 | 레코드 계층 | 에포크, 시퀀스, 재생 창, AES-128-GCM 레코드 보호, 첫 바이트 다중화, 상한 | `dtls`(새), `media` | DTL-004·007·021 | 2 |
+| S4-03 | 핸드셰이크 | 클라이언트·서버 상태 기계, 비행 재전송, 조각·재조립, HelloVerifyRequest 쿠키, ECDHE(X25519, P-256), ECDSA, Finished, 확장(use_srtp, EMS, renegotiation_info) | `dtls` | DTL-004·005·013·014 | 5 |
+| S4-04 | 인증서와 키 | 자체 서명 인증서, 지문 대조, exporter로 SRTP 키, PRF 벡터 | `dtls`, `srtp` | DTL-002·006·008 | 1 |
+| S4-05 | 미디어 통합 | 세션의 DTLS 상태, 완료 전 미디어 막기, 시간 제한, close_notify, mctl 지문·역할, 실패 알림과 BYE, 브리지 | `media`, `mediasrv`, `mctl`, `b2b` | DTL-009·011·012·015·018 | 2.5 |
+| S4-06 | 운영·검증 | 지표, 퍼저(야간 CI), 벤치마크와 `sizing.md` | `dtls`, `obs`, CI | DTL-019·020·022 | 1 |
+| S4-07 | 교차 확인 | OpenSSL 3 `s_server`·`s_client` 양쪽 역할, exporter 키 대조 스크립트 | `test/dtls` | DTL-023 | 1 |
+| S4-08 | 키 갱신 | SDES 레그 키 수명 경고 때 새 키로 re-INVITE | `b2b`, `media` | SRT-026 | 1 |
+| S4-09 | 브라우저 랩 준비 | `test/webrtc` 페이지 절차, 캡처 판정(평문 RTP 0), `field-test-m3.md` 장 | `test/webrtc`, `docs` | DTL-010, WSK-013, ICE-017 | 0.5 |
+| 사용자 | 브라우저 랩 | Chrome(가능하면 Firefox)으로 echobot과 vbgw 봇에 걸기, 소리 확인 | Mac | DTL-010, WSK-013, ICE-017 | — |
+
+공수 합계는 15.5일이다(`m6-plan.md` F7 15~20). 핸드셰이크(S4-03)가 가장 크고 위험하다. 순서는 S4-02 → 03 → 04 → 07(교차 확인으로 일찍 맞춰 본다) → 01 → 05 → 06 → 08 → 09다.
+
 ## 4. 진행 기록
 
 | 날짜 | 작업 | 내용 | 커밋 |
@@ -63,3 +82,4 @@
 | 12/10 | 랩 | `LAB_FS=1`: FreeSWITCH healthcheck(`is ready`, TLS 프로필 RUNNING)를 두고 vbgw는 healthy 뒤에 뜬다. 두 번 올려 첫 REGISTER가 바로 등록됨(전에는 6번 중 5번 503 Retry-After 300) | |
 | 12/10 | 정리 | `TestTCP_PerSourceLimit`: 127.0.0.2가 없는 호스트(macOS)에서는 다른 출발지 단계만 건너뛰고 출발지별 상한은 그대로 본다. Mac `go test -race ./...` 34/34, Linux 컨테이너에서 건너뛰지 않는 경로도 통과 | |
 | 12/10 | 소크 | 1시간 짧은 소크(Mac, 350호, 5 CPS, `soak.md` 6장): 호 10,500 성공, SOK-003·005·006 통과, SOK-004 힙 기울기 vbgw 4.99 %/시간·vbgw-media 1.03 %/시간으로 넘음(부하 뒤 힙은 풀림). `test/perf/soakwatch.sh`. M5 게이트 통과(`m5-gate.md`, 사용자 승인) | |
+| 12/10 | S4 계획 | `requirements/m6.md` 13.9(DTL-001~023, M5 12.9에서 옮김), 이 문서 3a장, D-57 제안 | |

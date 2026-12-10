@@ -223,6 +223,18 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - 영향: 동작 변경은 ②의 플래그 추가뿐이다(기본 동작은 같다). 공수 약 0.5일, S5-06(밀린 항목)에 넣는다. 요구사항은 SBC-018에 "키 파일과 두 키 교체" 합격 기준을 더한다.
 - 2026-12-04 사용자 승인. S5-06에서 구현한다.
 
+## D-57 (M6 S4) DTLS-SRTP 세부 — 제안 2026-12-10 (사용자 결정 대기)
+`requirements/m6.md` 13.9를 쓰며 정할 것이 나왔다. 아래는 Claude 제안이다. 확정 전에 S4를 시작하면 이 안대로 "임시 적용"한다.
+
+| 번호 | 정할 것 | 제안 | 다른 안 | 이유 |
+| --- | --- | --- | --- | --- |
+| ① | 기본 정책(DTL-001) | `-dtls accept`가 기본이다. SAVPF 제안을 받고, 우리가 DTLS를 제안하지는 않는다 | 기본 `off`(명시해야 켬) | 지금은 SAVPF 제안을 모두 488로 거절한다. 받게 해도 기존 호는 바뀌지 않는다 |
+| ② | rtcp-mux 없는 SAVPF(DTL-017) | 488로 거절한다 | RTP·RTCP 포트마다 핸드셰이크를 따로 한다 | 브라우저는 모두 mux를 쓴다. 핸드셰이크가 두 배가 되고 상태도 늘어난다 |
+| ③ | extended_master_secret(DTL-013) | 보내고 상대가 보내면 쓴다. 요구하지는 않는다(없으면 센다) | 없으면 거절한다 | Chrome과 Firefox는 보낸다. 오래된 장비와 이어질 여지를 남긴다 |
+| ④ | 인증서 수명(DTL-008) | 미디어 프로세스마다 하나, 시작할 때 만든다 | 호마다 새로 만든다 | 호마다 만들면 ECDSA 키 생성이 호 설정 지연에 더해진다. 지문으로 프로세스를 추적할 수 있다는 단점은 재시작으로 줄인다 |
+| ⑤ | 실패 때 CDR(DTL-009) | `cause=media_lost`, 원인은 `reason`에 `dtls <원인>` | CDR-002에 `dtls_failed`를 더한다 | CDR 값 목록(스키마)을 바꾸지 않는다 |
+| ⑥ | SRTP 프로파일(DTL-005) | AES_CM_128_HMAC_SHA1_80과 _32만 쓴다 | AEAD_AES_128_GCM(RFC 7714)도 쓴다 | F3 `srtp` 패키지를 그대로 쓴다. 브라우저는 AES_CM_80도 제안한다 |
+
 ## D-56 (M5→M6) 브라우저 교차 확인(WSK-013, ICE-017)은 DTLS-SRTP와 함께 M6 S4에서 — 결정 2026-12-09 (사용자 확정)
 - 배경: 12/09 Mac에서 `test/webrtc` 페이지(JsSIP 3.10.1, Chrome 헤드리스)로 echobot과 vbgw(`-ice`, `-wss-listen`)에 걸었다. WSS 신호(INVITE, 100, 180, 488, ACK)는 오갔지만 둘 다 488로 거절했다. Chrome은 음성을 `UDP/TLS/RTP/SAVPF`(DTLS-SRTP, `a=fingerprint`, `a=setup:actpass`, `a=group:BUNDLE 0`, `a=rtcp-mux`)로만 제안하고 PCMU·PCMA도 그 안에 있다. 우리 SDP는 `RTP/AVP`와 `RTP/SAVP`만 받는다.
 - M5 계획(`m5-plan.md` 위험 표, `status.md` 10-X)은 "DTLS 없이도 브라우저 신호와 ICE까지는 된다"고 가정했다. 그 가정이 틀렸다. 표준 브라우저와는 DTL-001(SAVPF 제안·응답)이 있어야 대화가 성립하고, ICE 점검도 그 뒤에 시작된다.
