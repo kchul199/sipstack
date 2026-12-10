@@ -63,7 +63,7 @@
 
 ## 3b. S5 — 패키징과 팀용 문서 (초안 2026-12-10)
 
-**완료 기준**: 13.10, 13.11의 U·L 항목이 자동 시험과 연결되고 PKG·DOC 접두어를 CI `reqcheck -prefix`에 켠다. 이미지 세 개가 빌드되고 예시 env로 스모크가 통과한다. DOC-001(팀원 빠른 시작)은 사용자 몫이다. 결정 D-58(제안).
+**완료 기준**: 13.10, 13.11의 U·L 항목이 자동 시험과 연결되고 PKG·DOC 접두어를 CI `reqcheck -prefix`에 켠다. 이미지 세 개가 빌드되고 예시 env로 스모크가 통과한다. DOC-001(팀원 빠른 시작)은 사용자 몫이다. 결정 D-58(12/10 확정).
 
 | 번호 | 작업 | 내용 | 파일 | 요구사항 | 공수 |
 | --- | --- | --- | --- | --- | --- |
@@ -106,4 +106,4 @@
 | 12/10 | S4-01, 05 | SDP SAVPF 응답(Chrome 159 실제 제안으로 시험), b2b DTLS 레그와 실패 BYE(Reason 488, CDR media_lost), `vbgw -dtls`, echobot `-dtls`와 ICE-lite | `9cc903d` |
 | 12/10 | S4-06, 08 | SRT-026 SDES 키 갱신 re-INVITE, DTL-022(동시 100개 0.02초, 한 쌍 0.35 ms, `sizing.md` M6 DTLS 절), CI reqcheck에 DTL(DTL-010만 -skip), 866/887 | `b98327b` |
 | 12/10 | S4-09 | 헤드리스 Chrome → echobot WSS 호: ICE와 DTLS 완료(`test/webrtc/README.md`). 소리·캡처·vbgw 경로는 사용자 랩 | |
-| 12/10 | S4 마무리, S5 계획 | `sizing.md` M6 DTLS 비용(한 쌍 0.35 ms, 벤치마크가 인증서를 다시 만들던 것 고침). PR #14 merge(`44a394d`). `requirements/m6.md` 13.10·13.11(PKG-001~010, DOC-001~005), 이 문서 3b장, D-58 제안 | |
+| 12/10 | S4 마무리, S5 계획 | `sizing.md` M6 DTLS 비용(한 쌍 0.35 ms, 벤치마크가 인증서를 다시 만들던 것 고침). PR #14 merge(`44a394d`). `requirements/m6.md` 13.10·13.11(PKG-001~010, DOC-001~005), 이 문서 3b장, D-58(같은 날 사용자 확정) | |

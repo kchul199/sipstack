@@ -48,7 +48,7 @@
    SBC 랩(`evidence/20261209-153927`) 2차 호가 시작될 때 echobot 송신 큐가 프레임 1,104개를 버렸다(`tx_dropped`). 통화 시작 때 받은 RTP가 몰린 것으로 보이며 판정은 모두 PASS였다. 다시 나오면 몰린 쪽(소프트폰, rtpengine)을 캡처로 본다.
 5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
 6. **COD-008**: ITU-T G.722 시험 벡터를 구하면 비트 단위로 맞춘다. 지금은 왕복 SNR로만 확인했다.
-8. **M6 S5 (패키징·문서)**: 12/10 요구사항(`requirements/m6.md` 13.10·13.11, PKG·DOC)과 작업표(`m6-sprints.md` 3b장)를 썼다. D-58 결정 뒤(또는 임시 적용으로) S5-01 버전부터.
+8. **M6 S5 (패키징·문서)**: 12/10 요구사항(`requirements/m6.md` 13.10·13.11, PKG·DOC)과 작업표(`m6-sprints.md` 3b장)를 썼다. D-58 확정(12/10). S5-01 버전부터.
 7. **M6 S4 (DTLS-SRTP)**: 12/10 요구사항(`requirements/m6.md` 13.9)과 작업표(`m6-sprints.md` 3a장)를 썼다. D-57 확정(12/10). **12/10 S4 코드 끝**(`m6-sprints.md` 4장 12/10 행): `dtls` 패키지, 미디어·mctl·SDP·b2b·vbgw·echobot 통합, SRT-026, OpenSSL 교차 확인, CI reqcheck에 DTL(866/887). 헤드리스 Chrome → echobot은 ICE·DTLS 완료까지 확인했다. **남은 것: 브라우저 랩(사용자, DTL-010·WSK-013·ICE-017)**, 소리와 캡처(평문 RTP 0), vbgw 봇 경로(`test/webrtc/README.md` 절차). golangci-lint는 이 Mac에 없어 CI에서 확인한다. 그다음 S5(패키징·문서).
 
 ## 막힌 것
@@ -59,7 +59,6 @@
 
 ## 사용자 결정 대기
 
-- D-58: 패키징·릴리스 세부 다섯 가지(버전 `v0.6.0`, distroless 이미지, GHCR·Releases, 빠른 시작은 에코부터, 플래그+env). `decisions.md`.
 
 
 
