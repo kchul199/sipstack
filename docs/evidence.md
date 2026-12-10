@@ -34,3 +34,8 @@
 | PKG-005 | 검토와 실행 12/10: Debian 12 컨테이너(systemd 252, 사용자 Mac Docker)에 `deploy/systemd/install.sh`로 설치, `systemd-analyze verify` 세 단위 오류 0, `systemctl enable --now vbgw-media vbgw` 뒤 두 프로세스가 `sipstack` 사용자로 뜨고 `/readyz` ready, sipsim 호 3개 성공(`rtp_silent` 0)과 `/var/lib/sipstack/cdr/cdr.jsonl` 기록, env 파일 0600 root. 함께 내리면 vbgw가 먼저 멈춤(`stop vbgw vbgw-media`; 이름 순서대로 작업이 들어가므로 반대 순서로 적으면 미디어가 먼저 멈춘다, 단위 주석) | 12/10 |
 | PKG-006 | 같은 컨테이너: `systemd-analyze security` 세 단위 모두 노출 1.4(OK). 시스템 호출 필터 위반은 EPERM으로 돌려주며, 호를 건 뒤 저널에 EPERM·panic 0 | 12/10 |
 | PKG-007 | 스모크 `test/smoke/examples.py`(CI 단계 "example bundles smoke"): `deploy/examples`의 여섯 묶음(bot, agent, register, tls-srtp, browser, sbc)을 env 파일 그대로(주소·경로·포트만 이 호스트로) 띄워 vbgw-media·vbgw `/readyz` 200, register는 `/healthz` 200과 `/readyz` 503 `registration pbx`, bot은 RTP 호 2통 성공. 12/10 사용자 Mac에서 20개 PASS | 12/10 |
+| PKG-008 | 검토 12/10: `.github/workflows/release.yml`(태그 `v*.*.*`: 노트 확인, vet·gofmt·race 시험, linux amd64·arm64 묶음과 `sha256sums.txt`, buildx 다중 아키텍처 이미지 GHCR push, `gh release create --verify-tag`). 실제 태그 실행은 첫 릴리스 `v0.6.0`(M6 게이트 뒤)에서 확인한다 | 12/10 |
+| PKG-009 | 문서 `docs/releases/README.md`(노트 틀: 바뀐 동작, 새 플래그, 올리는 순서, 되돌리는 법, 닫은 요구사항, 알려진 한계, 받기). 노트가 없으면 릴리스 작업이 실패한다 | 12/10 |
+| DOC-002 | 문서 `docs/interop.md` 3·4장: Asterisk, FreeSWITCH, Kamailio + rtpengine, 브라우저별 설정과 알려진 차이, 새 장비 절차. 랩 설정 파일과 대조 | 12/10 |
+| DOC-003 | 문서 `docs/runbook.md`: 시작·종료 순서, 드레인과 롤링 교체, 장애 16가지의 확인 지표와 조치, 경보 제안, 키·토큰·인증서 교체, 로그 읽기. `operations-vbgw.md`, `operations-faults.md`는 런북을 가리킨다 | 12/10 |
+| DOC-005 | 문서 `README.md`: 시작 표(빠른 시작, 런북, 플래그, 연동, 용량, 봇 규격), 설치 방법, 범위와 범위 밖 | 12/10 |
