@@ -39,3 +39,6 @@
 | DOC-002 | 문서 `docs/interop.md` 3·4장: Asterisk, FreeSWITCH, Kamailio + rtpengine, 브라우저별 설정과 알려진 차이, 새 장비 절차. 랩 설정 파일과 대조 | 12/10 |
 | DOC-003 | 문서 `docs/runbook.md`: 시작·종료 순서, 드레인과 롤링 교체, 장애 16가지의 확인 지표와 조치, 경보 제안, 키·토큰·인증서 교체, 로그 읽기. `operations-vbgw.md`, `operations-faults.md`는 런북을 가리킨다 | 12/10 |
 | DOC-005 | 문서 `README.md`: 시작 표(빠른 시작, 런북, 플래그, 연동, 용량, 봇 규격), 설치 방법, 범위와 범위 밖 | 12/10 |
+| DTL-010 | 브라우저 랩 12/10(사용자 Mac, Chrome, `test/webrtc/lab.sh`, main `c5974d9`): echobot(WSS 5295)과 vbgw 봇 경로(WSS 5296, `-ice -dtls accept`)에 한 통 이상씩, 두 경로 모두 사용자가 내 목소리가 되돌아오는 것을 들어 확인. RTP 포트 캡처(`lab.sh judge`): SRTP 182바이트 7,278, STUN 134, DTLS 16, RTCP 27, 평문 RTP 0. vbgw CDR 두 줄 모두 `srtp: true`, 손실 0 % | 12/10 |
+| WSK-013 | 같은 랩: 브라우저(JsSIP)에서 wss로 echobot과 vbgw 봇에 INVITE, 200, ACK(페이지 로그 `confirmed`), Hang up으로 BYE(vbgw CDR `caller_bye`, 30.7초). 탭을 닫아 BYE 없이 끝난 호는 30초 무음 뒤 vbgw가 정리(CDR `media_lost`, 82.8초) | 12/10 |
+| ICE-017 | 같은 랩: 페이지 로그 `ice connected`와 `peer connection connected`(DTLS 완료) 두 경로 모두, 캡처의 STUN 점검 134개 | 12/10 |
