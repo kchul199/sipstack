@@ -6,6 +6,7 @@
 
 - 마일스톤: **M6 S1~S4 코드 끝, main에 merge됨**(S4는 PR #14, 12/10, merge 커밋 `44a394d`). 다음은 S5(패키징·문서)와 브라우저 랩.
 - 브랜치: S5는 `m6-s5`(main `44a394d`에서 땀). `m6-s4`는 merge됨.
+- **주의**: PR #14는 CI가 끝나기 전에 merge되어 main의 lint가 빨간색이다(errcheck·gosec 1건씩, echobot `main` gocyclo 31). 고친 커밋 `634ee7e`가 `m6-s5`에 있고 golangci-lint v2.5.0 로컬 0건이다. main에 넣으려면 PR이 필요하다.
 - 확인 상태(12/04, `m6-s1`):
   - `go vet`, gofmt, golangci-lint 0건, `go test -race ./...` 통과, 문장 커버리지 88.8 %.
   - 스모크 15개 통과(`vbgw_config.py`에 `-bot-rate` 잘못된 값 검사 추가).
