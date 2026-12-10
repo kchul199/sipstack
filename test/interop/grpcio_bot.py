@@ -9,6 +9,7 @@ for a bridge transfer to --transfer, 8 attended, 7 refer, # hangs up.
 One JSON line per ended session on stdout (counts and reasons only).
 
   python3 grpcio_bot.py --listen 127.0.0.1:50051 --token t0k --transfer sip:agent@127.0.0.1:5298
+  add --tls-cert C --tls-key K [--tls-client-ca CA] for grpcs:// (BTL-010; with a CA, client certificates are required)
 """
 import argparse, json, math, os, struct, sys, tempfile, threading
 from concurrent import futures
@@ -40,6 +41,9 @@ def main():
     ap.add_argument("--token", default="")
     ap.add_argument("--transfer", default="")
     ap.add_argument("--mode", default="bridge", help="mode for DTMF 9")
+    ap.add_argument("--tls-cert", default="")
+    ap.add_argument("--tls-key", default="")
+    ap.add_argument("--tls-client-ca", default="")
     a = ap.parse_args()
     import grpc
     pb, pbg = stubs()
@@ -51,6 +55,9 @@ def main():
             if a.token and md.get("authorization") != "Bearer " + a.token:
                 context.abort(grpc.StatusCode.UNAUTHENTICATED, "bad token")
             rec = {"transport": "grpcio", "frames_in": 0, "frames_out": 0, "digits": 0, "marks": 0, "transfer_results": 0, "end": None}
+            sec = context.auth_context().get("transport_security_type")
+            if sec:
+                rec["tls"], rec["client_cert"] = sec[0].decode(), bool(context.peer_identities())
             first = next(requests, None)
             if first is None or first.WhichOneof("msg") != "start":
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, "start first")
@@ -91,10 +98,17 @@ def main():
 
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=16))
     pbg.add_BotServicer_to_server(Bot(), server)
-    if server.add_insecure_port(a.listen) == 0:
+    if a.tls_cert:
+        rd = lambda p: open(p, "rb").read()
+        ca = rd(a.tls_client_ca) if a.tls_client_ca else None
+        creds = grpc.ssl_server_credentials([(rd(a.tls_key), rd(a.tls_cert))], root_certificates=ca, require_client_auth=ca is not None)
+        port = server.add_secure_port(a.listen, creds)
+    else:
+        port = server.add_insecure_port(a.listen)
+    if port == 0:
         sys.exit("cannot listen on " + a.listen)
     server.start()
-    print("grpcio bot listening on", a.listen, "grpcio", grpc.__version__, file=sys.stderr, flush=True)
+    print("grpcio bot listening on", a.listen, "grpcio", grpc.__version__, "tls" if a.tls_cert else "plain", file=sys.stderr, flush=True)
     server.wait_for_termination()
 
 

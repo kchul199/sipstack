@@ -421,6 +421,14 @@ func (p *MediaPool) node(mid string) *MediaNode {
 	return nil
 }
 
+// Fingerprint is the DTLS fingerprint of the process holding mid.
+func (p *MediaPool) Fingerprint(mid string) string {
+	if n := p.node(mid); n != nil {
+		return n.mm.Fingerprint(mid)
+	}
+	return ""
+}
+
 // Start applies the negotiated media on the leg's process.
 func (p *MediaPool) Start(mid string, prm Params, mode string, bot *mctl.BotArgs, fn func(error)) {
 	if n := p.node(mid); n != nil {

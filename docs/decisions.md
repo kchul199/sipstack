@@ -223,16 +223,35 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - 영향: 동작 변경은 ②의 플래그 추가뿐이다(기본 동작은 같다). 공수 약 0.5일, S5-06(밀린 항목)에 넣는다. 요구사항은 SBC-018에 "키 파일과 두 키 교체" 합격 기준을 더한다.
 - 2026-12-04 사용자 승인. S5-06에서 구현한다.
 
-## D-48~D-55 (M6) 계획의 열린 결정 — 2026-12-04 임시 적용 (D-48은 사용자 확정)
+## D-57 (M6 S4) DTLS-SRTP 세부 — 결정 2026-12-10 (사용자 확정)
+`requirements/m6.md` 13.9를 쓰며 정할 것이 나왔다. 2026-12-10 사용자가 아래 Claude 제안을 모두 그대로 확정했다.
 
-사용자가 "M6 S1, S2, S3 진행"을 지시했다. 그래서 D-48(지금 시작)은 확정이다. 나머지는 아래 Claude 제안대로 임시 적용하고 진행한다. 자세한 근거는 `m6-plan.md` 9장이다. 바꾸면 그 스프린트를 다시 짠다.
+| 번호 | 정할 것 | 제안 | 다른 안 | 이유 |
+| --- | --- | --- | --- | --- |
+| ① | 기본 정책(DTL-001) | `-dtls accept`가 기본이다. SAVPF 제안을 받고, 우리가 DTLS를 제안하지는 않는다 | 기본 `off`(명시해야 켬) | 지금은 SAVPF 제안을 모두 488로 거절한다. 받게 해도 기존 호는 바뀌지 않는다 |
+| ② | rtcp-mux 없는 SAVPF(DTL-017) | 488로 거절한다 | RTP·RTCP 포트마다 핸드셰이크를 따로 한다 | 브라우저는 모두 mux를 쓴다. 핸드셰이크가 두 배가 되고 상태도 늘어난다 |
+| ③ | extended_master_secret(DTL-013) | 보내고 상대가 보내면 쓴다. 요구하지는 않는다(없으면 센다) | 없으면 거절한다 | Chrome과 Firefox는 보낸다. 오래된 장비와 이어질 여지를 남긴다 |
+| ④ | 인증서 수명(DTL-008) | 미디어 프로세스마다 하나, 시작할 때 만든다 | 호마다 새로 만든다 | 호마다 만들면 ECDSA 키 생성이 호 설정 지연에 더해진다. 지문으로 프로세스를 추적할 수 있다는 단점은 재시작으로 줄인다 |
+| ⑤ | 실패 때 CDR(DTL-009) | `cause=media_lost`, 원인은 `reason`에 `dtls <원인>` | CDR-002에 `dtls_failed`를 더한다 | CDR 값 목록(스키마)을 바꾸지 않는다 |
+| ⑥ | SRTP 프로파일(DTL-005) | AES_CM_128_HMAC_SHA1_80과 _32만 쓴다 | AEAD_AES_128_GCM(RFC 7714)도 쓴다 | F3 `srtp` 패키지를 그대로 쓴다. 브라우저는 AES_CM_80도 제안한다 |
+
+## D-56 (M5→M6) 브라우저 교차 확인(WSK-013, ICE-017)은 DTLS-SRTP와 함께 M6 S4에서 — 결정 2026-12-09 (사용자 확정)
+- 배경: 12/09 Mac에서 `test/webrtc` 페이지(JsSIP 3.10.1, Chrome 헤드리스)로 echobot과 vbgw(`-ice`, `-wss-listen`)에 걸었다. WSS 신호(INVITE, 100, 180, 488, ACK)는 오갔지만 둘 다 488로 거절했다. Chrome은 음성을 `UDP/TLS/RTP/SAVPF`(DTLS-SRTP, `a=fingerprint`, `a=setup:actpass`, `a=group:BUNDLE 0`, `a=rtcp-mux`)로만 제안하고 PCMU·PCMA도 그 안에 있다. 우리 SDP는 `RTP/AVP`와 `RTP/SAVP`만 받는다.
+- M5 계획(`m5-plan.md` 위험 표, `status.md` 10-X)은 "DTLS 없이도 브라우저 신호와 ICE까지는 된다"고 가정했다. 그 가정이 틀렸다. 표준 브라우저와는 DTL-001(SAVPF 제안·응답)이 있어야 대화가 성립하고, ICE 점검도 그 뒤에 시작된다.
+- 결정: WSK-013과 ICE-017은 M6 S4(F7 DTLS-SRTP)로 옮겨 DTL-010과 같은 브라우저 실행으로 닫는다. 그때까지 `-skip`에 둔다. ICE만 따로 pion 클라이언트로 닫는 안은 쓰지 않는다.
+- 같이 고친 것: 이 488의 원인 문구가 `sdp: no codec in common`이라 운영자가 코덱 문제로 오해할 수 있었다. 이제 `sdp: media protocol UDP/TLS/RTP/SAVPF not supported (RTP/AVP and RTP/SAVP only)`다(`sdp.ProtoError`, `errors.Is(err, ErrNoCommonCodec)`는 그대로라 응답 코드 488은 같다, `TestAnswerCodecs`).
+- 시험 페이지 고친 것: JsSIP 3.10.1은 npm에 `dist/` 빌드가 없어 페이지가 JsSIP을 불러오지 못하고 있었다. jsDelivr의 ES 모듈 빌드로 바꾸고, jsDelivr가 만들지 못하는 `sdp-transform`만 import map으로 esm.sh의 같은 버전을 쓴다. 헤드리스 실행용 `#url=…&target=…&auto=N&tone=1&debug=1`, ICE 상태 로그를 더했다.
+
+## D-48~D-55 (M6) 계획의 열린 결정 — 2026-12-04 임시 적용, 2026-12-09 모두 사용자 확정
+
+사용자가 "M6 S1, S2, S3 진행"을 지시했다. 그래서 D-48(지금 시작)은 확정이다. 나머지는 Claude 제안대로 임시 적용해 진행했고, 2026-12-09 사용자가 아래 내용 그대로 모두 확정했다(D-51의 상용 장비 이름은 아직 없다). 자세한 근거는 `m6-plan.md` 9장이다. 바꾸면 그 스프린트를 다시 짠다.
 
 - D-48 시작 시점: S1(M5 이월, 부하 도구, 성능 측정)을 지금 시작한다. 이 일은 랩과 무관하다. M5 판정(G-02)은 M6 게이트 전에 끝낸다.
 - D-49 목표: 제품화 준비로 한다. 운영 신뢰성(소크·성능), 상호 운용(두 번째 PBX·프로파일), 배포(패키징·문서)를 우선한다.
 - D-50 DTLS: 직접 구현한다(외부 모듈 0개 원칙, D-22). S4에서 일정이 밀리면 M7로 넘긴다.
 - D-51 장비: FreeSWITCH를 랩에 넣는다. 팀이 실제로 붙일 교환기·SBC 이름을 받는다.
 - D-52 registrar·NAT 서버 기능: 계속 미룬다(D-17 유지).
-- D-53 소크 장소: 별도 Linux 서버로 한다(D-26). 없으면 Mac Docker에서 하고 수치는 참고로만 본다.
+- D-53 소크 장소: 별도 Linux 서버로 한다(D-26). 없으면 Mac Docker에서 하고 수치는 참고로만 본다. 12/09 사용자 답: 지금은 Linux 서버가 없다. Mac에서 먼저 돌리고, Linux 서버가 생기면 한 번 더 돌린다. 12/10 사용자 결정(일정): 지금은 1시간 짧은 소크를 Mac에서 돌리고, 24시간 소크는 프로젝트 완료 직전에 마지막 코드로 한 번 돌린다. 지금 계획으로는 M6 S5를 마친 뒤 M6 게이트 직전이다(마일스톤이 더 생기면 그 끝으로 옮긴다). 장소는 Mac이고, 그때 Linux 서버가 있으면 거기서도 돌린다.
 - D-54 G.722와 봇 16 kHz: M6에 넣는다. 봇 규격 v0.4로 하고, 8 kHz는 기본으로 유지한다. S3 구현에서 정한 세부(임시 적용): G.722는 트렁크 `codecs`에 `G722`를 적을 때만 제안하고 받는다(프로파일의 `codec_order`만으로는 켜지 않는다). 봇 속도는 미디어 프로세스 단위(`-bot-rate`)로 정하고 호마다 바꾸지 않는다.
 - D-55 배포 형태: 컨테이너 이미지와 systemd로 한다. Helm은 쿠버네티스 운영이 정해지면 더한다.
 
@@ -246,6 +265,7 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
   - `-tls-contact sips`를 고르면 `sips:` 형식을 쓴다.
   - 우리에게 `sips:` URI로 온 요청에는 설정과 관계없이 `sips:` Contact를 쓰고, 이때 `transport=tls`는 붙이지 않는다(TLS-018).
 - 확인: G-00 랩(TLS-026)에서 두 형식 모두로 Asterisk가 보낸 BYE가 TLS로 오는지 본다.
+- 결과(2026-12-09): `;transport=tls`는 Asterisk 23.5(`evidence/20261209-133805`)와 FreeSWITCH 1.11.3(`-124225`)에서 확인했다. `sips:`는 FreeSWITCH(`LAB_FS_CONTACT=sips`, `-155344`)에서 확인했다. FreeSWITCH가 저장한 우리 Contact는 `<sips:vbgw@172.29.77.20:5091>`(`transport=tls` 없음)였고, 시험 호 3개와 소프트폰 7400 호의 BYE가 모두 TLS로 왔다(UDP 캡처에 호 SIP 0건). Asterisk 랩에는 `sips:` 전환 설정이 없어 Asterisk와는 `sips:`를 보지 않았다.
 
 ## D-46 (M5) SRT-026(SRTP 키 수명 재협상)은 M6으로 — 결정 2026-12-04 (사용자 확정)
 - SRTP 키 상한은 2^48 패킷(SRTCP 2^31)이다. 한 레그가 초당 50 패킷을 보내면 2^48 에 닿는 데 약 18만 년이 걸리고, SRTCP 2^31 도 5초 간격 보고로 약 340년이다. 실제 호에서 닿지 않는다.

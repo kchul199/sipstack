@@ -469,6 +469,18 @@ cd test/interop
 
 기대 결과(`out/summary.txt`): `판정: PASS 14, FAIL 0`, `bot engine sessions: [('websockets', 'bridged', True, …), ('websockets', 'bot_hangup', None, …)]`, `start decoded by the other implementation: version 0.2, rate 8000`. 스크립트 자체는 `BOT_IMPL=go-ws ./run_interop.sh` 로 확인한다.
 
+### 14.5 TLS 교차 확인 (wss, grpcs, BTL-010, 2026-12-09 추가)
+
+같은 두 서버를 TLS로 띄우고 클라이언트 인증서를 요구하게 한다. 스크립트가 시험 CA, 봇 서버 인증서(SAN `127.0.0.1`), vbgw-media 클라이언트 인증서를 `out/certs`에 새로 만든다(`tools/mkcert`). vbgw-media는 `-bot wss://…` 또는 `grpcs://…`와 `-bot-ca`, `-bot-cert`, `-bot-key`로 붙는다.
+
+```bash
+cd test/interop
+BOT_TLS=1 ./run_ws.sh       # websockets, wss://127.0.0.1:8090/v0/session
+BOT_TLS=1 ./run_grpcio.sh   # grpcio, grpcs://127.0.0.1:50051
+```
+
+기대 결과: `판정: PASS 15, FAIL 0`, 마지막 PASS 줄이 `TLS on both sessions with our client certificate`다. `BOT_IMPL=go BOT_TLS=1`, `BOT_IMPL=go-ws BOT_TLS=1`은 Go 시험 봇 엔진으로 스크립트를 확인한다(13개). 2026-12-09 처음 돌려 BTL-010을 닫았다. 이때 판정의 봇 규격 버전 기대값을 0.3에서 0.4로 고쳤다(M6 S3, 평문 판도 같이 고침).
+
 ### 14.3 막힐 때
 
 | 증상 | 확인 |
@@ -586,7 +598,14 @@ docker exec fieldlab-asterisk asterisk -rx "core show channels verbose" | head
 - TLS 레코드(핸드셰이크와 데이터)가 있다
 - PBX <-> 미디어 RTP 가 182바이트(SRTP, 80비트 태그)이고 평문 172바이트가 0건
 
-**(선택) 틀린 인증서**: `down.sh` 뒤 `./certs` 를 지우고, 다른 CA 로 만든 `vbgw.pem` 을 넣어 다시 올리면(`certs` 서비스는 파일이 있으면 만들지 않는다) Asterisk 가 TLS 연결을 거부해 호가 실패해야 한다(TLS-026 둘째 조건). 끝나면 `./certs` 를 지워 원래대로 돌린다.
+**틀린 인증서(TLS-026 둘째 조건)**: `down.sh` 뒤 `./certs` 를 복사해 두고, 같은 CA 로 SAN 이 틀린 인증서를 만들어 다시 올린다(`certs` 서비스는 파일이 있으면 만들지 않는다). 소프트폰 없이 `docker exec fieldlab-asterisk asterisk -rx "channel originate Local/7090@lab-in application Wait 6"` 로 건다. 끝나면 복사해 둔 인증서로 되돌린다.
+
+```bash
+go run ./tools/mkcert -dir test/field/lab/certs -name pbx -san 172.29.77.99,wrong.lab   # vbgw 가 B 레그를 거부: sip_tls_handshake_failed_total{reason="name"}
+go run ./tools/mkcert -dir test/field/lab/certs -name vbgw -san 172.29.77.99,wrong.lab  # Asterisk 가 거부: server identity does not match
+```
+
+2026-12-09 처음 돌려 TLS-026, SRT-025 를 닫았다(`evidence.md`). 이때 vbgw 가 `sip:...;transport=tls` 상담사 주소를 `-prefer-tls` 없이는 버리던 결함을 고쳤다(TLS-019, 커밋 `9e2eceb`).
 
 막힐 때:
 - Asterisk 로그에 `res_srtp` 나 `SRTP` 를 못 찾는다는 줄이 있으면 이미지에 SRTP 모듈이 없다. `docker exec fieldlab-asterisk asterisk -rx "module show like srtp"` 로 확인하고 결과를 공유한다(이미지를 바꿔야 한다).
@@ -618,6 +637,8 @@ docker exec fieldlab-asterisk asterisk -rx "pjsip show contacts"   # echobot aor
 
 `./down.sh` 의 `summary.txt` 가 REGISTER·200 수, Outbound 표시, 등록 Contact 로 온 INVITE, B 레그 프로파일 표시, 재등록 여부를 판정한다.
 
+- 2026-12-09 처음 돌려 OUT-009, CMP-008 을 닫았다(`evidence.md`). Asterisk 23.5 는 Outbound 를 광고하지 않았다. Asterisk 는 `Dial(PJSIP/7090@echobot)` 에서 등록 Contact 의 사용자부를 번호로 바꿔 보낸다(`INVITE sip:7090@172.29.77.20:5090`). 그래서 `analyze_m5.py` 는 Request-URI 의 host:port 가 등록 Contact 와 같은지로 센다. 이 랩의 aor 에는 고정 contact 가 없어서(up.sh 가 확인) 그 주소로 온 호는 등록에서 온 것이다. 소프트폰 없이 건 시험 호(Asterisk `channel originate`)는 PAI 가 없어 B 레그에 Remote-Party-ID 가 붙지 않는 것이 맞다.
+- 망을 다시 붙여도 vbgw 는 바로 등록하지 않고 재시도 대기(이번에는 1분 42초)가 끝나야 등록한다. `flap.sh` 의 2분 기다림 안에 들어오지만 아슬아슬하다.
 - Asterisk(pjsip)는 RFC 5626 Outbound 를 광고하지 않을 수 있다. 그러면 vbgw 는 Outbound 없이 등록하고(`vbgw_registration_outbound 0`) keepalive 를 보내지 않는다. 그래도 재등록은 갱신 실패 → 대기 → 재시도로 일어난다. 결과를 그대로 공유한다.
 - Asterisk 는 이 랩에서 등록에 비밀번호를 묻지 않는다(트렁크 endpoint 가 IP 로 식별되기 때문). 401 응답 경로는 CI 스모크 `vbgw_register.py` 가 본다.
 
@@ -634,11 +655,26 @@ LAB_PROXY=1 LAB_HIDE=1 ./up.sh
 | 1 | 1001 에서 7000, 몇 초 뒤 끊음 | 에코가 들리고 정상 종료 |
 | 2 | 1001 에서 7203(Timer C 동안 울림)을 걸어 둔 채, 두 번째 줄(또는 1002)에서 7000 | 두 번째 호가 바로 실패한다(503) |
 
-`summary.txt` 판정: proxy → echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개, 503 이 1건 이상. From, To, Contact 와 SDP 는 proxy 가 바꾸지 않는다(그것까지 가리는 것은 B2BUA 다).
+`summary.txt` 판정: proxy → echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개, 503 이 1건 이상.
+
+2026-12-09 처음 돌려 SBC-028 을 닫았다(`evidence.md`, 실행 두 번). 상한 시험(2번)은 소프트폰 없이 Asterisk 에서 걸어도 된다. 7203 을 건 뒤 10초 안에 7000 을 건다.
+
+```bash
+docker exec fieldlab-asterisk asterisk -rx "channel originate Local/7203@lab-in application Wait 20"
+docker exec fieldlab-asterisk asterisk -rx "channel originate Local/7000@lab-in application Wait 4"   # 503 이어야 한다
+```
+
+이 실행만으로는 proxy → echobot 메시지가 없어 은닉 판정이 FAIL 로 나온다. 은닉은 1번(7000 이 연결된 호)이 있는 실행에서 본다. From, To, Contact 와 SDP 는 proxy 가 바꾸지 않는다(그것까지 가리는 것은 B2BUA 다).
 
 ## 20. M6 S2: FreeSWITCH 상호 운용 (랩, IOP-001~004, CMP-009)
 
-Asterisk 자리에 FreeSWITCH를 두고 VBGW를 붙인다. 목적은 "Asterisk 말고 다른 PBX에도 붙는가"를 보는 것이다(D-51). 이 모드는 Docker 없는 환경에서 만들었다. FreeSWITCH 이미지(`safarov/freeswitch`)와 설정(`lab/freeswitch/freeswitch.xml`)은 첫 실행에서 손볼 수 있으니, 막히면 `docker logs fieldlab-freeswitch`를 공유한다.
+Asterisk 자리에 FreeSWITCH를 두고 VBGW를 붙인다. 목적은 "Asterisk 말고 다른 PBX에도 붙는가"를 보는 것이다(D-51). 이 모드는 Docker 없는 환경에서 만들었고, 2026-12-09 사용자 Mac에서 처음 돌려 IOP-001~003을 닫았다(FreeSWITCH 1.11.3). 그때 설정을 고친 것: 소프트폰 등록을 랩 도메인 하나로 받기, 소프트폰 NAT 처리, 바깥 주소는 소프트폰에게만(`autonat:`), 7400 레그에 SRTP 강제.
+
+막힐 때:
+- 1001과 1002는 **서로 다른 앱**에 등록한다(예: Linphone과 Zoiper). 한 앱에 두 계정을 넣으면 1002에서 받는 순간 앱이 1001의 거는 호를 끊는다(CANCEL·BYE `ORIGINATOR_CANCEL`).
+- 랩을 다시 올린 뒤 소프트폰이 등록되지 않으면 앱을 완전히 종료했다 다시 연다. Docker Desktop의 UDP 포워딩이 예전 출발 포트를 기억해 패킷이 컨테이너에 닿지 않는다.
+- 12/09까지는 vbgw가 FreeSWITCH의 기동이 끝나기 전에 등록해 `503 Maximum Calls In Progress`와 `Retry-After: 300`을 받고 5분을 기다렸다. 12/10부터 vbgw는 FreeSWITCH가 `is ready`이고 TLS 프로필이 RUNNING일 때 뜬다(`docker-compose.fs.yml` healthcheck). 그래도 503이 나오면 `docker restart fieldlab-vbgw`.
+- 같은 Mac의 두 소프트폰은 마이크와 스피커를 함께 쓰므로 귀로는 소리 방향을 가리기 어렵다. 방향은 캡처로 본다.
 
 ### 20-1. 올리기
 
@@ -646,6 +682,12 @@ Asterisk 자리에 FreeSWITCH를 두고 VBGW를 붙인다. 목적은 "Asterisk �
 cd test/field/lab
 LAB_FS=1 ./up.sh            # TLS Contact 기본(;transport=tls)
 LAB_FS=1 LAB_FS_CONTACT=sips ./up.sh   # 두 번째 실행: sips: Contact (D-47 두 형식 확인)
+```
+
+두 번째 실행에서는 7400만 건다. `summary.txt`의 IOP-003 두 줄만 보고 나머지 FAIL은 걸지 않은 번호다. vbgw는 SIP 메시지 본문을 로그에 남기지 않으므로, 우리 Contact는 통화 중 FreeSWITCH에서 본다(2026-12-09 확인).
+
+```bash
+docker exec fieldlab-freeswitch fs_cli -x "uuid_dump <uuid>" | grep sip_recover_contact   # <sips:vbgw@172.29.77.20:5091>
 ```
 
 - 소프트폰은 FreeSWITCH에 등록한다. 서버는 `LAB_EXTERNAL_IP`, 포트 5060, UDP, 1001/lab1001pw다. 상담사 폰은 1002/lab1002pw다.
@@ -671,5 +713,7 @@ LAB_FS=1 LAB_FS_CONTACT=sips ./up.sh   # 두 번째 실행: sips: Contact (D-47 
 - RTP 흐름: 평문과 SRTP가 한 흐름에 섞이지 않고, SRTP 흐름이 하나 이상
 
 ### 20-4. SBC 랩 다시 (IOP-004)
+
+2026-12-09 M6 코드로 돌려 IOP-004 를 닫았다(`evidence.md`, Kamailio 5.6.3, rtpengine 10.5.3). 우리가 끊는 2차 시험은 같은 실행에서 두 번째 호를 건 뒤 `docker stop fieldlab-echobot` 으로 했다. 이 모드의 sniffer 는 echobot 의 네트워크를 함께 쓰므로(`network_mode: service:echobot`) echobot 이 멈출 때 같이 멈춰, 우리 BYE 는 캡처에 남지 않는다. BYE 의 Route 와 200 OK 는 `echobot.log.jsonl` 에서 본다.
 
 9장의 `LAB_SBC=1 ./up.sh`(Kamailio + rtpengine)를 M6 코드로 한 번 더 돌린다. 판정은 9장과 같다. 결과는 `docs/interop.md`의 SBC 행에 적는다.

@@ -71,7 +71,7 @@ func (s *Session) SetSRTP(k *SRTPKeys) error {
 	if old != nil && old.keys.equal(*k) {
 		return nil
 	}
-	x, err := newSec(*k, func() { s.Stats.SRTPKeyWarn.Add(1) })
+	x, err := newSec(*k, s.keyWarn)
 	if err != nil {
 		return err
 	}
@@ -87,6 +87,15 @@ func (s *Session) SetSRTP(k *SRTPKeys) error {
 	return nil
 }
 
+// keyWarn counts a key reaching 90 % of its limit and, on an SDES leg,
+// asks for new keys (SRT-026).
+func (s *Session) keyWarn() {
+	s.Stats.SRTPKeyWarn.Add(1)
+	if s.dt.Load() == nil && s.cfg.OnKeyWarn != nil {
+		s.cfg.OnKeyWarn()
+	}
+}
+
 // SRTP reports whether the session encrypts.
 func (s *Session) SRTP() bool { return s.sec.Load() != nil }
 
@@ -94,6 +103,10 @@ func (s *Session) SRTP() bool { return s.sec.Load() != nil }
 func (s *Session) unprotect(b []byte) ([]byte, bool) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.RxDTLSWait.Add(1)
+			return nil, false
+		}
 		return b, true
 	}
 	out, err := x.rxRTP.UnprotectRTP(x.rbuf[:0], b)
@@ -103,6 +116,10 @@ func (s *Session) unprotect(b []byte) ([]byte, bool) {
 func (s *Session) unprotectRTCP(b []byte) ([]byte, bool) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.RxDTLSWait.Add(1)
+			return nil, false
+		}
 		return b, true
 	}
 	x.rxc.Lock() // the RTCP goroutine, and with rtcp-mux the receive goroutine
@@ -129,6 +146,10 @@ func (s *Session) srtpErr(err error) bool {
 func (s *Session) protect(b []byte) ([]byte, bool) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.TxDTLSWait.Add(1)
+			return nil, false
+		}
 		return b, true
 	}
 	out, err := x.txRTP.ProtectRTP(x.wbuf[:0], b)
@@ -144,6 +165,10 @@ func (s *Session) protect(b []byte) ([]byte, bool) {
 func (s *Session) protectRTCP(b []byte, send func([]byte)) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.TxDTLSWait.Add(1)
+			return
+		}
 		send(b)
 		return
 	}

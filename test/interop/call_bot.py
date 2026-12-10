@@ -15,6 +15,7 @@ ap.add_argument("--sig", type=int, default=5297)
 ap.add_argument("--agent", type=int, default=5298)
 ap.add_argument("--bot-log", required=True)
 ap.add_argument("--transport", default="grpcio")
+ap.add_argument("--tls", action="store_true", help="the bot engine served TLS with client certificates (BTL-010)")
 a = ap.parse_args()
 SIG, AGENT = a.sig, a.agent
 results = []
@@ -127,7 +128,10 @@ if len(rows) == 2:
     check(rows[1].get("end") == "bot_hangup", "session 2: end(bot_hangup)")
     check(all(r.get("frames_in", 0) >= 40 for r in rows), "the bot heard the caller (frames in %s)" % [r.get("frames_in") for r in rows])
     if a.transport in ("grpcio", "websockets"):
-        check(rows[0].get("start_version") == "0.3" and rows[0].get("start_audio_rate") == 8000, "start decoded by the other implementation: version %s, rate %s" % (rows[0].get("start_version"), rows[0].get("start_audio_rate")))
+        check(rows[0].get("start_version") == "0.4" and rows[0].get("start_audio_rate") == 8000, "start decoded by the other implementation: version %s, rate %s" % (rows[0].get("start_version"), rows[0].get("start_audio_rate")))
+    if a.tls and a.transport in ("grpcio", "websockets"):
+        check(all(r.get("tls") and r.get("client_cert") for r in rows),
+              "TLS on both sessions with our client certificate: %s" % [(r.get("tls"), r.get("client_cert")) for r in rows])
 n = len(results)
 print("\n판정: PASS %d, FAIL %d" % (sum(results), n - sum(results)))
 sys.exit(0 if all(results) else 1)

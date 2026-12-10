@@ -738,11 +738,20 @@ func TestTCP_PerSourceLimit(t *testing.T) {
 	if tp.Stats.RejectedSource.Load() != 1 {
 		t.Fatalf("rejected by source %d", tp.Stats.RejectedSource.Load())
 	}
-	b := dialFrom("127.0.0.2") // another source is still accepted
-	b.Write([]byte(tcpMsg("s9", "")))
-	recv(t, h)
+	// another source is still accepted. macOS has only 127.0.0.1 on lo0, so
+	// this step runs where 127.0.0.2 exists (Linux, CI); the rest runs anywhere
+	left := int64(1) // connections after a1 closes
+	if ln, err := net.Listen("tcp", "127.0.0.2:0"); err != nil {
+		t.Log("no 127.0.0.2 on this host, other-source step skipped:", err)
+	} else {
+		ln.Close()
+		b := dialFrom("127.0.0.2")
+		b.Write([]byte(tcpMsg("s9", "")))
+		recv(t, h)
+		left = 2
+	}
 	a1.Close() // room again for the first source
-	waitFor(t, "slot freed", func() bool { return tp.Stats.Conns.Load() == 2 })
+	waitFor(t, "slot freed", func() bool { return tp.Stats.Conns.Load() == left })
 	a4 := dialFrom("127.0.0.1")
 	a4.Write([]byte(tcpMsg("s4", "")))
 	recv(t, h)

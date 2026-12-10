@@ -7,6 +7,7 @@ package mediasrv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sipstack/dtls"
 	"sipstack/mctl"
 	"sipstack/media"
 	"sipstack/srtp"
@@ -52,6 +54,13 @@ type Config struct {
 	// BotRate is the bot's audio rate: 8000 (default) or 16000, which runs
 	// the call's media session at 16 kHz (VBG-030, D-54).
 	BotRate int
+	// DTLSCert is the process's DTLS certificate (DTL-008); nil: legs
+	// cannot use DTLS-SRTP. DTLSTimeout bounds one handshake (default 10 s,
+	// DTL-009) and DTLSMaxHandshakes the handshakes in progress (default
+	// 200, DTL-021).
+	DTLSCert          *dtls.Certificate
+	DTLSTimeout       time.Duration
+	DTLSMaxHandshakes int
 }
 
 // Stats count what the server did (MCT-014).
@@ -69,6 +78,11 @@ type Stats struct {
 	// SRTP of released calls (SRT-022): legs that used SRTP, packets refused
 	// for the tag, replayed, past the key limit, and key limit warnings
 	SRTPCalls, SRTPAuthFail, SRTPReplay, SRTPKeyLimit, SRTPKeyWarn atomic.Uint64
+	// DTLS handshakes by result (DTL-020) and their total time in ms (with
+	// DTLSOK, the mean); packets of released legs dropped while waiting for
+	// the keys or for not being on the handshake's path
+	DTLSOK, DTLSTimeout, DTLSFingerprint, DTLSAlert, DTLSNoProfile, DTLSLimit, DTLSProto atomic.Uint64
+	DTLSMillis, DTLSWaitDropped, DTLSDropped                                             atomic.Uint64
 }
 
 type call struct {
@@ -87,6 +101,7 @@ type call struct {
 	record  bool                   // recording asked for (under Server.bmu): starts with the bridge
 	rec     *media.WAVRecorder     // the recording of this call's bridge (under Server.bmu)
 	digits  chan string            // send_dtmf from the bot, sent one digit at a time
+	dtls    *mctl.DTLSArgs         // the DTLS association in place (under Server.mu via apply)
 	quit    chan struct{}
 	// released: release ran (under Server.mu). alloc and openBot check it
 	// when they finish, so what they made is closed even when a release
@@ -103,6 +118,7 @@ type Server struct {
 	bmu      sync.Mutex // relay and peer of every call (bridges span two calls)
 	calls    map[string]*call
 	draining bool
+	limit    *media.HandshakeLimit
 }
 
 // New makes a server.
@@ -113,7 +129,13 @@ func New(cfg Config) *Server {
 	if cfg.Lease <= 0 {
 		cfg.Lease = 32 * time.Second
 	}
-	return &Server{cfg: cfg, calls: map[string]*call{}}
+	if cfg.DTLSTimeout <= 0 {
+		cfg.DTLSTimeout = 10 * time.Second
+	}
+	if cfg.DTLSMaxHandshakes <= 0 {
+		cfg.DTLSMaxHandshakes = 200
+	}
+	return &Server{cfg: cfg, calls: map[string]*call{}, limit: &media.HandshakeLimit{Max: int64(cfg.DTLSMaxHandshakes)}}
 }
 
 // Calls is the number of calls held.
@@ -430,6 +452,9 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 		},
 		OnRxTimeout: func() {
 			_ = x.conn.Load().Event(mctl.EvRxSilence, x.id, nil)
+		},
+		OnKeyWarn: func() {
+			_ = x.conn.Load().Event(mctl.EvKeyWarn, x.id, nil)
 		}})
 	if err != nil {
 		s.mu.Lock()
@@ -465,7 +490,11 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 }
 
 func (s *Server) where(x *call) mctl.AllocResult {
-	return mctl.AllocResult{Addr: s.cfg.Pool.IP.String(), RTP: x.s.Port(), RTCP: x.s.Port() + 1}
+	r := mctl.AllocResult{Addr: s.cfg.Pool.IP.String(), RTP: x.s.Port(), RTCP: x.s.Port() + 1}
+	if s.cfg.DTLSCert != nil {
+		r.Fingerprint = s.cfg.DTLSCert.Fingerprint().String()
+	}
+	return r
 }
 
 func (s *Server) apply(x *call, a mctl.StartArgs) *mctl.Error {
@@ -473,10 +502,18 @@ func (s *Server) apply(x *call, a mctl.StartArgs) *mctl.Error {
 	if err != nil {
 		return bad("remote")
 	}
-	if e := applySRTP(x, a.SRTP); e != nil {
-		return e
-	}
 	applyICE(x, a.ICE)
+	if a.DTLS != nil {
+		if e := s.applyDTLS(x, a.DTLS); e != nil {
+			return e
+		}
+	} else {
+		x.s.SetDTLS(nil)
+		x.dtls = nil
+		if e := applySRTP(x, a.SRTP); e != nil {
+			return e
+		}
+	}
 	x.s.SetCodec(a.PT, a.DTMFPT)
 	if len(a.Accept) > 0 {
 		x.s.AcceptCodecs(a.Accept...)
@@ -789,6 +826,8 @@ func (s *Server) releaseQ(x *call, reason string, code, q850 int) {
 		s.Stats.SRTPReplay.Add(st.SRTPReplay.Load())
 		s.Stats.SRTPKeyLimit.Add(st.SRTPKeyLimit.Load())
 		s.Stats.SRTPKeyWarn.Add(st.SRTPKeyWarn.Load())
+		s.Stats.DTLSWaitDropped.Add(st.RxDTLSWait.Load() + st.TxDTLSWait.Load())
+		s.Stats.DTLSDropped.Add(st.DTLSDropped.Load())
 		if p := x.fare.Load(); p != nil {
 			s.Stats.FarewellFrames.Add(uint64(p.played() / s.frame()))
 		}
@@ -866,6 +905,92 @@ func applySRTP(x *call, a *mctl.SRTPArgs) *mctl.Error {
 	}
 	return nil
 }
+
+// applyDTLS sets the leg's DTLS association from start or update
+// (DTL-011). The same role and fingerprints keep the association in place,
+// an ICE restart included; a change starts a new handshake while the old
+// keys go on (DTL-016, RFC 8842 §5.5).
+func (s *Server) applyDTLS(x *call, a *mctl.DTLSArgs) *mctl.Error {
+	if s.cfg.DTLSCert == nil {
+		return bad("dtls: no certificate in this media process")
+	}
+	var role dtls.Role
+	switch a.Setup {
+	case "active":
+		role = dtls.Client
+	case "passive":
+		role = dtls.Server
+	default:
+		return bad("dtls setup")
+	}
+	fps := make([]dtls.Fingerprint, 0, len(a.Fingerprints))
+	for _, f := range a.Fingerprints {
+		fp, err := dtls.ParseFingerprint(f)
+		if err != nil {
+			return bad("dtls fingerprint")
+		}
+		fps = append(fps, fp)
+	}
+	if len(fps) == 0 {
+		return bad("dtls fingerprint")
+	}
+	if same(x.dtls, a) {
+		return nil
+	}
+	x.dtls = &mctl.DTLSArgs{Setup: a.Setup, Fingerprints: append([]string(nil), a.Fingerprints...)}
+	x.s.SetDTLS(&media.DTLSConfig{Role: role, Cert: s.cfg.DTLSCert, Fingerprints: fps, Timeout: s.cfg.DTLSTimeout, Limit: s.limit,
+		OnDone: func(err error) { s.dtlsDone(x, err) }})
+	return nil
+}
+
+func same(a, b *mctl.DTLSArgs) bool {
+	if a == nil || b == nil || a.Setup != b.Setup || len(a.Fingerprints) != len(b.Fingerprints) {
+		return false
+	}
+	for i := range a.Fingerprints {
+		if !strings.EqualFold(a.Fingerprints[i], b.Fingerprints[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// dtlsDone counts a handshake result (DTL-020) and tells signalling when
+// the association ended (DTL-009, DTL-015).
+func (s *Server) dtlsDone(x *call, err error) {
+	if err == nil {
+		s.Stats.DTLSOK.Add(1)
+		s.Stats.DTLSMillis.Add(uint64(x.s.DTLSTook().Milliseconds()))
+		return
+	}
+	res := dtls.Result(err)
+	if errors.Is(err, media.ErrDTLSTimeout) {
+		res = "timeout"
+	}
+	switch res {
+	case "timeout":
+		s.Stats.DTLSTimeout.Add(1)
+	case "fingerprint":
+		s.Stats.DTLSFingerprint.Add(1)
+	case "alert":
+		s.Stats.DTLSAlert.Add(1)
+	case "no_profile":
+		s.Stats.DTLSNoProfile.Add(1)
+	case "limit":
+		s.Stats.DTLSLimit.Add(1)
+	default:
+		s.Stats.DTLSProto.Add(1)
+	}
+	if c := x.conn.Load(); c != nil {
+		_ = c.Event(mctl.EvDTLSFailed, x.id, map[string]any{"reason": res})
+	}
+}
+
+// HandshakesInProgress is the number of DTLS handshakes holding a slot.
+func (s *Server) HandshakesInProgress() int64 { return s.limit.InProgress() }
+
+// HandshakesWaited counts associations that waited for a slot (DTL-021).
+func (s *Server) HandshakesWaited() uint64 { return s.limit.Refused.Load() }
 
 // applyICE makes the leg an ICE-lite agent with the credentials of start or
 // update, restarts it when they changed (ICE-014), or turns it off.

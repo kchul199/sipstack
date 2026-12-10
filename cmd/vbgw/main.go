@@ -116,6 +116,7 @@ func main() {
 	cdrMaxAge := flag.Duration("cdr-max-age", time.Hour, "rotate the CDR file at this age")
 	cdrHook := flag.String("cdr-hook", "", "URL records are POSTed to in batches (JSON lines; token from VBGW_CDR_TOKEN; https is verified)")
 	cdrRaw := flag.Bool("cdr-raw-numbers", false, "write numbers in records unmasked (personal data: needs a reason, CDR-003)")
+	dtlsMode := flag.String("dtls", "accept", "DTLS-SRTP from callers (browsers): accept (answer UDP/TLS/RTP/SAVPF offers when the media process has a DTLS certificate) or off (488 as before); trunk legs never get DTLS (DTL-001)")
 	srtpMode := flag.String("srtp", "off", "SRTP with SDES keys on both legs (RFC 3711, 4568): off, optional (answer RTP/SAVP offers, offer RTP/AVP) or required (RTP/SAVP only; plain offers get 488)")
 	botHangup := flag.String("bot-hangup", "", "URI a call is bridged to when its bot ends the session (VBG-007; empty: BYE). Its host is allowed as a transfer target")
 	botLost := flag.String("bot-lost", "", "URI a call is bridged to when its bot engine is lost mid-call (VBG-010; empty: BYE). Its host is allowed as a transfer target")
@@ -144,6 +145,7 @@ func main() {
 	}
 	badFlag(checkPeers(*listen, *trusted, *open))
 	checkCommon(*shards, *logLevel)
+	badFlag(checkDTLS(*dtlsMode))
 	srtpPolicy, ok := sdp.ParseSRTPPolicy(*srtpMode)
 	if !ok {
 		fmt.Fprintln(os.Stderr, "-srtp must be off, optional or required")
@@ -227,7 +229,7 @@ func main() {
 				sched0 = sched // registrations live on shard 0
 			}
 			t := &tu{}
-			cfg := b2b.Config{SRTP: srtpPolicy, ICE: *iceLite, SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
+			cfg := b2b.Config{SRTP: srtpPolicy, ICE: *iceLite, DTLS: *dtlsMode == "accept", SBC: sbcEng, CDR: cdrW, BotEngine: botEngine(*bot), Media: mm, Mids: mids, Post: post, PostShard: func(i int, fn func()) error { return st.PostShard(i, fn) }, Shard: i, Shards: *shards, Host: host, Log: lg,
 				MaxLegs: perShardLegs(*maxCalls, *shards), Record: *record, TransferHosts: transferHosts, BotLostTarget: *botLost, BotHangupTarget: *botHangup}
 			cfg.ContactFor = func(target string) string { return regs.contactFor(target) } // OUT-003
 			fromFor := fromFunc(*fromCaller, "sip:vbgw@"+adv, host)

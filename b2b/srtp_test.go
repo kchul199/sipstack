@@ -81,3 +81,46 @@ func TestSRTPOptionalAndOff(t *testing.T) {
 	g2.send(g2.caller, fmt.Sprintf("127.0.0.1:%d", g2.port), g2.callerReq("INVITE", 1, "", "", savpBody(30000, bytes.Repeat([]byte{1}, 30))))
 	recv(t, g2.caller, "SIP/2.0 488")
 }
+
+// A key near its limit (srtp_key_warn) re-keys the leg: a re-INVITE with a
+// new a=crypto key, and the answer's keys go to the media process; the
+// other leg keeps its keys (RFC 3711 §9.2, RFC 4568 §7.1.4).
+// req: SRT-026
+func TestSRTPRekey(t *testing.T) {
+	g := newB2BWith(t, true, 0, func(c *Config) { c.SRTP = sdp.SRTPRequired })
+	callerKey, agentKey, newKey := bytes.Repeat([]byte{0xA1}, 30), bytes.Repeat([]byte{0xB2}, 30), bytes.Repeat([]byte{0xC3}, 30)
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("INVITE", 1, "", "", savpBody(30000, callerKey)))
+	bInv, from := recv(t, g.agent, "INVITE")
+	g.send(g.agent, from.String(), reply(bInv, 200, "Contact: <sip:1002@"+g.agent.LocalAddr().String()+">\r\nContent-Type: application/sdp\r\n", savpBody(31000, agentKey)))
+	recv(t, g.agent, "ACK")
+	ok, _ := recv(t, g.caller, "SIP/2.0 200")
+	g.send(g.caller, fmt.Sprintf("127.0.0.1:%d", g.port), g.callerReq("ACK", 1, toTag(ok), "", ""))
+	waitFor(t, "send after ACK", func() bool { return g.media.has("send c-5-1 true") == 1 })
+	g.media.mu.Lock()
+	oldA, oldB := g.media.srtp["c-5-1"], g.media.srtp["c-5-2"]
+	g.media.mu.Unlock()
+
+	g.event("call-1@x", "c-5-1", "srtp_key_warn", `{}`)
+	re, rfrom := recv(t, g.caller, "INVITE")
+	if !strings.Contains(re, "RTP/SAVP") || strings.Contains(re, base64.StdEncoding.EncodeToString(oldA.Tx)) {
+		t.Fatalf("re-INVITE without a new key:\n%s", re)
+	}
+	g.event("call-1@x", "c-5-1", "srtp_key_warn", `{}`) // a second warning while it is out: no second re-INVITE
+	g.send(g.caller, rfrom.String(), reply(re, 200, "Contact: <sip:1001@"+g.caller.LocalAddr().String()+">\r\nContent-Type: application/sdp\r\n", savpBody(30000, newKey)))
+	recv(t, g.caller, "ACK")
+	waitFor(t, "new keys applied", func() bool {
+		g.media.mu.Lock()
+		defer g.media.mu.Unlock()
+		a := g.media.srtp["c-5-1"]
+		return a != nil && bytes.Equal(a.Rx, newKey)
+	})
+	g.media.mu.Lock()
+	a, b := g.media.srtp["c-5-1"], g.media.srtp["c-5-2"]
+	g.media.mu.Unlock()
+	if bytes.Equal(a.Tx, oldA.Tx) || len(a.Tx) != 30 || !bytes.Equal(b.Tx, oldB.Tx) {
+		t.Fatal("our key on A unchanged, or B's keys changed")
+	}
+	if n := g.b2bOf("call-1@x").Stats.Rekeys.Load(); n != 1 {
+		t.Fatalf("rekeys %d", n)
+	}
+}

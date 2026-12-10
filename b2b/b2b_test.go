@@ -29,10 +29,12 @@ type fakeMedia struct {
 	mu       sync.Mutex
 	log      []string
 	failNext bool
+	fp       string // DTLS fingerprint the fake media process reports
 	failBot  bool
 	bot      *mctl.BotArgs
 	port     int
 	srtp     map[string]*mctl.SRTPArgs // last keys per leg
+	dtls     map[string]*mctl.DTLSArgs // last DTLS arguments per leg
 	ice      map[string]*mctl.ICEArgs  // last ICE setting per leg
 }
 
@@ -77,6 +79,10 @@ func (f *fakeMedia) Start(mid string, p Params, mode string, bot *mctl.BotArgs, 
 		f.ice = map[string]*mctl.ICEArgs{}
 	}
 	f.ice[mid] = p.ICE
+	if f.dtls == nil {
+		f.dtls = map[string]*mctl.DTLSArgs{}
+	}
+	f.dtls[mid] = p.DTLS
 	failBot := f.failBot
 	if bot != nil {
 		f.bot = bot
@@ -107,6 +113,12 @@ func (f *fakeMedia) Shutdown(mid string, d time.Duration) {
 	f.add(fmt.Sprintf("shutdown %s %v", mid, d))
 }
 func (f *fakeMedia) Record(mid string, on bool) { f.add(fmt.Sprintf("record %s %v", mid, on)) }
+
+func (f *fakeMedia) Fingerprint(string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fp
+}
 func (f *fakeMedia) Farewell(mid string, fn func(time.Duration, error)) {
 	f.add("farewell " + mid)
 	go fn(100*time.Millisecond, nil)

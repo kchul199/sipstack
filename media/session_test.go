@@ -491,7 +491,7 @@ func TestSessionStatsAddToAndCollect(t *testing.T) {
 	a.AddTo(&total)
 	got := map[string]float64{}
 	total.Collect(func(_, _, _ string, v float64, l ...string) { got[l[1]] = v })
-	if got["rx_timeouts"] != 4 || got["rtcp_tx"] != 10 || len(got) != 24 {
+	if got["rx_timeouts"] != 4 || got["rtcp_tx"] != 10 || len(got) != 32 {
 		t.Fatalf("%v", got)
 	}
 }

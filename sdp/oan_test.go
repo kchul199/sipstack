@@ -76,6 +76,17 @@ func TestAnswerCodecs(t *testing.T) {
 	if _, err := Answer(g, caps(), 1, 1); !errors.Is(err, ErrNoCommonCodec) {
 		t.Fatalf("g729 err %v", err)
 	}
+	var pe *ProtoError
+	if _, err := Answer(g, caps(), 1, 1); errors.As(err, &pe) {
+		t.Fatalf("g729 reported as a protocol error: %v", err)
+	}
+	// a browser offers PCMU and PCMA, but only in UDP/TLS/RTP/SAVPF (DTLS-SRTP):
+	// still 488 (ErrNoCommonCodec), and the reason names the protocol, not the codecs
+	web := parseNL(t, "v=0\no=- 1 1 IN IP4 198.51.100.5\ns=-\nc=IN IP4 198.51.100.5\nt=0 0\nm=audio 9 UDP/TLS/RTP/SAVPF 111 0 8\na=rtpmap:111 opus/48000/2\na=rtpmap:0 PCMU/8000\na=rtpmap:8 PCMA/8000\n")
+	_, err = Answer(web, caps(), 1, 1)
+	if !errors.Is(err, ErrNoCommonCodec) || !errors.As(err, &pe) || pe.Proto != "UDP/TLS/RTP/SAVPF" || !strings.Contains(err.Error(), "UDP/TLS/RTP/SAVPF") {
+		t.Fatalf("browser offer err %v", err)
+	}
 }
 
 // req: OAN-004

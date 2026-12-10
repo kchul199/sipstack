@@ -19,3 +19,13 @@
 | PRF-002 | 문서 `sizing.md` "M6: 호당 실측"(측정 환경·표·해석, `test/perf/measure.sh` 결과 50·100·200·400호) | 12/04 |
 | IOP-005 | 문서 `docs/interop.md`(장비 × 기능 표, 근거 증빙과 랩 장) | 12/04 |
 | CMP-010 | 문서 `operations-vbgw.md` 1-3장(내장 프로파일 세 개, 새 장비 프로파일 작성법), `docs/interop.md` 2장 | 12/04 |
+| IOP-001 | 랩 FreeSWITCH 1.11.3 20261209-112606: 7100 봇 호 200, 양방향 RTP, BYE, 봇 호에서 9로 7090 브리지. 20261209-130601: 7000 상담사 브리지 양방향 RTP, 사용자가 들어 확인 | 12/09 |
+| IOP-002 | 같은 랩 20261209-130601: vbgw REGISTER 401 뒤 200, 등록 Contact로 온 7300 호 200(24초 통화)과 BYE | 12/09 |
+| TLS-026 | 랩 Asterisk 23.5 TLS 20261209-133805(커밋 `9e2eceb`): 7090·7000·7100 세 호, PBX↔vbgw 평문 SIP 0, TLS 핸드셰이크 7·데이터 69. SAN이 틀린 인증서: -134921 PBX 인증서(SAN 172.29.77.99) → vbgw가 B 레그 TLS를 거부(`sip_tls_handshake_failed_total{reason="name"}` 1, 평문 송신 0), -135013 vbgw 인증서 → Asterisk가 거부(`server identity does not match`) | 12/09 |
+| SRT-025 | 같은 랩 20261209-133805: PBX↔미디어 RTP는 182바이트 SRTP 15,177개, 평문 172바이트 0개. 세 호 모두 양방향 흐름(7090·7000은 A·B 레그 네 방향) | 12/09 |
+| OUT-009 | 랩 Asterisk 23.5 등록 20261209-140119: vbgw가 고정 contact 없는 aor에 REGISTER(200 67번), PBX가 등록 주소로 새 INVITE 5개(7090·7000·7100), `flap.sh`로 90초 떼자 갱신 3번 실패 뒤 다시 등록, 그 뒤 7090 호 200. Asterisk가 Outbound를 광고하지 않아 Outbound 없이 등록(`vbgw_registration_outbound 0`). 판정은 고친 `analyze_m5.py`로 다시 냄(처음 요약은 `summary.orig.txt`) | 12/09 |
+| CMP-008 | 같은 실행: 트렁크 프로파일 `asterisk`로 B 레그 INVITE 4개 모두 100rel, Session-Expires 1800, ulaw 먼저. Remote-Party-ID는 PAI가 온 호 3개에 있고 PAI 없는 시험 호 1개에는 없음(받은 PAI로만 만든다, 게이트 R4) | 12/09 |
+| SBC-028 | 랩 proxy 은닉 모드 20261209-150819: proxy → echobot 메시지 59개, Via·Record-Route·Route·장비 이름 헤더에 PBX 주소 0, 요청의 Via 1개(7000 세 호). 20261209-153246: 7203이 울리는 동안 온 7000 INVITE를 503(Retry-After)으로 거부, 7203은 Timer C 10초 뒤 487 | 12/09 |
+| IOP-004 | 랩 SBC 20261209-153927(커밋 `c1ebeae`, Asterisk 23.5 → Kamailio 5.6.3 + rtpengine 10.5.3 → echobot): `summary.txt` 22항목 모두 PASS(톤, 에코 99 %, DTMF 4/4, hold re-INVITE 2, 세션 타이머 갱신, 손실 0 %, RTP 출발 주소가 SDP와 같음). 1차 호 2분 27초, 전화기가 끊음. 2차 호는 echobot을 멈춰 우리가 끊음: BYE의 `Route: <sip:172.29.77.30;lr=on;...>`, 200 OK(echobot 로그) | 12/09 |
+| BTL-010 | 교차 확인 12/09(사용자 Mac, 커밋 `10bcc7b`): `BOT_TLS=1 ./run_ws.sh` 15/15(websockets 15.0.1, TLSv1.3), `BOT_TLS=1 ./run_grpcio.sh` 15/15(grpcio 1.86.0, grpcs). 두 서버 모두 시험 CA의 클라이언트 인증서를 요구했고 세션마다 받았다(`-bot-ca`, `-bot-cert`). 토큰, start v0.4 해석, 브리지 전환, 봇 종료 | 12/09 |
+| IOP-003 | 같은 랩 20261209-124225: 7400 TLS 5091 레코드, SRTP 흐름 1·평문 0, Contact `;transport=tls`(기본). FreeSWITCH의 BYE가 TLS로 옴(UDP 캡처에 이 호의 SIP 0건, vbgw 로그에 BYE) | 12/09 |

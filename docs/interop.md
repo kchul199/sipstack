@@ -11,30 +11,30 @@
 
 | 기능 | Asterisk 23.5(PJSIP, Docker 랩) | FreeSWITCH(Docker 랩) | Kamailio + rtpengine(SBC 랩) |
 | --- | --- | --- | --- |
-| 직접 연결 IP 트렁크(UDP) | O. M3 게이트 랩 `evidence/20261201-133846` 외(`m3-gate.md` 8장) | 대기. 20장 7000·7100(IOP-001) | O. 9장, M3 |
-| 상담사 B2BUA 브리지 | O. B2B-020, 12/02 | 대기. 20장 7000 | — |
-| 봇 연결(WS, gRPC) | O. VBG-027, 12/02 | 대기. 20장 7100 | — |
+| 직접 연결 IP 트렁크(UDP) | O. M3 게이트 랩 `evidence/20261201-133846` 외(`m3-gate.md` 8장) | O. IOP-001, 12/09(`evidence/20261209-112606`, `-130601`) | O. 9장, M3 |
+| 상담사 B2BUA 브리지 | O. B2B-020, 12/02 | O. 7000, 12/09(`-130601`, 사용자가 들어 확인) | — |
+| 봇 연결(WS, gRPC) | O. VBG-027, 12/02 | O. 7100, 12/09(`-112606`) | — |
 | REFER, 주의 깊은 전환(Replaces) | O. RFR-022, 12/02 | 시험하지 않음(봇의 브리지 전환만 20장) | — |
-| 계정 등록(REGISTER, 인증) | 대기. 19장(OUT-009) | 대기. 20장 7300(IOP-002) | — |
-| Outbound(RFC 5626) | 대기. 19장 | — (FreeSWITCH는 기본 설정에서 Outbound를 쓰지 않는다) | — |
-| SIP over TLS | 대기. 18장(TLS-026) | 대기. 20장 7400(IOP-003) | — |
-| TLS Contact 두 형식(D-47) | 대기. 18장 | 대기. 20장(`LAB_FS_CONTACT=sips`) | — |
-| SDES-SRTP | 대기. 18장(SRT-025) | 대기. 20장 7400 | — |
-| 100rel(PRACK) | 대기. 19장(asterisk 프로파일) | 대기. 20장(freeswitch 프로파일) | — |
-| 세션 타이머 | O. M3 게이트 랩(장비의 re-INVITE 갱신, `m3-gate.md` 8.4) | 대기. 20장 | — |
-| DTMF RFC 4733 | O. M3 게이트 랩 | 대기. 20장(봇 호의 9) | — |
+| 계정 등록(REGISTER, 인증) | O. OUT-009, 12/09(`-140119`, 망 끊긴 뒤 다시 등록) | O. IOP-002, 12/09(401 뒤 200, 7300, `-130601`) | — |
+| Outbound(RFC 5626) | — (Asterisk 23.5가 Outbound를 광고하지 않아 vbgw가 Outbound 없이 등록, 12/09) | — (FreeSWITCH는 기본 설정에서 Outbound를 쓰지 않는다) | — |
+| SIP over TLS | O. TLS-026, 12/09(`-133805`, 틀린 SAN은 양쪽 모두 거부) | O. IOP-003, 12/09(7400, 상대 BYE도 TLS, `-124225`) | — |
+| TLS Contact 두 형식(D-47) | `;transport=tls` O(12/09, `-133805`). `sips:`는 랩에 전환 설정이 아직 없다 | 두 형식 모두 O. `;transport=tls` 12/09(`-124225`), `sips:` 12/09(`-155344`, BYE가 TLS로 옴) | — |
+| SDES-SRTP | O. SRT-025, 12/09(`-133805`) | O. 7400 평문 0, 12/09(`-124225`). 3장 참고 | — |
+| 100rel(PRACK) | B 레그 INVITE의 100rel 표시만 O(CMP-008, 12/09). Asterisk가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | B 레그 INVITE의 100rel 표시만 O(CMP-009, 12/09). FreeSWITCH가 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없었다 | — |
+| 세션 타이머 | O. M3 게이트 랩(장비의 re-INVITE 갱신, `m3-gate.md` 8.4) | B 레그 Session-Expires 표시만 O(CMP-009, 12/09). 갱신은 짧은 호라 보지 않았다 | — |
+| DTMF RFC 4733 | O. M3 게이트 랩 | O. 봇 호의 9로 7090 브리지, 12/09(`-112606`) | — |
 | DTMF INFO | 대기. 19장(CMP-008) | — | — |
 | PAI 읽기 | O. PAI-007, 12/01 | 대기 | — |
 | DNS(NAPTR·SRV) 찾기 | O. RSV-022, 12/01 | — | — |
-| 토폴로지 은닉(proxy) | 대기. 19장(SBC-028) | — | — |
-| M6 코드로 다시 확인 | M5 게이트 랩 대기(G-00) | — | 대기. 20-4장(IOP-004) |
+| 토폴로지 은닉(proxy) | O. SBC-028, 12/09(`-150819` 은닉, `-153246` 트렁크 상한 503) | — | — |
+| M6 코드로 다시 확인 | O. 12/09 TLS·SRTP, 등록, 은닉 랩(TLS-026, SRT-025, OUT-009, CMP-008, SBC-028) | O. 12/09(IOP-001~003) | O. IOP-004, 12/09(`-153927`, 22항목 PASS) |
 
 ## 2. 내장 프로파일과 맞는 장비
 
 | 프로파일 | 맞는 장비 | 근거 |
 | --- | --- | --- |
 | `generic` | 모르는 장비(기본). B 레그에 100rel과 세션 타이머를 요구하지 않는다 | CMP-002 |
-| `asterisk` | Asterisk chan_pjsip | CMP-008 랩 대기 |
+| `asterisk` | Asterisk chan_pjsip | CMP-008, 12/09 랩(`-140119`) |
 | `freeswitch` | FreeSWITCH mod_sofia(enable-100rel, enable-timer, caller-id-type pid) | CMP-009 |
 
 상용 장비(Cisco CUBE, Avaya, 통신사 SBC 등)는 아직 정해지지 않았다(D-21, D-51). 이름이 정해지면 그 장비 문서를 보고 프로파일 파일을 만든다. 작성법은 `operations-vbgw.md` 1-3장을 본다. 실물이 있으면 이 표에 열을 더한다.
@@ -42,4 +42,5 @@
 ## 3. 알려진 차이
 
 - Asterisk는 포킹된 두 번째 2xx를 스스로 정리하지 않는다. `sipproxy -fork-cleanup`(CMP-001)으로 대신한다.
+- FreeSWITCH는 `rtp_secure_media`를 그 레그에 걸지 않으면(프로파일의 `rtp-secure-media-outbound=optional` 등) `RTP/AVP`에 `a=crypto`를 붙여 제안한다. vbgw는 SDES를 `RTP/SAVP` 제안에서만 받으므로 평문 RTP로 답한다. SRTP가 필요하면 FreeSWITCH 쪽에서 나가는 레그에 `{rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80}`을 건다(12/09 랩).
 - 상담사 넘김(Replaces)은 상대 장비가 Replaces를 받아야 한다. 받지 않으면 상담사 상한 뒤 안내를 하고 끝낸다(`m4-gate.md` 4장).

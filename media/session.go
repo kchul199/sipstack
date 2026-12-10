@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sipstack/dtls"
 	"sipstack/stun"
 )
 
@@ -144,6 +145,11 @@ type Config struct {
 	// Tick, so the listener's time axis keeps going (vbgw-protocol.md 3장).
 	// Only without a jitter buffer.
 	FillGaps bool
+	// OnKeyWarn runs when an SDES master key of the leg reaches 90 % of its
+	// limit (SRT-008), so signalling can re-key it with a re-INVITE
+	// (SRT-026). Not for DTLS-SRTP legs, whose keys outlive no call. It runs
+	// on a media goroutine and must not block.
+	OnKeyWarn func()
 	// Rand returns a number in [0,1) for the report interval; default math/rand.
 	Rand func() float64
 }
@@ -162,6 +168,12 @@ type SessionStats struct {
 	// SRTP (SRT-022): packets refused for the tag, replayed, or past the
 	// key's limit; key limit warnings
 	SRTPAuthFail, SRTPReplay, SRTPKeyLimit, SRTPKeyWarn atomic.Uint64
+	// DTLS (DTL-020): datagrams sent and taken, dropped (no association,
+	// another path, a refused start), handshakes done and failed, and media
+	// held back while waiting for the keys (DTL-012)
+	DTLSTx, DTLSRx, DTLSDropped, DTLSDone, DTLSFailed atomic.Uint64
+	TxDTLSWait, RxDTLSWait                            atomic.Uint64
+	RxNotRTP                                          atomic.Uint64 // first byte outside every RFC 7983 range (DTL-007)
 }
 
 // Session is the RTP stream of one call.
@@ -225,6 +237,7 @@ type Session struct {
 	buf  []byte
 	sec  atomic.Pointer[srtpState] // SRTP keys and contexts; nil: plain RTP (srtp.go)
 	ice  atomic.Pointer[ICE]       // ICE-lite agent; nil: no ICE (ice.go)
+	dt   atomic.Pointer[dtlsState] // DTLS-SRTP association; nil: none (dtls.go)
 	mux  atomic.Bool               // RTP and RTCP on one port (RFC 5761)
 }
 
@@ -443,6 +456,7 @@ func (s *Session) Run() {
 // Tick makes one send step: the DTMF packets that are due, or else one audio
 // frame (or silence, or nothing, REL-005).
 func (s *Session) Tick(now time.Time) {
+	s.dtlsTick(now)
 	s.playout()
 	s.fillGap(now)
 	s.maybeReport(now)
@@ -725,6 +739,7 @@ func (s *Session) RxStats() Stats {
 func (s *Session) Close() error {
 	s.once.Do(func() {
 		s.sendBye()
+		s.closeDTLS()
 		close(s.done)
 		_ = s.rtp.Close()
 		_ = s.rtcp.Close()
@@ -777,6 +792,14 @@ func (s *Session) heard(now time.Time) {
 func (s *Session) demux(now time.Time, from netip.AddrPort, b []byte) bool {
 	if stun.IsSTUN(b) {
 		s.handleSTUN(now, from, b)
+		return true
+	}
+	switch dtls.Classify(b) {
+	case dtls.KindDTLS:
+		s.handleDTLS(now, from, b)
+		return true
+	case dtls.KindOther:
+		s.Stats.RxNotRTP.Add(1)
 		return true
 	}
 	if s.mux.Load() && len(b) > 1 && b[0] >= 128 && b[0] <= 191 && b[1] >= 192 && b[1] <= 223 {

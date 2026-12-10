@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"sipstack/bot"
+	"sipstack/dtls"
 	"sipstack/internal/clock"
 	"sipstack/internal/shard"
 	"sipstack/internal/tlsflag"
@@ -40,14 +41,17 @@ var theStack *transaction.Stack    // the media timeout is posted to the call's 
 
 // call is the media of one dialog.
 type call struct {
-	audio *bot.Audio
-	neg   *sdp.Negotiator
-	caps  sdp.Caps
-	start bool
-	acked bool                    // the ACK of the 200 came: we may send RTP
-	id    atomic.Value            // Call-ID, set once the dialog exists: where a media timeout is posted
-	star  atomic.Bool             // the last digit was '*': "*9" asks for a transfer
-	owner atomic.Pointer[echoApp] // the shard app holding the dialog, when not the one that made the media (-call)
+	audio  *bot.Audio
+	neg    *sdp.Negotiator
+	caps   sdp.Caps
+	start  bool
+	acked  bool                    // the ACK of the 200 came: we may send RTP
+	id     atomic.Value            // Call-ID, set once the dialog exists: where a media timeout is posted
+	star   atomic.Bool             // the last digit was '*': "*9" asks for a transfer
+	owner  atomic.Pointer[echoApp] // the shard app holding the dialog, when not the one that made the media (-call)
+	dtlsAt string                  // setup and fingerprints of the DTLS association in place (DTL-016)
+	iceAt  string                  // the peer's ICE credentials in place
+	app    *echoApp
 }
 
 // echoApp is the ua.Handler of one shard. Its maps are touched on the shard goroutine only.
@@ -72,6 +76,7 @@ type echoApp struct {
 	callerPAI atomic.Uint64 // caller taken from a trusted P-Asserted-Identity (PAI-007)
 	callerFrm atomic.Uint64 // caller taken from From
 	noPorts   atomic.Uint64
+	dtlsCert  *dtls.Certificate // -dtls accept: answer browsers' DTLS-SRTP offers (DTL-001); nil: off
 }
 
 func (t *echoApp) newCall() (*call, error) {
@@ -108,6 +113,13 @@ func (t *echoApp) newCall() (*call, error) {
 	t.nextID++
 	c.neg = sdp.NewNegotiator(uint64(time.Now().UnixNano()) + t.nextID)
 	c.caps = sdp.Caps{Addr: t.mediaIP, Port: au.Port(), TelephoneEvent: 101}
+	c.app = t
+	if t.dtlsCert != nil { // a browser offers ICE and DTLS-SRTP together (D-56)
+		if cr, err := sdp.NewICECreds(); err == nil {
+			c.caps.ICE = &cr
+		}
+		c.caps.DTLS = &sdp.DTLSCaps{Fingerprint: t.dtlsCert.Fingerprint().String()}
+	}
 	return c, nil
 }
 
@@ -184,10 +196,64 @@ func (c *call) apply(answer *sdp.Session) {
 		p.Hold = true
 	}
 	c.audio.Apply(p)
+	c.applySecure()
 	if !c.start {
 		c.start = true
 		c.audio.Start()
 	}
+}
+
+// applySecure sets ICE-lite and the DTLS association the pair agreed on
+// (F9, DTL-011). The same credentials, role and fingerprints keep what is in
+// place (DTL-016); a failed association ends the call like a silent peer
+// (DTL-009).
+func (c *call) applySecure() {
+	local, remote := c.neg.Local(), c.neg.Remote()
+	if remote == nil || c.caps.ICE == nil {
+		return
+	}
+	for i := range remote.Media {
+		rm := &remote.Media[i]
+		if rm.Type != "audio" || rm.Port == 0 && !sdp.IsDTLSProto(rm.Proto) {
+			continue
+		}
+		if cr, ok := remote.RemoteICE(rm); ok && cr.Ufrag+":"+cr.Pwd != c.iceAt {
+			c.iceAt = cr.Ufrag + ":" + cr.Pwd
+			if a := c.audio.S.ICE(); a != nil {
+				a.Restart(c.caps.ICE.Ufrag, c.caps.ICE.Pwd, cr.Ufrag, cr.Pwd)
+			} else {
+				c.audio.S.SetICE(media.NewICE(c.caps.ICE.Ufrag, c.caps.ICE.Pwd, cr.Ufrag, cr.Pwd))
+			}
+			c.audio.S.SetRTCPMux(rm.RTCPMux())
+		}
+		break
+	}
+	d, ok := sdp.DTLSOf(local, remote)
+	if !ok {
+		return
+	}
+	key := d.Setup + " " + strings.Join(d.Fingerprints, ",")
+	if key == c.dtlsAt {
+		return
+	}
+	var fps []dtls.Fingerprint
+	for _, f := range d.Fingerprints {
+		if fp, err := dtls.ParseFingerprint(f); err == nil {
+			fps = append(fps, fp)
+		}
+	}
+	role := dtls.Client
+	if d.Setup == "passive" {
+		role = dtls.Server
+	}
+	c.dtlsAt = key
+	t := c.app
+	c.audio.S.SetDTLS(&media.DTLSConfig{Role: role, Cert: t.dtlsCert, Fingerprints: fps, OnDone: func(err error) {
+		if err != nil {
+			t.log.Info("dtls ended", "result", dtls.Result(err))
+			t.onSilent(c)
+		}
+	}})
 }
 
 func (t *echoApp) OnInvite(c *ua.Call) {
@@ -341,6 +407,7 @@ func main() {
 	srcRate := flag.Float64("src-rate", 0, "max messages per second per source address, 0 = off")
 	srcBurst := flag.Int("src-burst", 0, "burst size of that limit (default 2*rate)")
 	srcExempt := flag.String("src-exempt", "", "comma-separated prefixes never limited (trusted PBX/SBC)")
+	dtlsMode := flag.String("dtls", "accept", "DTLS-SRTP from browsers: accept (answer UDP/TLS/RTP/SAVPF offers, as an ICE-lite agent) or off (488, DTL-001)")
 	grace := flag.Duration("grace", 32*time.Second, "on SIGTERM: how long to let transactions finish before stopping")
 	var tlsF tlsflag.Flags
 	tlsF.Register(flag.CommandLine)
@@ -390,6 +457,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "need 1024 <= -rtp-min < -rtp-max <= 65535")
 		os.Exit(2)
 	}
+	var dtlsCert *dtls.Certificate
+	switch *dtlsMode {
+	case "off":
+	case "accept":
+		if dtlsCert, err = dtls.NewCertificate(30 * 24 * time.Hour); err != nil { // one per process (DTL-008); the key stays here
+			fmt.Fprintln(os.Stderr, "dtls certificate:", err)
+			os.Exit(1)
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "-dtls: accept or off")
+		os.Exit(2)
+	}
 	checkFDs(*rtpMax - *rtpMin + 1)
 	pool := &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: mip}
 	thePool = pool
@@ -403,7 +482,7 @@ func main() {
 		NewTU: func(i int, sched shard.Scheduler) transaction.TU {
 			req := lateStack{&st}
 			t := &tu{app: &echoApp{pool: pool, mediaIP: *mediaIP, tone: *toneN, suppress: *suppress, jitter: jitterCfg(*jitterN), rtcp: *rtcpIv,
-				live: map[*ua.Dialog]*call{}, out: map[*ua.Dialog]*ua.OutCall{}}}
+				live: map[*ua.Dialog]*call{}, out: map[*ua.Dialog]*ua.OutCall{}, dtlsCert: dtlsCert}}
 			uas := ua.NewUAS(ua.Config{Log: lg, Shard: i, OnACK: t.app.onACK}, stp, req, sched)
 			t.app.rxTimeout = *rxTimeout
 			t.app.transfer, t.app.log = *transfer, lg

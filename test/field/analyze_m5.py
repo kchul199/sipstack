@@ -3,8 +3,12 @@
 
 m5 (CMP-008, OUT-009):
   - vbgw -> PBX REGISTER 수와 200 수, Contact 에 +sip.instance·reg-id, Supported: outbound
-  - PBX -> vbgw INVITE 가 등록한 Contact(Request-URI 사용자 vbgw)로 왔는가
-  - vbgw -> PBX B 레그 INVITE 의 프로파일 표시: Supported 100rel, Session-Expires, Remote-Party-ID, ulaw 먼저
+  - PBX -> vbgw 새 INVITE 가 등록한 Contact 로 왔는가: Request-URI 의 host:port 가 등록 Contact 와 같다.
+    Asterisk 는 Dial(PJSIP/7090@echobot) 에서 Contact 의 사용자부를 번호로 바꾼다(sip:7090@<등록 주소>).
+    고정 contact 가 없는 aor 이므로(up.sh) 그 주소로 온 호는 등록에서 왔다
+  - vbgw -> PBX B 레그 INVITE 의 프로파일 표시: Supported 100rel, Session-Expires, Remote-Party-ID, ulaw 먼저.
+    Remote-Party-ID 는 A 레그에 P-Asserted-Identity 가 있을 때만 요구한다(받은 PAI 로만 만든다, 게이트 R4).
+    A 레그는 바로 앞의 PBX -> vbgw 새 INVITE 로 본다(랩은 호를 하나씩 건다)
   - 재등록: REGISTER 가 답 없이 끝난 구간(망에서 뗀 동안) 뒤에 다시 200
 hide (SBC-028):
   - proxy -> echobot 메시지의 Via, Record-Route, Route 와 장비 이름 헤더에 PBX 주소가 0건, 요청의 Via 는 1개
@@ -17,6 +21,7 @@ hide (SBC-028):
 """
 import argparse
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -37,6 +42,12 @@ def h(m, name):
     return (m["hdr"].get(name) or [""])[0]
 
 
+def hostport(uri_text):
+    """host:port of the first sip/sips URI in a header value or request line (lower case)."""
+    mt = re.search(r"sips?:(?:[^@>;\s]*@)?([^;>\s]+)", uri_text)
+    return mt.group(1).lower() if mt else None
+
+
 def m5(a):
     regs = oks = inst = 0
     unanswered_gap = False
@@ -45,6 +56,8 @@ def m5(a):
     reregistered = False
     pbx_invites_to_contact = 0
     b_invites = prof = 0
+    reg_hp = None  # host:port of the Contact vbgw registered
+    a_pai = True   # the last new A leg INVITE carried P-Asserted-Identity
     for t, u, m in sip_packets(a.pcap):
         line = m["line"]
         cseq = h(m, "cseq")
@@ -53,6 +66,7 @@ def m5(a):
             c = h(m, "contact")
             if "+sip.instance=" in c and "reg-id=" in c and "outbound" in h(m, "supported"):
                 inst += 1
+            reg_hp = hostport(c) or reg_hp
             if last_ok_t is not None and t - last_ok_t > 70:  # Expires 60: a refresh that got no answer for a while
                 unanswered_gap = True
             last_reg_t = t
@@ -61,13 +75,15 @@ def m5(a):
             if unanswered_gap:
                 reregistered = True
             last_ok_t = t
-        elif u["src"] == a.pbx_ip and u["dst"] == a.sig_ip and line.startswith("INVITE sip:vbgw@"):
-            pbx_invites_to_contact += 1
+        elif u["src"] == a.pbx_ip and u["dst"] == a.sig_ip and line.startswith("INVITE ") and ";tag=" not in h(m, "to"):
+            a_pai = h(m, "p-asserted-identity") != ""
+            if line.startswith("INVITE sip:vbgw@") or (reg_hp and hostport(line) == reg_hp):
+                pbx_invites_to_contact += 1
         elif u["src"] == a.sig_ip and u["dst"] == a.pbx_ip and line.startswith("INVITE "):
             b_invites += 1
             body = m["body"]
             ok = ("100rel" in ",".join(m["hdr"].get("supported", [])) and h(m, "session-expires").startswith("1800")
-                  and h(m, "remote-party-id") != "")
+                  and (h(m, "remote-party-id") != "" or not a_pai))
             pu, pa = body.find("a=rtpmap:0 "), body.find("a=rtpmap:8 ")
             if ok and pu >= 0 and (pa < 0 or pu < pa):
                 prof += 1

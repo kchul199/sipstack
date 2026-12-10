@@ -6,7 +6,11 @@
 <head>
 <meta charset="utf-8">
 <title>sipstack WebSocket check</title>
-<script src="https://cdn.jsdelivr.net/npm/jssip@3.10.1/dist/jssip.min.js"></script>
+<!-- jssip 3.10.1 on npm has no dist/ build (that URL is 404): load jsDelivr's ES module bundle of lib-es5 instead.
+     jsDelivr cannot build sdp-transform's module (404, 2026-12-09), so that one import comes from esm.sh, same version. -->
+<script type="importmap">
+{ "imports": { "https://cdn.jsdelivr.net/npm/sdp-transform@2.14.1/+esm": "https://esm.sh/sdp-transform@2.14.1/es2022/sdp-transform.mjs" } }
+</script>
 <style>
   body { font: 14px system-ui, sans-serif; margin: 2rem; max-width: 46rem; }
   label { display: block; margin: .4rem 0; }
@@ -22,18 +26,35 @@
 <button id="call">Call</button> <button id="hang" disabled>Hang up</button>
 <audio id="remote" autoplay></audio>
 <pre id="log"></pre>
-<script>
-const log = (...a) => { document.getElementById('log').textContent += a.join(' ') + '\n'; };
+<script type="module">
+import JsSIP from 'https://cdn.jsdelivr.net/npm/jssip@3.10.1/+esm';
+// every line also goes to the console, so a headless browser (--enable-logging=stderr) records it
+const log = (...a) => { const l = a.join(' '); document.getElementById('log').textContent += l + '\n'; console.log('webcheck: ' + l); };
 let ua, session;
+// #url=...&target=...&auto=N fills the fields, calls at load and hangs up after N seconds (headless runs)
+const hp = new URLSearchParams(location.hash.slice(1));
+for (const k of ['url', 'target', 'uri']) if (hp.get(k)) document.getElementById(k).value = hp.get(k);
+if (hp.get('debug')) JsSIP.debug.enable('JsSIP:*'); // JsSIP's own trace to the console (#debug=1)
 document.getElementById('call').onclick = () => {
   const sock = new JsSIP.WebSocketInterface(document.getElementById('url').value);
   ua = new JsSIP.UA({ sockets: [sock], uri: document.getElementById('uri').value, register: false });
   ua.on('connected', () => log('connected'));
   ua.on('disconnected', () => log('disconnected'));
   ua.start();
+  // #tone=1: send a 440 Hz tone made with WebAudio instead of the microphone (headless Chrome's
+  // getUserMedia never settles on macOS, 2026-12-09); JsSIP skips getUserMedia when given a stream
+  let tone;
+  if (hp.get('tone')) {
+    const ac = new AudioContext(), osc = ac.createOscillator(), dst = ac.createMediaStreamDestination();
+    osc.frequency.value = 440; osc.connect(dst); osc.start();
+    tone = dst.stream;
+  }
   session = ua.call(document.getElementById('target').value, {
     mediaConstraints: { audio: true, video: false },
+    ...(tone ? { mediaStream: tone } : {}),
     eventHandlers: {
+      sending: () => log('sending INVITE'),
+      icecandidate: e => log('ice candidate', e.candidate ? e.candidate.candidate.split(' ').slice(4, 8).join(' ') : '(end)'),
       progress: e => log('progress', e.response ? e.response.status_code : ''),
       accepted: e => { log('accepted', e.response.status_code); document.getElementById('hang').disabled = false; },
       confirmed: () => log('confirmed (ACK sent)'),
@@ -41,9 +62,20 @@ document.getElementById('call').onclick = () => {
       failed: e => log('failed', e.cause, e.message ? e.message.status_code : ''),
     },
   });
-  session.connection.addEventListener('track', e => { document.getElementById('remote').srcObject = e.streams[0]; });
+  const pc = session.connection;
+  pc.addEventListener('track', e => { document.getElementById('remote').srcObject = e.streams[0]; });
+  // ICE-017: the browser's own view of the checks (checking -> connected = a pair succeeded and was nominated)
+  pc.addEventListener('iceconnectionstatechange', () => log('ice', pc.iceConnectionState));
+  pc.addEventListener('connectionstatechange', () => log('peer connection', pc.connectionState));
+  pc.addEventListener('icecandidateerror', e => log('ice candidate error', e.errorCode, e.errorText || ''));
 };
 document.getElementById('hang').onclick = () => { if (session) session.terminate(); };
+if (hp.get('auto')) {
+  window.addEventListener('load', () => {
+    document.getElementById('call').click();
+    setTimeout(() => { try { session.terminate(); } catch (e) { log('hang up:', e.message); } }, 1000 * Number(hp.get('auto')));
+  });
+}
 </script>
 </body>
 </html>

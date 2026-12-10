@@ -77,7 +77,7 @@
 ```
 
 - 비밀번호는 파일에 두지 않는다. `password_env`가 가리키는 환경 변수에서 읽고, 비어 있으면 시작을 거부한다(종료 코드 2). `next_hop`의 이름은 시작할 때 한 번 찾는다.
-- 갱신은 허가된 시간의 80 %에서 한다. 실패하면 30초부터 두 배씩 최대 30분까지(흔들림 포함) 기다리고, 503의 Retry-After는 그대로 따른다.
+- 갱신은 허가된 시간의 80 %에서 한다. 실패하면 30초부터 두 배씩 최대 30분까지(흔들림 포함) 기다리고, 503의 Retry-After가 그 대기보다 길면 그만큼 기다린다(최대 하루). 짧은 Retry-After로 대기가 줄지는 않는다.
 - 시작한 뒤 등록마다 첫 성공이 올 때까지 `/readyz`는 503 `registration <트렁크>`이다. 그 뒤 갱신이 실패해도 `/readyz`는 바뀌지 않는다. 모든 노드가 같은 PBX에 등록하므로 PBX 재시작 때 모든 노드가 한꺼번에 빠지지 않게 하려는 것이다(서비스 검수 V6). 운영 중 등록 실패는 `vbgw_registered{trunk}` 0과 로그 `registration: failed`(code, retry_in)로 본다. SIGTERM(드레인 뒤)에 바인딩이 있을 수 있는 모든 등록을 Expires 0으로 지운다. 진행 중인 REGISTER가 있으면 그것이 끝난 뒤 지운다(최대 5초).
 - `outbound: true`: Contact에 `+sip.instance`(`-instance-file`, 기본 `vbgw.instance`에 저장해 재시작해도 같다)와 `reg-id`, REGISTER에 `Supported: outbound, path`. 레지스트라가 outbound를 받으면 그 흐름으로 가는 B 레그 Contact에 `;ob`를 붙이고, Flow-Timer(없으면 UDP 25초, 연결 120초)의 80~100 % 간격으로 keepalive(UDP는 SIP 소켓에서 STUN Binding, TCP·TLS는 CRLF)를 보낸다. 10초 안에 답이 없으면 흐름이 끊긴 것으로 보고 다시 등록한다.
 - 지표: `vbgw_registered{trunk}`, `vbgw_registration_outbound{trunk}`, `vbgw_registration_failures_total{trunk}`, `vbgw_registration_flow_failures_total{trunk}`, `sip_udp_pings_total`, `sip_udp_pings_lost_total`, `sip_tcp_pings_total`, `sip_tcp_pings_lost_total`(TLS 트렁크는 `sip_tls_` 접두사). WebSocket 리스너가 답한 Ping은 `sip_ws_pings_answered_total`, `sip_wss_pings_answered_total`이다.

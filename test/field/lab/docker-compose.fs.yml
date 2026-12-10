@@ -47,6 +47,14 @@ services:
         cat /certs/pbx.pem /certs/pbx-key.pem > /etc/freeswitch/tls/agent.pem &&
         cp /certs/ca.pem /etc/freeswitch/tls/cafile.pem &&
         exec freeswitch -nonat -nf -nc
+    # The image's check (fs_cli status ^UP) passes before the core takes sessions; a REGISTER
+    # then gets "503 Maximum Calls In Progress" with Retry-After 300 and vbgw waits 5 minutes
+    # (12/09). Ready means "is ready" and the TLS profile running; vbgw starts after that.
+    healthcheck:
+      test: ["CMD-SHELL", "fs_cli -x status | grep -q 'is ready' && fs_cli -x 'sofia status' | grep -q 'RUNNING (0) (TLS)'"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
 
   echobot:
     depends_on:
@@ -54,6 +62,10 @@ services:
         condition: service_completed_successfully
       media:
         condition: service_started
+      asterisk:
+        condition: service_healthy
+      sniffer:
+        condition: service_healthy
     volumes:
       - ./certs:/certs:ro
       - ./fs:/lab:ro
@@ -85,6 +97,16 @@ services:
       - -sbc-rules=/lab/sbc.json
 
   sniffer:
+    # capture before vbgw starts: its first REGISTER (401, then 200) is IOP-002's evidence, and since
+    # vbgw waits for FreeSWITCH it registers at once (12/10). tcpdump -w writes the file header on open.
+    depends_on: !override
+      asterisk:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /evidence/capture.pcap"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
     command:
       - tcpdump
       - -i

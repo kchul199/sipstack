@@ -32,6 +32,8 @@ const (
 	EvBotTransfer = "bot_transfer"
 	EvBotHangup   = "bot_hangup"
 	EvBotLost     = "bot_lost"
+	EvKeyWarn     = "srtp_key_warn" // an SDES key of the leg is near its limit: re-key it (SRT-026)
+	EvDTLSFailed  = "dtls_failed"   // the leg's DTLS association failed or the peer closed it (DTL-009, DTL-015)
 )
 
 // AllocResult is the answer to alloc.
@@ -39,6 +41,9 @@ type AllocResult struct {
 	Addr string `json:"addr"`
 	RTP  int    `json:"rtp"`
 	RTCP int    `json:"rtcp"`
+	// Fingerprint is the media process's DTLS certificate fingerprint,
+	// "sha-256 AB:CD:..." for our a=fingerprint (DTL-011); empty: no DTLS.
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // StartArgs are the arguments of start and update.
@@ -56,6 +61,16 @@ type StartArgs struct {
 	SRTP *SRTPArgs `json:"srtp,omitempty"`
 	// ICE, when set, makes the leg an ICE-lite agent (F9); absent: none.
 	ICE *ICEArgs `json:"ice,omitempty"`
+	// DTLS, when set, keys the leg's SRTP with DTLS-SRTP (DTL-011); SRTP is
+	// then absent. The keys stay in the media process.
+	DTLS *DTLSArgs `json:"dtls,omitempty"`
+}
+
+// DTLSArgs are the DTLS side of a leg (DTL-011): our a=setup role and the
+// peer's a=fingerprint values. Fingerprints are public: no key crosses mctl.
+type DTLSArgs struct {
+	Setup        string   `json:"setup"` // "active" (we are the DTLS client) or "passive"
+	Fingerprints []string `json:"fingerprints"`
 }
 
 // ICEArgs are a leg's ICE credentials (ours from our SDP, the peer's from

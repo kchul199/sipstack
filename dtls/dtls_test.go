@@ -1,0 +1,511 @@
+package dtls
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"math/rand/v2"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func mustCert(t testing.TB) *Certificate {
+	t.Helper()
+	c, err := NewCertificate(30 * 24 * time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// pair is a client and a server joined by a network that can lose,
+// duplicate and reorder datagrams, on a virtual clock.
+type pair struct {
+	t          testing.TB
+	c, s       *Conn
+	now        time.Time
+	toC, toS   [][]byte
+	mangle     func(toServer bool, d []byte, n int) [][]byte // n counts datagrams sent that way
+	nC, nS     int
+	errC, errS error
+}
+
+func newPair(t testing.TB, cc, sc Config) *pair {
+	if cc.Cert == nil {
+		cc.Cert = mustCert(t)
+	}
+	if sc.Cert == nil {
+		sc.Cert = mustCert(t)
+	}
+	if cc.PeerFingerprints == nil {
+		cc.PeerFingerprints = []Fingerprint{sc.Cert.Fingerprint()}
+	}
+	if sc.PeerFingerprints == nil {
+		sc.PeerFingerprints = []Fingerprint{cc.Cert.Fingerprint()}
+	}
+	cc.Role, sc.Role = Client, Server
+	return &pair{t: t, c: New(cc), s: New(sc), now: time.Unix(1000, 0)}
+}
+
+func (p *pair) send(toServer bool, ds [][]byte) {
+	for _, d := range ds {
+		out := [][]byte{d}
+		if p.mangle != nil {
+			if toServer {
+				p.nS++
+				out = p.mangle(true, d, p.nS)
+			} else {
+				p.nC++
+				out = p.mangle(false, d, p.nC)
+			}
+		}
+		if toServer {
+			p.toS = append(p.toS, out...)
+		} else {
+			p.toC = append(p.toC, out...)
+		}
+	}
+}
+
+// run drives both sides until both are done or one fails, for up to the
+// given virtual time.
+func (p *pair) run(limit time.Duration) {
+	p.s.Start(p.now)
+	p.send(true, p.c.Start(p.now))
+	end := p.now.Add(limit)
+	for p.now.Before(end) {
+		if p.c.Done() && p.s.Done() || p.errC != nil || p.errS != nil {
+			return
+		}
+		if len(p.toS) == 0 && len(p.toC) == 0 {
+			p.now = p.now.Add(100 * time.Millisecond)
+			p.send(true, p.c.Timeout(p.now))
+			p.send(false, p.s.Timeout(p.now))
+			continue
+		}
+		toS, toC := p.toS, p.toC
+		p.toS, p.toC = nil, nil
+		for _, d := range toS {
+			out, err := p.s.Handle(d, "10.0.0.1:5000", p.now)
+			p.send(false, out)
+			if err != nil && p.errS == nil {
+				p.errS = err
+			}
+		}
+		for _, d := range toC {
+			out, err := p.c.Handle(d, "10.0.0.2:6000", p.now)
+			p.send(true, out)
+			if err != nil && p.errC == nil {
+				p.errC = err
+			}
+		}
+	}
+}
+
+func (p *pair) checkKeys() {
+	p.t.Helper()
+	if !p.c.Done() || !p.s.Done() {
+		p.t.Fatalf("not done: client %v (%v) server %v (%v)", p.c.st, p.errC, p.s.st, p.errS)
+	}
+	ck, _ := p.c.Keys()
+	sk, _ := p.s.Keys()
+	if len(ck.Local) != 30 || !bytes.Equal(ck.Local, sk.Remote) || !bytes.Equal(ck.Remote, sk.Local) || bytes.Equal(ck.Local, ck.Remote) {
+		p.t.Fatalf("keys do not pair up")
+	}
+	if ck.Profile != ProfileAES128CMSHA180 || sk.Profile != ck.Profile {
+		p.t.Fatalf("profile %v %v", ck.Profile, sk.Profile)
+	}
+}
+
+// req: DTL-004
+func TestHandshakeLoopback(t *testing.T) {
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	p.checkKeys()
+	if !p.c.EMS() || !p.s.EMS() {
+		t.Fatal("extended master secret not used")
+	}
+}
+
+// req: DTL-004
+func TestHandshakeLossReorderDuplicate(t *testing.T) {
+	for seed := uint64(1); seed <= 40; seed++ {
+		r := rand.New(rand.NewPCG(seed, 7))
+		p := newPair(t, Config{MTU: 300}, Config{MTU: 300}) // small MTU: certificates are fragmented
+		p.mangle = func(_ bool, d []byte, _ int) [][]byte {
+			switch r.IntN(6) {
+			case 0:
+				return nil // lost
+			case 1:
+				return [][]byte{d, d} // duplicated
+			}
+			return [][]byte{d}
+		}
+		p.run(5 * time.Minute)
+		if !p.c.Done() || !p.s.Done() {
+			t.Fatalf("seed %d: client %v %v, server %v %v", seed, p.c.st, p.errC, p.s.st, p.errS)
+		}
+		p.checkKeys()
+	}
+}
+
+// req: DTL-004
+func TestHandshakeReordered(t *testing.T) {
+	p := newPair(t, Config{MTU: 250}, Config{MTU: 250})
+	p.mangle = func(_ bool, d []byte, _ int) [][]byte { return [][]byte{d} }
+	p.s.Start(p.now)
+	p.send(true, p.c.Start(p.now))
+	for i := 0; i < 50 && !(p.c.Done() && p.s.Done()); i++ {
+		toS, toC := p.toS, p.toC
+		p.toS, p.toC = nil, nil
+		for j := len(toS) - 1; j >= 0; j-- { // every flight backwards
+			out, _ := p.s.Handle(toS[j], "a", p.now)
+			p.send(false, out)
+		}
+		for j := len(toC) - 1; j >= 0; j-- {
+			out, _ := p.c.Handle(toC[j], "b", p.now)
+			p.send(true, out)
+		}
+		if len(p.toS)+len(p.toC) == 0 {
+			p.now = p.now.Add(2 * time.Second)
+			p.send(true, p.c.Timeout(p.now))
+			p.send(false, p.s.Timeout(p.now))
+		}
+	}
+	p.checkKeys()
+}
+
+// req: DTL-004
+func TestRetransmitTimer(t *testing.T) {
+	c := New(Config{Role: Client, Cert: mustCert(t)})
+	now := time.Unix(0, 0)
+	first := c.Start(now)
+	if len(first) != 1 || c.NextTimeout() != now.Add(time.Second) {
+		t.Fatalf("timer %v", c.NextTimeout())
+	}
+	want := []time.Duration{2, 4, 8, 16, 32, 60, 60}
+	for _, w := range want {
+		now = c.NextTimeout()
+		if out := c.Timeout(now); len(out) != 1 {
+			t.Fatal("no retransmission")
+		}
+		if got := c.NextTimeout().Sub(now); got != w*time.Second {
+			t.Fatalf("interval %v, want %vs", got, w)
+		}
+	}
+	if c.Timeout(now) != nil {
+		t.Fatal("retransmitted before the timer")
+	}
+}
+
+// req: DTL-002
+func TestFingerprintMismatch(t *testing.T) {
+	other := mustCert(t)
+	p := newPair(t, Config{PeerFingerprints: []Fingerprint{other.Fingerprint()}}, Config{})
+	p.run(5 * time.Second)
+	for _, d := range p.toS { // the client's alert
+		if _, err := p.s.Handle(d, "c", p.now); err != nil && p.errS == nil {
+			p.errS = err
+		}
+	}
+	if !errors.Is(p.errC, ErrFingerprint) || Result(p.errC) != "fingerprint" {
+		t.Fatalf("client %v", p.errC)
+	}
+	var a *AlertError
+	if !errors.As(p.errS, &a) || a.Desc != alertBadCert {
+		t.Fatalf("server got %v, want bad_certificate", p.errS)
+	}
+	p = newPair(t, Config{}, Config{PeerFingerprints: []Fingerprint{other.Fingerprint()}})
+	p.run(5 * time.Second)
+	if !errors.Is(p.errS, ErrFingerprint) || p.c.Done() {
+		t.Fatalf("server %v, client done %v", p.errS, p.c.Done())
+	}
+}
+
+// req: DTL-002
+func TestFingerprintParseMatch(t *testing.T) {
+	c := mustCert(t)
+	f := c.Fingerprint()
+	g, err := ParseFingerprint(strings.ToLower(f.String()))
+	if err != nil || g.Hash != "sha-256" || !bytes.Equal(g.Value, f.Value) {
+		t.Fatalf("%v %v", g, err)
+	}
+	if !Match(c.DER, []Fingerprint{{Hash: "md5", Value: []byte{1}}, g}) {
+		t.Fatal("no match")
+	}
+	if Match(c.DER, []Fingerprint{{Hash: "md5", Value: f.Value}}) {
+		t.Fatal("matched with an unknown hash")
+	}
+	for _, bad := range []string{"sha-256", "sha-256 AB:C", "sha-256 ZZ:00"} {
+		if _, err := ParseFingerprint(bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}
+
+// req: DTL-005
+func TestProfileNegotiation(t *testing.T) {
+	p := newPair(t, Config{Profiles: []Profile{ProfileAES128CMSHA132, ProfileAES128CMSHA180}}, Config{})
+	p.run(5 * time.Second)
+	if k, _ := p.c.Keys(); k.Profile != ProfileAES128CMSHA180 { // the server's preference
+		t.Fatalf("profile %v", k.Profile)
+	}
+	p = newPair(t, Config{Profiles: []Profile{ProfileAES128CMSHA132}}, Config{})
+	p.run(5 * time.Second)
+	if k, _ := p.s.Keys(); k.Profile != ProfileAES128CMSHA132 {
+		t.Fatalf("profile %v", k.Profile)
+	}
+	p = newPair(t, Config{Profiles: []Profile{ProfileAES128CMSHA132}}, Config{Profiles: []Profile{ProfileAES128CMSHA180}})
+	p.run(5 * time.Second)
+	if !errors.Is(p.errS, ErrNoProfile) || Result(p.errS) != "no_profile" {
+		t.Fatalf("server %v", p.errS)
+	}
+}
+
+// req: DTL-006
+func TestPRFVector(t *testing.T) {
+	// TLS 1.2 PRF (SHA-256) vector; the same output from OpenSSL 3:
+	// openssl kdf -keylen 100 -kdfopt digest:SHA256 -kdfopt hexsecret:9bbe… -kdfopt hexseed:<label||seed> TLS1-PRF
+	secret, _ := hex.DecodeString("9bbe436ba940f017b17652849a71db35")
+	seed, _ := hex.DecodeString("a0ba9f936cda311827a6f796ffd5198c")
+	want := "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66"
+	if got := hex.EncodeToString(prf(secret, "test label", seed, 100)); got != want {
+		t.Fatalf("prf\n got %s\nwant %s", got, want)
+	}
+}
+
+// req: DTL-006
+func TestExporterSplit(t *testing.T) {
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	m := prf(p.c.master, "EXTRACTOR-dtls_srtp", append(p.c.crand[:], p.c.srand[:]...), 60)
+	ck, _ := p.c.Keys()
+	if !bytes.Equal(ck.Local[:16], m[:16]) || !bytes.Equal(ck.Local[16:], m[32:46]) || !bytes.Equal(ck.Remote[:16], m[16:32]) || !bytes.Equal(ck.Remote[16:], m[46:60]) {
+		t.Fatal("client key, server key, client salt, server salt order")
+	}
+}
+
+// req: DTL-014
+func TestCookieStateless(t *testing.T) {
+	s := New(Config{Role: Server, Cert: mustCert(t)})
+	now := time.Unix(0, 0)
+	s.Start(now)
+	c := New(Config{Role: Client, Cert: mustCert(t)})
+	ch := c.Start(now)[0]
+	out, err := s.Handle(ch, "1.2.3.4:5", now)
+	if err != nil || len(out) != 1 || out[0][recHdr] != hsHelloVerifyRequest {
+		t.Fatalf("want HelloVerifyRequest, got %d %v", len(out), err)
+	}
+	if s.st != sWaitHello || s.recvInit || len(s.frags) != 0 || s.flight != nil || !s.NextTimeout().IsZero() {
+		t.Fatal("state kept for a ClientHello without cookie")
+	}
+	// record sequence copied from the ClientHello
+	if !bytes.Equal(out[0][3:11], ch[3:11]) {
+		t.Fatal("HelloVerifyRequest record sequence")
+	}
+	// the client answers with the cookie; from another address it is wrong
+	ch2, _ := c.Handle(out[0], "x", now)
+	if again, _ := s.Handle(ch2[0], "9.9.9.9:9", now); len(again) != 1 || again[0][recHdr] != hsHelloVerifyRequest || s.st != sWaitHello {
+		t.Fatal("cookie from another address accepted")
+	}
+	if f4, _ := s.Handle(ch2[0], "1.2.3.4:5", now); len(f4) == 0 || s.st != sWaitCert {
+		t.Fatalf("valid cookie: state %v", s.st)
+	}
+}
+
+// req: DTL-013
+func TestNoRenegotiation(t *testing.T) {
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	p.checkKeys()
+	// a new ClientHello in epoch 1 after the handshake is ignored
+	hello := fullMessage(hsHelloRequest, 7, nil)
+	rec := p.s.wr.seal(nil, ctHandshake, 1, p.s.nextSeq(1), hello)
+	if out, err := p.c.Handle(rec, "s", p.now); err != nil || len(out) != 0 || !p.c.Done() {
+		t.Fatalf("renegotiation: %d %v", len(out), err)
+	}
+	// renegotiation_info with data in a first hello is refused
+	m := &clientHello{ext: exts{reneg: true, renegData: []byte{1}, sigAlgs: []uint16{sigECDSAP256SHA256}, srtp: []uint16{1}, groups: []uint16{groupP256}}, suites: []uint16{suiteECDHEECDSAAES128GCM}, comps: []byte{0}}
+	if err := New(Config{Role: Server, Cert: mustCert(t)}).acceptHello(m); err == nil {
+		t.Fatal("renegotiation_info data accepted")
+	}
+}
+
+// req: DTL-013
+func TestHelloExtensions(t *testing.T) {
+	e, err := parseExts(with16(nil, func(b []byte) []byte { return append(b, clientExts([]uint16{1, 2})...) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.ems || !e.reneg || len(e.renegData) != 0 || !has16(e.groups, groupX25519) || !has16(e.groups, groupP256) || !has16(e.sigAlgs, sigECDSAP256SHA256) || len(e.srtp) != 2 || len(e.srtpMKI) != 0 {
+		t.Fatalf("%+v", e)
+	}
+	// a repeated extension is a decode error
+	dup := with16(nil, func(b []byte) []byte {
+		b = appendExt(b, extEMS, func(b []byte) []byte { return b })
+		return appendExt(b, extEMS, func(b []byte) []byte { return b })
+	})
+	if _, err := parseExts(dup); err == nil {
+		t.Fatal("repeated extension accepted")
+	}
+	// a peer without extended_master_secret still completes (D-57 ③)
+	m := &clientHello{ext: exts{sigAlgs: []uint16{sigECDSAP256SHA256}, srtp: []uint16{1}, groups: []uint16{groupP256}}, suites: []uint16{suiteECDHEECDSAAES128GCM}, comps: []byte{0}}
+	s := New(Config{Role: Server, Cert: mustCert(t)})
+	if err := s.acceptHello(m); err != nil || s.ems {
+		t.Fatalf("no EMS: %v %v", err, s.ems)
+	}
+}
+
+// req: DTL-015
+func TestCloseAndAlerts(t *testing.T) {
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	out := p.c.Close()
+	if len(out) != 1 || !errors.Is(p.c.Err(), ErrClosedLocal) {
+		t.Fatal("close_notify not sent")
+	}
+	if _, err := p.s.Handle(out[0], "c", p.now); !errors.Is(err, ErrClosed) || Result(err) != "alert" {
+		t.Fatalf("server: %v", err)
+	}
+	// a fatal alert in epoch 0 during the handshake
+	s := New(Config{Role: Server, Cert: mustCert(t)})
+	s.Start(p.now)
+	c := New(Config{Role: Client, Cert: mustCert(t)})
+	c.Start(p.now)
+	if _, err := c.Handle(appendPlain(nil, ctAlert, 0, []byte{2, alertHandshake}), "s", p.now); err == nil {
+		t.Fatal("fatal alert ignored")
+	}
+	// a warning is ignored
+	c = New(Config{Role: Client, Cert: mustCert(t)})
+	c.Start(p.now)
+	if _, err := c.Handle(appendPlain(nil, ctAlert, 0, []byte{1, 100}), "s", p.now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// req: DTL-021
+func TestReplayWindow(t *testing.T) {
+	var w window
+	for _, s := range []uint64{5, 6, 10, 70} {
+		if !w.ok(s) {
+			t.Fatalf("%d refused", s)
+		}
+		w.mark(s)
+	}
+	for _, s := range []uint64{5, 6, 10, 70} {
+		if w.ok(s) {
+			t.Fatalf("replay %d accepted", s)
+		}
+	}
+	if !w.ok(69) || w.ok(6) || !w.ok(7) {
+		t.Fatal("window edge")
+	}
+	// a forged epoch-1 record does not move the window or end the association
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	forged := p.c.wr.seal(nil, ctAlert, 1, 1000, []byte{2, 40})
+	forged[len(forged)-1] ^= 1
+	if _, err := p.s.Handle(forged, "c", p.now); err != nil || p.s.win.top == 1000 {
+		t.Fatal("forged record changed state")
+	}
+}
+
+// req: DTL-021
+func TestReassemblyLimit(t *testing.T) {
+	c := New(Config{Role: Client, Cert: mustCert(t), MaxReassembly: 1000})
+	c.Start(time.Unix(0, 0))
+	msg := func(seq uint16, total int) []byte {
+		f := []byte{hsCertificate}
+		f = put24(f, total)
+		f = put16(f, seq)
+		f = put24(f, 0)
+		f = put24(f, 10)
+		return appendPlain(nil, ctHandshake, uint64(seq), append(f, make([]byte, 10)...))
+	}
+	if _, err := c.Handle(msg(0, 900), "s", time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Handle(msg(1, 900), "s", time.Unix(0, 0)); !errors.Is(err, ErrLimit) || Result(err) != "limit" {
+		t.Fatalf("limit: %v", err)
+	}
+	c = New(Config{Role: Client, Cert: mustCert(t)})
+	c.Start(time.Unix(0, 0))
+	if _, err := c.Handle(msg(0, maxMessage+1), "s", time.Unix(0, 0)); err == nil {
+		t.Fatal("message over 16 KB accepted")
+	}
+}
+
+// req: DTL-007
+func TestClassify(t *testing.T) {
+	cases := map[byte]Kind{0: KindSTUN, 1: KindSTUN, 3: KindSTUN, 4: KindOther, 19: KindOther, 20: KindDTLS, 22: KindDTLS, 63: KindDTLS, 64: KindOther, 127: KindOther, 128: KindRTP, 150: KindRTP, 191: KindRTP, 192: KindOther, 255: KindOther}
+	for b, want := range cases {
+		if got := Classify([]byte{b, 0}); got != want {
+			t.Errorf("%d: %v want %v", b, got, want)
+		}
+	}
+	if Classify(nil) != KindOther {
+		t.Error("empty")
+	}
+}
+
+// req: DTL-008
+func TestCertificate(t *testing.T) {
+	c := mustCert(t)
+	if strings.Contains(c.String(), "PRIVATE") || !strings.HasPrefix(c.String(), "dtls-cert(sha-256 ") {
+		t.Fatal(c.String())
+	}
+	if c.Key.Curve.Params().Name != "P-256" {
+		t.Fatal("curve")
+	}
+	k := SRTPKeys{Local: []byte("secret")}
+	if strings.Contains(k.String(), "secret") {
+		t.Fatal("keys in String")
+	}
+}
+
+// 100 handshakes at once finish within a second (DTL-022: on 2 cores;
+// this host may have more, the race detector makes it slower).
+// req: DTL-022
+func TestConcurrentHandshakes(t *testing.T) {
+	cc, sc := mustCert(t), mustCert(t)
+	start := time.Now()
+	var wg sync.WaitGroup
+	fail := make(chan string, 100)
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p := newPair(t, Config{Cert: cc}, Config{Cert: sc})
+			p.run(5 * time.Second)
+			if !p.c.Done() || !p.s.Done() {
+				fail <- "not done"
+			}
+		}()
+	}
+	wg.Wait()
+	close(fail)
+	if msg, bad := <-fail; bad {
+		t.Fatal(msg)
+	}
+	limit := time.Second
+	if raceOn {
+		limit = 10 * time.Second
+	}
+	if d := time.Since(start); d > limit {
+		t.Fatalf("100 handshakes took %v", d)
+	}
+}
+
+func BenchmarkHandshake(b *testing.B) {
+	cc, sc := mustCert(b), mustCert(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		p := newPair(b, Config{Cert: cc}, Config{Cert: sc})
+		p.run(5 * time.Second)
+		if !p.c.Done() || !p.s.Done() {
+			b.Fatal("not done")
+		}
+	}
+}
