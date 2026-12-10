@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -51,10 +52,28 @@ func writePEM(t *testing.T, dir string, c *Certificate) (string, string) {
 	return cp, kp
 }
 
+// outLog is the tool's output, written by watch and read by the test.
+type outLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *outLog) WriteString(s string) {
+	l.mu.Lock()
+	l.b.WriteString(s)
+	l.mu.Unlock()
+}
+
+func (l *outLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 var keyingRe = regexp.MustCompile(`Keying material: ([0-9A-Fa-f]+)`)
 
 // watch reads the tool's output for the keying material.
-func watch(r io.Reader, got chan<- string, log *strings.Builder) {
+func watch(r io.Reader, got chan<- string, log *outLog) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := sc.Text()
@@ -112,7 +131,7 @@ func material(k SRTPKeys, role Role) string {
 	return hex.EncodeToString(m)
 }
 
-func runOpenSSL(t *testing.T, bin string, args ...string) (chan string, *strings.Builder, func()) {
+func runOpenSSL(t *testing.T, bin string, args ...string) (chan string, *outLog, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -124,7 +143,7 @@ func runOpenSSL(t *testing.T, bin string, args ...string) (chan string, *strings
 		t.Fatal(err)
 	}
 	got := make(chan string, 1)
-	log := &strings.Builder{}
+	log := &outLog{}
 	go watch(out, got, log)
 	return got, log, func() { _ = stdin.Close(); cancel(); _ = cmd.Wait() }
 }
@@ -135,7 +154,7 @@ func srtpArgs(dir string, c *Certificate, t *testing.T) []string {
 		"-keymatexport", "EXTRACTOR-dtls_srtp", "-keymatexportlen", "60", "-cipher", "ECDHE-ECDSA-AES128-GCM-SHA256"}
 }
 
-func waitKeying(t *testing.T, got chan string, log *strings.Builder) string {
+func waitKeying(t *testing.T, got chan string, log *outLog) string {
 	t.Helper()
 	select {
 	case m := <-got:

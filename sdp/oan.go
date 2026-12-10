@@ -40,6 +40,9 @@ type Caps struct {
 	// our credentials, one host candidate and a=rtcp-mux in an offer; in an
 	// answer only when the offer does ICE (and rtcp-mux when it asked).
 	ICE *ICECreds
+	// DTLS, when set, lets us answer UDP/TLS/RTP/SAVPF offers (DTL-001,
+	// dtls.go); nil: such offers are refused like before (488).
+	DTLS *DTLSCaps
 }
 
 // PCMU and PCMA are the static G.711 payload types.
@@ -213,6 +216,7 @@ func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 	ans := c.base(id, version)
 	accepted := 0
 	var refused []string // protocols of audio streams answerCrypto refused
+	why := ""            // why the first DTLS-SRTP stream was refused
 	for i := range offer.Media {
 		om := &offer.Media[i]
 		rej := Media{Type: om.Type, Port: 0, Proto: om.Proto, Formats: append([]string(nil), om.Formats...)}
@@ -220,7 +224,17 @@ func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 			ans.Media = append(ans.Media, rej) // one audio stream is all we do
 			continue
 		}
-		crypto, ok := c.answerCrypto(om)
+		var crypto []Crypto
+		ok, setup := false, ""
+		if IsDTLSProto(om.Proto) {
+			var w string
+			if setup, w = c.answerDTLS(offer, om); w != "" && why == "" {
+				why = w
+			}
+			ok = setup != ""
+		} else {
+			crypto, ok = c.answerCrypto(om)
+		}
 		if !ok {
 			refused = append(refused, om.Proto)
 			ans.Media = append(ans.Media, rej)
@@ -257,11 +271,14 @@ func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 				liteAttr(ans)
 			}
 		}
+		if setup != "" {
+			c.dtlsAttrs(ans, offer, om, &m, setup)
+		}
 		ans.Media = append(ans.Media, m)
 		accepted++
 	}
 	if accepted == 0 {
-		return nil, noAnswer(refused)
+		return nil, noAnswer(refused, why)
 	}
 	return ans, nil
 }
@@ -271,10 +288,16 @@ func Answer(offer *Session, c Caps, id, version uint64) (*Session, error) {
 // (DTLS-SRTP) while only RTP/AVP and RTP/SAVP are supported. It is a kind of
 // ErrNoCommonCodec, so callers still answer 488 (OAN-003); only the reason
 // in the log names the real cause.
-type ProtoError struct{ Proto string }
+type ProtoError struct {
+	Proto string
+	Why   string // for DTLS-SRTP: what was missing ("dtls off", "no a=rtcp-mux", ...)
+}
 
 func (e *ProtoError) Error() string {
-	return "sdp: media protocol " + e.Proto + " not supported (RTP/AVP and RTP/SAVP only)"
+	if e.Why != "" {
+		return "sdp: media protocol " + e.Proto + " not accepted: " + e.Why
+	}
+	return "sdp: media protocol " + e.Proto + " not supported (RTP/AVP, RTP/SAVP and UDP/TLS/RTP/SAVPF only)"
 }
 
 // Is makes errors.Is(err, ErrNoCommonCodec) true.
@@ -283,7 +306,7 @@ func (e *ProtoError) Is(target error) bool { return target == ErrNoCommonCodec }
 // noAnswer is the error of an offer with no audio stream taken: ErrNoCrypto
 // when an RTP/AVP or RTP/SAVP stream failed the SRTP policy, a ProtoError when
 // every refused stream was in another protocol, else ErrNoCommonCodec.
-func noAnswer(refused []string) error {
+func noAnswer(refused []string, why string) error {
 	other := ""
 	for _, p := range refused {
 		if p == "RTP/AVP" || p == "RTP/SAVP" {
@@ -294,7 +317,10 @@ func noAnswer(refused []string) error {
 		}
 	}
 	if other != "" {
-		return &ProtoError{Proto: other}
+		if !IsDTLSProto(other) {
+			why = ""
+		}
+		return &ProtoError{Proto: other, Why: why}
 	}
 	return ErrNoCommonCodec
 }

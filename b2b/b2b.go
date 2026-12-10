@@ -54,6 +54,10 @@ type Config struct {
 	// (WebRTC clients over WebSocket, F9): our credentials and one host
 	// candidate in the answer, checks answered on the RTP port.
 	ICE bool
+	// DTLS lets the caller's leg answer a UDP/TLS/RTP/SAVPF offer when the
+	// media process has a DTLS certificate (vbgw -dtls accept, DTL-001,
+	// D-57 ①). Trunk B legs never get DTLS.
+	DTLS bool
 	// SBC is the trust-boundary policy (M5 F4): admission, header and number
 	// rules, and per-trunk codecs and SRTP. Nil or without rules: none.
 	SBC *sbc.Engine
@@ -104,6 +108,7 @@ type LegStats struct {
 	BFailed4xx, BFailed5xx, BFailed6xx     atomic.Uint64
 	BNoAnswer, RingTimeouts                atomic.Uint64 // 408: no response, or rang too long
 	Orphans, Replaced, MediaLost, BotCalls atomic.Uint64
+	DTLSFailed                             atomic.Uint64 // calls ended for a failed or closed DTLS association (DTL-009)
 	InfoDigits, InfoDigitsSent             atomic.Uint64 // DTMF in INFO (CMP-004)
 	// graceful stop (drain.go)
 	DrainRejected, BotNotified, HandedOff, HandoffFailed, Farewells atomic.Uint64
@@ -221,6 +226,7 @@ type stream struct {
 	dir    sdp.Direction
 	srtp   *mctl.SRTPArgs // the SDES keys, when the stream is SRTP
 	ice    *mctl.ICEArgs  // ICE-lite credentials, when both SDPs do ICE (F9)
+	dtls   *mctl.DTLSArgs // our DTLS role and the peer's fingerprints (DTL-011)
 }
 
 // caps are a leg's offer and answer capabilities on its media port: our
@@ -246,7 +252,7 @@ func (b *B2B) caps(t *sbc.Trunk, addr netip.Addr, port int) sdp.Caps {
 
 // params are the media parameters of s for Media.Start and Update.
 func (s stream) params() Params {
-	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp, ICE: s.ice}
+	return Params{Remote: s.remote, PT: s.pt, DTMF: s.dtmf, SRTP: s.srtp, ICE: s.ice, DTLS: s.dtls}
 }
 
 // legOf is the stream of remote with the SDES keys local and remote agree
@@ -264,6 +270,9 @@ func legOf(local, remote *sdp.Session) (stream, bool) {
 	}
 	if on {
 		s.srtp = &mctl.SRTPArgs{Suite: k.Suite, Tx: k.Tx, Rx: k.Rx}
+	}
+	if d, ok := sdp.DTLSOf(local, remote); ok {
+		s.dtls = &mctl.DTLSArgs{Setup: d.Setup, Fingerprints: d.Fingerprints}
 	}
 	s.ice = iceOf(local, remote)
 	return s, true

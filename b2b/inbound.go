@@ -69,6 +69,9 @@ func (b *B2B) OnInvite(c *ua.Call) {
 					st.capsA.ICE = &cr
 				}
 			}
+			if fp := b.cfg.Media.Fingerprint(st.midA); b.cfg.DTLS && fp != "" {
+				st.capsA.DTLS = &sdp.DTLSCaps{Fingerprint: fp}
+			}
 			// an offer we cannot answer (no common codec, or SRTP the policy does
 			// not allow) gets 488 before any B leg rings (SRT-013)
 			if _, err := sdp.Answer(st.offerA, st.capsA, 0, 0); err != nil {

@@ -36,6 +36,8 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 		}
 		st.endReason, st.cause = "media_error", cdr.BotLost
 		b.hangupBoth(st, "bot lost")
+	case mctl.EvDTLSFailed: // DTL-009, DTL-015: the leg cannot carry media
+		b.dtlsFailed(st, mid, a)
 	case mctl.EvBotTransfer:
 		b.botTransfer(st, a)
 	case mctl.EvDTMF: // in a bridge, to a trunk that takes INFO (CMP-004)
@@ -55,4 +57,32 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 		st.endReason = "media_error"
 		b.hangupBoth(st, "media released "+mid)
 	}
+}
+
+// dtlsFailed ends a call whose DTLS association failed or was closed: BYE
+// with Reason 488 and the cause, CDR media_lost (DTL-009, D-57 ⑤).
+func (b *B2B) dtlsFailed(st *state, mid string, a json.RawMessage) {
+	var ev struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(a, &ev)
+	why := "dtls " + ev.Reason
+	b.Stats.DTLSFailed.Add(1)
+	st.cause = cdr.MediaLost
+	if !st.answered() {
+		if st.b != nil {
+			_ = st.b.Cancel()
+		}
+		b.fail(st, 488, why+" "+mid)
+		return
+	}
+	reason := `SIP;cause=488;text="` + why + `"`
+	if st.aDlg != nil {
+		st.aDlg.ByeReason = reason
+	}
+	if st.bDlg != nil {
+		st.bDlg.ByeReason = reason
+	}
+	st.endReason = "media_error"
+	b.hangupBoth(st, why+" on "+mid)
 }

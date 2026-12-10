@@ -34,7 +34,7 @@ var allowed = map[string][]string{
 	"sipstack/cmd/echouas": {
 		"sipstack/syntax", "sipstack/transport", "sipstack/transaction", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/ua",
 	},
-	"sipstack/cmd/echobot": {
+	"sipstack/cmd/echobot": {"sipstack/dtls",
 		"sipstack/syntax", "sipstack/transport", "sipstack/transaction", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/obs", "sipstack/ua", "sipstack/bot", "sipstack/media", "sipstack/sdp", "sipstack/resolve",
 		"sipstack/internal/tlsflag", "sipstack/internal/certs",
 	},

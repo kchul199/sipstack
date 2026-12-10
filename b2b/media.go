@@ -35,6 +35,9 @@ type Media interface {
 	Farewell(mid string, fn func(time.Duration, error))
 	// Record turns the recording of the leg's bridge on or off (ANC-012).
 	Record(mid string, on bool)
+	// Fingerprint is the DTLS fingerprint of the media process holding mid,
+	// from its alloc answer (DTL-011); "" when it does no DTLS.
+	Fingerprint(mid string) string
 }
 
 // Params are a leg's negotiated media: where to send, the payload types, and
@@ -44,6 +47,7 @@ type Params struct {
 	PT, DTMF uint8
 	SRTP     *mctl.SRTPArgs
 	ICE      *mctl.ICEArgs
+	DTLS     *mctl.DTLSArgs // DTLS-SRTP: the keys come from the handshake (DTL-011)
 }
 
 // MidSource makes mctl call IDs "c-<epoch>-<n>" (media-process.md 2장).
@@ -64,7 +68,16 @@ type MctlMedia struct {
 	conn    atomic.Pointer[mctl.Conn] // replaced on a reconnect (SetConn)
 	Timeout time.Duration             // per command (default 500 ms; start waits longer)
 	OnEvent func(callID, mid, op string, args json.RawMessage)
-	ids     sync.Map // mid -> SIP Call-ID
+	ids     sync.Map               // mid -> SIP Call-ID
+	fp      atomic.Pointer[string] // the media process's DTLS fingerprint, from alloc
+}
+
+// Fingerprint is the process's DTLS fingerprint (one per process, D-57 ④).
+func (m *MctlMedia) Fingerprint(string) string {
+	if p := m.fp.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // SetConn gives the adapter its (new) connection.
@@ -100,6 +113,9 @@ func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 			fn(netip.Addr{}, 0, err)
 			return
 		}
+		if r.Fingerprint != "" {
+			m.fp.Store(&r.Fingerprint)
+		}
 		a, err := netip.ParseAddr(r.Addr)
 		fn(a, r.RTP, err)
 	})
@@ -107,7 +123,7 @@ func (m *MctlMedia) Alloc(mid, callID string, fn func(netip.Addr, int, error)) {
 
 // Start applies the negotiated media and starts the session.
 func (m *MctlMedia) Start(mid string, p Params, mode string, bot *mctl.BotArgs, fn func(error)) {
-	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Mode: mode, RxTimeout: 30, Bot: bot, SRTP: p.SRTP, ICE: p.ICE}
+	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Mode: mode, RxTimeout: 30, Bot: bot, SRTP: p.SRTP, ICE: p.ICE, DTLS: p.DTLS}
 	m.Conn().DoAsync(mctl.OpStart, mid, args, 3500*time.Millisecond, func(_ json.RawMessage, err error) { fn(err) })
 }
 
@@ -132,7 +148,7 @@ func (m *MctlMedia) Update(mid string, p Params, hold bool) {
 	if hold {
 		dir = "recvonly"
 	}
-	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Direction: dir, SRTP: p.SRTP, ICE: p.ICE}
+	args := mctl.StartArgs{Remote: p.Remote.String(), PT: p.PT, DTMFPT: p.DTMF, Direction: dir, SRTP: p.SRTP, ICE: p.ICE, DTLS: p.DTLS}
 	m.Conn().DoAsync(mctl.OpUpdate, mid, args, m.timeout(), func(json.RawMessage, error) {})
 	m.Send(mid, !hold)
 }

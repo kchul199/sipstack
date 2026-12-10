@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -220,4 +221,12 @@ func printStats(every time.Duration, tus []*tu, mm *b2b.MediaPool) {
 			time.Now().Format(time.RFC3339), legs, pairs, bLegs, removed, refused, mm.Up(), busy, mm.Stats.Lost.Load(), mm.Stats.Reconnects.Load(),
 			mm.Stats.Synced.Load(), mm.Stats.Ended.Load(), mm.Stats.Failovers.Load(), mm.Stats.NoMedia.Load())
 	}
+}
+
+// checkDTLS checks -dtls (DTL-001).
+func checkDTLS(mode string) error {
+	if mode != "accept" && mode != "off" {
+		return errors.New("-dtls: accept or off")
+	}
+	return nil
 }
