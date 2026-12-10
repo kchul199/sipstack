@@ -11,6 +11,7 @@
 | `tools/soak analyze -in soak.csv -warmup 1h -idle-from 23h -svg out/` | 판정 JSON(SOK-003, SOK-004, SOK-006)과 계열별 SVG 그래프를 만든다 | SOK-003~006 |
 | `tools/soak sample -pid … -calls N` | 한 시점의 CPU·메모리를 호당 값으로 낸다(성능 측정 겸용) | PRF-001 |
 | `test/perf/minisoak.sh` | 위 도구를 몇 분 동안 이어서 돌려 보는 짧은 연습 | — |
+| `test/perf/soakwatch.sh` | 돌고 있는 소크를 다른 터미널에서 본다(`soak.csv` 최신 행, 부하 진행, 프로세스 CPU·RSS). 읽기만 한다 | — |
 
 ## 2. 실행 (24시간)
 

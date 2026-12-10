@@ -40,9 +40,9 @@
    - ~~`LAB_FS=1 ./up.sh`: IOP-001~003~~ 12/09 닫음. ~~`LAB_FS=1 LAB_FS_CONTACT=sips`~~ 12/09 D-47 `sips:` 형식 확인(`decisions.md` D-47 결과).
    - ~~SBC 랩 다시: IOP-004~~ 12/09 닫음.
    - M5에서 이월: ~~`LAB_SECURE=1`(TLS-026, SRT-025)~~ 12/09 닫음, ~~`LAB_M5=1`(CMP-008, OUT-009)~~ 12/09 닫음, ~~`LAB_PROXY=1 LAB_HIDE=1`(SBC-028)~~ 12/09 닫음, Mac 교차 확인: ~~BTL-010~~ 12/09 닫음(`run_interop.sh`에 `BOT_TLS=1`을 더함). WSK-013, ICE-017은 D-56으로 M6 S4(브라우저가 DTLS-SRTP로만 제안해 지금은 488).
-   - **M5 게이트 판정(G-02)**: M5 랩 항목(G-00)이 12/09에 닫혔다. 교차 확인은 BTL-010을 닫았고 나머지 두 건은 D-56으로 옮겼으니 `m5-gate.md`를 쓸 수 있다.
+   - **M5 게이트 판정(G-02)**: 12/10 `m5-gate.md`를 썼다. 기준 9개 중 8개 충족, 기준 7(브라우저)은 D-56으로 M6 S4. Claude 판정 조건부 통과, 12/10 사용자 승인(M5 게이트 통과).
    - 가능하면 FreeSWITCH 랩에서 G.722 트렁크(`codecs`에 `G722`)로 한 통 걸어 본다.
-3. **소크(D-53, 12/10 일정)**: 1시간 짧은 소크(Mac, `docs/soak.md` 6장). 24시간 소크는 프로젝트 완료 직전에 마지막 코드로 돌려 SOK-003~007을 닫는다(Mac, Linux 서버가 있으면 거기서도).
+3. **소크(D-53, 12/10 일정)**: 1시간 짧은 소크(Mac, `docs/soak.md` 6장). 12/10 10:46에 시작(`OUT=/tmp/soak-1h-20261210`, 조건은 `minisoak.sh` 주석). 다른 터미널에서 `test/perf/soakwatch.sh <OUT>`로 본다. 24시간 소크는 프로젝트 완료 직전에 마지막 코드로 돌려 SOK-003~007을 닫는다(Mac, Linux 서버가 있으면 거기서도).
 4. **볼 것**: `LAB_SECURE` 7090 호(Asterisk Echo를 거쳐 돌아오는 경로)에서 키 한 번에 RFC 4733 패킷이 약 1초 동안 초당 약 1,500개 돌았다(`evidence/20261209-133805`, 26바이트 SRTP, 이벤트 2개). Asterisk가 vbgw A 레그에서 받은 DTMF를 1 ms 안에 같은 레그로 다시 보내고, vbgw-media는 그대로 중계했다. 원인이 Asterisk 설정인지 정하고, 미디어 중계에 DTMF 속도 상한이 필요한지 본다.
    SBC 랩(`evidence/20261209-153927`) 2차 호가 시작될 때 echobot 송신 큐가 프레임 1,104개를 버렸다(`tx_dropped`). 통화 시작 때 받은 RTP가 몰린 것으로 보이며 판정은 모두 PASS였다. 다시 나오면 몰린 쪽(소프트폰, rtpengine)을 캡처로 본다.
 5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
@@ -56,6 +56,7 @@
 - G.722 ITU 시험 벡터가 이 환경에 없다(COD-008).
 
 ## 사용자 결정 대기
+
 
 - D-51: 팀이 붙일 상용 교환기·SBC 이름(오면 F4 프로파일을 문서로 만든다).
 - 등록 재시도 대기 크기: `ua.Backoff`는 `30초 × 2^(n-1)`이라 첫 대기가 15~30초다. RFC 5626 §4.5 식(`30초 × 2^n`)이면 30~60초다. 상한(15~30분)에 닿기 전까지는 매 단계가 RFC의 절반이다. REG-018의 "초기 30초"를 어느 뜻으로 볼지 정한다.
