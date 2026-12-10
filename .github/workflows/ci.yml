@@ -87,6 +87,22 @@ jobs:
           python3 test/smoke/ws.py
           python3 test/smoke/vbgw_bot_tls.py
           python3 test/smoke/srtp.py
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # build.sh reads the commit time and tags
+      - name: build the three images (PKG-003, PKG-004)
+        run: deploy/docker/build.sh
+      - name: run -version, user 65532, size at most 30 MB
+        run: |
+          for t in vbgw vbgw-media sipproxy; do
+            docker run --rm "sipstack-${t}:latest" -version
+            test "$(docker inspect "sipstack-${t}:latest" --format '{{.Config.User}}')" = 65532:65532
+            size=$(docker inspect "sipstack-${t}:latest" --format '{{.Size}}')
+            echo "$t $size bytes"; test "$size" -le 31457280
+          done
   lint:
     runs-on: ubuntu-latest
     steps:

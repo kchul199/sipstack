@@ -44,12 +44,12 @@ func Collect(emit func(name, kind, help string, value float64, labels ...string)
 // only: a stat of each entry fails on macOS for a descriptor closed meanwhile.
 func openFDs() (int, bool) {
 	for _, dir := range []string{"/proc/self/fd", "/dev/fd"} {
-		d, err := os.Open(dir)
+		d, err := os.Open(dir) // #nosec G304 -- one of the two fixed directories above
 		if err != nil {
 			continue
 		}
 		names, err := d.Readdirnames(-1)
-		d.Close()
+		_ = d.Close() // a directory opened for reading: nothing to flush
 		if err == nil {
 			return len(names) - 1, true // less the one we held for reading
 		}

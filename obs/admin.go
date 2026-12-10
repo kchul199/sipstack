@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sipstack/internal/buildinfo"
 	"sipstack/internal/rtmetrics"
 	"sort"
 	"strings"
@@ -49,7 +50,7 @@ type Admin struct {
 
 // NewAdmin creates an Admin that is not ready until SetReady(true).
 func NewAdmin(c ...Collector) *Admin {
-	return &Admin{collectors: append([]Collector{rtmetrics.Collect}, c...)} // runtime numbers on every process (SOK-009)
+	return &Admin{collectors: append([]Collector{rtmetrics.Collect, buildinfo.Collect}, c...)} // runtime numbers on every process (SOK-009)
 }
 
 // Add registers more collectors.

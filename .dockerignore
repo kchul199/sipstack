@@ -1,0 +1,11 @@
+# image builds need the Go sources only (deploy/docker/Dockerfile)
+.git
+.github
+.claude
+bin
+docs
+test/field
+**/*.pcap
+**/__pycache__
+*.test
+*.out

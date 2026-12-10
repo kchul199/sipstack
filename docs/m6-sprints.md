@@ -61,6 +61,24 @@
 
 공수 합계는 15.5일이다(`m6-plan.md` F7 15~20). 핸드셰이크(S4-03)가 가장 크고 위험하다. 순서는 S4-02 → 03 → 04 → 07(교차 확인으로 일찍 맞춰 본다) → 01 → 05 → 06 → 08 → 09다.
 
+## 3b. S5 — 패키징과 팀용 문서 (초안 2026-12-10)
+
+**완료 기준**: 13.10, 13.11의 U·L 항목이 자동 시험과 연결되고 PKG·DOC 접두어를 CI `reqcheck -prefix`에 켠다. 이미지 세 개가 빌드되고 예시 env로 스모크가 통과한다. DOC-001(팀원 빠른 시작)은 사용자 몫이다. 결정 D-58(12/10 확정).
+
+| 번호 | 작업 | 내용 | 파일 | 요구사항 | 공수 |
+| --- | --- | --- | --- | --- | --- |
+| S5-01 | 버전 | `internal/buildinfo`, 네 실행 파일의 `-version`, `sipstack_build_info`, 시작 로그 | `internal/buildinfo`, `cmd/*` | PKG-001·002 | 0.5 |
+| S5-02 | 이미지 | `deploy/docker/Dockerfile`(다단계, 대상 셋), OCI 라벨, `.dockerignore`, 재현 빌드 확인 | `deploy/docker` | PKG-003·004·010 | 0.5 |
+| S5-03 | systemd | 단위 셋, 보안 옵션, env 예시, 설치 스크립트 | `deploy/systemd` | PKG-005·006 | 0.5 |
+| S5-04 | 예시와 스모크 | `deploy/examples/` 여섯 묶음, 예시로 띄우는 스모크 | `deploy/examples`, `test/smoke` | PKG-007 | 0.5 |
+| S5-05 | 릴리스 | 태그 워크플로(시험, 실행 파일 묶음, 이미지), 릴리스 노트 틀 | `.github/workflows/release.yml`, `docs/releases` | PKG-008·009 | 0.5 |
+| S5-06 | 빠른 시작 | 컨테이너와 systemd 두 경로, 소프트폰 설정, 막힐 때 | `docs/quickstart.md` | DOC-001 | 0.5 |
+| S5-07 | 런북·상호 운용 | 런북 한 권으로 합침, 장비별 안내 | `docs/runbook.md`, `docs/interop.md` | DOC-002·003 | 1 |
+| S5-08 | 플래그표·README | `-h`에서 만든 표와 대조 시험, README | `docs/flags.md`, `README.md`, `test/flagdoc` | DOC-004·005 | 0.5 |
+| 사용자 | 빠른 시작 실행 | 팀원 한 명이 새 서버에서 문서만 보고 호 한 통 | 서버 | DOC-001 | — |
+
+공수 합계는 4.5일이다(`m6-plan.md` F8 3 + F9 2). 순서는 01 → 02 → 03 → 04 → 06 → 07 → 08 → 05다(릴리스 워크플로는 이미지와 노트가 정해진 뒤).
+
 ## 4. 진행 기록
 
 | 날짜 | 작업 | 내용 | 커밋 |
@@ -88,3 +106,4 @@
 | 12/10 | S4-01, 05 | SDP SAVPF 응답(Chrome 159 실제 제안으로 시험), b2b DTLS 레그와 실패 BYE(Reason 488, CDR media_lost), `vbgw -dtls`, echobot `-dtls`와 ICE-lite | `9cc903d` |
 | 12/10 | S4-06, 08 | SRT-026 SDES 키 갱신 re-INVITE, DTL-022(동시 100개 0.02초, 한 쌍 0.35 ms, `sizing.md` M6 DTLS 절), CI reqcheck에 DTL(DTL-010만 -skip), 866/887 | `b98327b` |
 | 12/10 | S4-09 | 헤드리스 Chrome → echobot WSS 호: ICE와 DTLS 완료(`test/webrtc/README.md`). 소리·캡처·vbgw 경로는 사용자 랩 | |
+| 12/10 | S4 마무리, S5 계획 | `sizing.md` M6 DTLS 비용(한 쌍 0.35 ms, 벤치마크가 인증서를 다시 만들던 것 고침). PR #14 merge(`44a394d`). `requirements/m6.md` 13.10·13.11(PKG-001~010, DOC-001~005), 이 문서 3b장, D-58(같은 날 사용자 확정) | |
