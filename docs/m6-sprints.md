@@ -61,3 +61,4 @@
 | 12/09 | 교차 확인 | 브라우저(Chrome 헤드리스, JsSIP): echobot·vbgw 모두 488. 브라우저는 `UDP/TLS/RTP/SAVPF`로만 제안. D-56으로 WSK-013·ICE-017을 S4로. 488 원인 문구를 `sdp.ProtoError`로 고침, 시험 페이지의 JsSIP 주소(404) 고침 | |
 | 12/10 | 정리 | 등록 재시도(REG-018): Retry-After는 계산한 대기를 늘리기만 한다(짧은 503 Retry-After가 지수 대기를 없애던 것), comment가 붙은 Retry-After를 읽음, 하루를 넘으면 버리지 않고 하루로. `TestRegisterRetryAfterShort`, `TestRetryAfterValue`(변이 확인). 랩의 5분 대기는 FreeSWITCH의 `Retry-After: 300` | |
 | 12/10 | 랩 | `LAB_FS=1`: FreeSWITCH healthcheck(`is ready`, TLS 프로필 RUNNING)를 두고 vbgw는 healthy 뒤에 뜬다. 두 번 올려 첫 REGISTER가 바로 등록됨(전에는 6번 중 5번 503 Retry-After 300) | |
+| 12/10 | 정리 | `TestTCP_PerSourceLimit`: 127.0.0.2가 없는 호스트(macOS)에서는 다른 출발지 단계만 건너뛰고 출발지별 상한은 그대로 본다. Mac `go test -race ./...` 34/34, Linux 컨테이너에서 건너뛰지 않는 경로도 통과 | |

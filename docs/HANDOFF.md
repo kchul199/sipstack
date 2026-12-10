@@ -11,7 +11,7 @@
   - 스모크 15개 통과(`vbgw_config.py`에 `-bot-rate` 잘못된 값 검사 추가).
   - `reqcheck -strict` 833/864(RSN 접두어를 켬, 열린 31건은 아래).
 - 결정: D-48~D-55 모두 확정(D-49~D-55는 12/09, 임시 적용안 그대로). D-51의 상용 장비 이름은 아직 없다. D-53은 Mac에서 먼저 돌리고 Linux 서버가 생기면 다시 돌린다.
-- 12/09 브랜치 `m6-s4`(main `3c53b60`에서 땀): 결정 확정, 랩 스크립트 실행 권한, FreeSWITCH 랩 설정 고침, IOP-001~003, TLS-026, SRT-025, OUT-009, CMP-008, SBC-028, IOP-004, BTL-010 닫음(`reqcheck -strict` 843/864). `analyze_m5.py`가 Asterisk의 Request-URI(`sip:7090@<등록 주소>`)를 등록 Contact로 세지 못하던 것을 고쳤다. TLS 랩에서 찾은 결함을 고쳤다: `sip:...;transport=tls` 대상을 `-prefer-tls` 없이는 버려 B 레그가 500으로 실패했다(TLS-019, `ua/uac_locate.go`). 사용자 Mac의 `go test -race`는 `transport` 하나만 실패한다(`TestTCP_PerSourceLimit`이 127.0.0.2를 쓰는데 macOS 루프백에 없음, CI는 통과).
+- 12/09 브랜치 `m6-s4`(main `3c53b60`에서 땀): 결정 확정, 랩 스크립트 실행 권한, FreeSWITCH 랩 설정 고침, IOP-001~003, TLS-026, SRT-025, OUT-009, CMP-008, SBC-028, IOP-004, BTL-010 닫음(`reqcheck -strict` 843/864). `analyze_m5.py`가 Asterisk의 Request-URI(`sip:7090@<등록 주소>`)를 등록 Contact로 세지 못하던 것을 고쳤다. TLS 랩에서 찾은 결함을 고쳤다: `sip:...;transport=tls` 대상을 `-prefer-tls` 없이는 버려 B 레그가 500으로 실패했다(TLS-019, `ua/uac_locate.go`). 사용자 Mac에서 `go test -race ./...` 34개 패키지 모두 통과(12/10, `TestTCP_PerSourceLimit`은 127.0.0.2가 없으면 다른 출발지 단계만 건너뛴다).
 
 ## 이번에 한 일 (M6 S1~S3, 12/04)
 
@@ -45,8 +45,7 @@
 3. **소크(D-53)**: 별도 Linux 서버에서 24시간(`docs/soak.md`). SOK-003~007을 닫는다.
 4. **볼 것**: `LAB_SECURE` 7090 호(Asterisk Echo를 거쳐 돌아오는 경로)에서 키 한 번에 RFC 4733 패킷이 약 1초 동안 초당 약 1,500개 돌았다(`evidence/20261209-133805`, 26바이트 SRTP, 이벤트 2개). Asterisk가 vbgw A 레그에서 받은 DTMF를 1 ms 안에 같은 레그로 다시 보내고, vbgw-media는 그대로 중계했다. 원인이 Asterisk 설정인지 정하고, 미디어 중계에 DTMF 속도 상한이 필요한지 본다.
    SBC 랩(`evidence/20261209-153927`) 2차 호가 시작될 때 echobot 송신 큐가 프레임 1,104개를 버렸다(`tx_dropped`). 통화 시작 때 받은 RTP가 몰린 것으로 보이며 판정은 모두 PASS였다. 다시 나오면 몰린 쪽(소프트폰, rtpengine)을 캡처로 본다.
-5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200).
-   macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다. macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
+5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
 6. **COD-008**: ITU-T G.722 시험 벡터를 구하면 비트 단위로 맞춘다. 지금은 왕복 SNR로만 확인했다.
 7. **M6 S4 이후**: `m6-plan.md`의 다음 스프린트(DTLS-SRTP 등). 시작 전에 `requirements/m6.md`에 S4 요구사항을 쓴다.
 
