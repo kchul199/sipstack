@@ -59,3 +59,4 @@
 | 12/09 | 랩 | `LAB_FS=1 LAB_FS_CONTACT=sips`: D-47 `sips:` 형식 확인(Contact `<sips:vbgw@...:5091>`, BYE가 TLS로 옴). 이로써 M5 랩 항목(G-00) 모두 닫음 | |
 | 12/09 | 교차 확인 | BTL-010 닫음: `run_interop.sh`에 `BOT_TLS=1`(시험 CA, 클라이언트 인증서 요구), websockets·grpcio 봇 서버에 TLS 옵션, 판정에 TLS 줄. 봇 규격 기대값 0.3을 0.4로(평문 판이 M6 S3 뒤 FAIL 1이었다) | |
 | 12/09 | 교차 확인 | 브라우저(Chrome 헤드리스, JsSIP): echobot·vbgw 모두 488. 브라우저는 `UDP/TLS/RTP/SAVPF`로만 제안. D-56으로 WSK-013·ICE-017을 S4로. 488 원인 문구를 `sdp.ProtoError`로 고침, 시험 페이지의 JsSIP 주소(404) 고침 | |
+| 12/10 | 정리 | 등록 재시도(REG-018): Retry-After는 계산한 대기를 늘리기만 한다(짧은 503 Retry-After가 지수 대기를 없애던 것), comment가 붙은 Retry-After를 읽음, 하루를 넘으면 버리지 않고 하루로. `TestRegisterRetryAfterShort`, `TestRetryAfterValue`(변이 확인). 랩의 5분 대기는 FreeSWITCH의 `Retry-After: 300` | |
