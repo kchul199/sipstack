@@ -1,6 +1,6 @@
 # 인계 (다른 노트북·다른 계정에서 이어 갈 때 먼저 읽는다)
 
-마지막 갱신: 2026-12-10, Claude(사용자 Mac 세션)
+마지막 갱신: 2026-12-10, Claude(사용자 Mac 세션). 1시간 소크와 M5 게이트 통과 반영
 
 ## 지금 상태
 
@@ -42,7 +42,7 @@
    - M5에서 이월: ~~`LAB_SECURE=1`(TLS-026, SRT-025)~~ 12/09 닫음, ~~`LAB_M5=1`(CMP-008, OUT-009)~~ 12/09 닫음, ~~`LAB_PROXY=1 LAB_HIDE=1`(SBC-028)~~ 12/09 닫음, Mac 교차 확인: ~~BTL-010~~ 12/09 닫음(`run_interop.sh`에 `BOT_TLS=1`을 더함). WSK-013, ICE-017은 D-56으로 M6 S4(브라우저가 DTLS-SRTP로만 제안해 지금은 488).
    - **M5 게이트 판정(G-02)**: 12/10 `m5-gate.md`를 썼다. 기준 9개 중 8개 충족, 기준 7(브라우저)은 D-56으로 M6 S4. Claude 판정 조건부 통과, 12/10 사용자 승인(M5 게이트 통과).
    - 가능하면 FreeSWITCH 랩에서 G.722 트렁크(`codecs`에 `G722`)로 한 통 걸어 본다.
-3. **소크(D-53, 12/10 일정)**: 1시간 짧은 소크(Mac, `docs/soak.md` 6장). 12/10 10:46에 시작(`OUT=/tmp/soak-1h-20261210`, 조건은 `minisoak.sh` 주석). 다른 터미널에서 `test/perf/soakwatch.sh <OUT>`로 본다. 24시간 소크는 프로젝트 완료 직전에 마지막 코드로 돌려 SOK-003~007을 닫는다(Mac, Linux 서버가 있으면 거기서도).
+3. **소크(D-53, 12/10 일정)**: 1시간 짧은 소크(Mac, `docs/soak.md` 6장). 12/10 실행함(`soak.md` 6장): 호 10,500개 모두 성공, `rtp_silent` 0, 고루틴·fd 증가 0, 부하 뒤 호·포트 0. **SOK-004 힙 기울기는 vbgw 4.99 %/시간, vbgw-media 1.03 %/시간으로 기준(1 %)을 넘었다.** 부하가 끝나면 힙이 풀리고 vbgw 최댓값은 포화하는 모양이지만, 24시간 소크 전에 vbgw에서 부하 중에 늘어나는 것(상한 있는 표인지)을 힙 프로파일 등으로 찾는다. 제품 코드에 pprof가 없다. 돌고 있는 소크는 `test/perf/soakwatch.sh <OUT>`로 본다. 24시간 소크는 프로젝트 완료 직전에 마지막 코드로 돌려 SOK-003~007을 닫는다(Mac, Linux 서버가 있으면 거기서도).
 4. **볼 것**: `LAB_SECURE` 7090 호(Asterisk Echo를 거쳐 돌아오는 경로)에서 키 한 번에 RFC 4733 패킷이 약 1초 동안 초당 약 1,500개 돌았다(`evidence/20261209-133805`, 26바이트 SRTP, 이벤트 2개). Asterisk가 vbgw A 레그에서 받은 DTMF를 1 ms 안에 같은 레그로 다시 보내고, vbgw-media는 그대로 중계했다. 원인이 Asterisk 설정인지 정하고, 미디어 중계에 DTMF 속도 상한이 필요한지 본다.
    SBC 랩(`evidence/20261209-153927`) 2차 호가 시작될 때 echobot 송신 큐가 프레임 1,104개를 버렸다(`tx_dropped`). 통화 시작 때 받은 RTP가 몰린 것으로 보이며 판정은 모두 PASS였다. 다시 나오면 몰린 쪽(소프트폰, rtpengine)을 캡처로 본다.
 5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.

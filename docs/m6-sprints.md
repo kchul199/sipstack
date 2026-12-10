@@ -62,3 +62,4 @@
 | 12/10 | 정리 | 등록 재시도(REG-018): Retry-After는 계산한 대기를 늘리기만 한다(짧은 503 Retry-After가 지수 대기를 없애던 것), comment가 붙은 Retry-After를 읽음, 하루를 넘으면 버리지 않고 하루로. `TestRegisterRetryAfterShort`, `TestRetryAfterValue`(변이 확인). 랩의 5분 대기는 FreeSWITCH의 `Retry-After: 300` | |
 | 12/10 | 랩 | `LAB_FS=1`: FreeSWITCH healthcheck(`is ready`, TLS 프로필 RUNNING)를 두고 vbgw는 healthy 뒤에 뜬다. 두 번 올려 첫 REGISTER가 바로 등록됨(전에는 6번 중 5번 503 Retry-After 300) | |
 | 12/10 | 정리 | `TestTCP_PerSourceLimit`: 127.0.0.2가 없는 호스트(macOS)에서는 다른 출발지 단계만 건너뛰고 출발지별 상한은 그대로 본다. Mac `go test -race ./...` 34/34, Linux 컨테이너에서 건너뛰지 않는 경로도 통과 | |
+| 12/10 | 소크 | 1시간 짧은 소크(Mac, 350호, 5 CPS, `soak.md` 6장): 호 10,500 성공, SOK-003·005·006 통과, SOK-004 힙 기울기 vbgw 4.99 %/시간·vbgw-media 1.03 %/시간으로 넘음(부하 뒤 힙은 풀림). `test/perf/soakwatch.sh`. M5 게이트 통과(`m5-gate.md`, 사용자 승인) | |
