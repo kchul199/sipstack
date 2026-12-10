@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,10 +167,29 @@ func newB2BRenew(t *testing.T, agent bool, renew time.Duration) *rig {
 
 func newB2BWith(t *testing.T, agent bool, renew time.Duration, mod func(*Config)) *rig {
 	t.Helper()
-	g := &rig{t: t, media: &fakeMedia{}, port: freePort(t)}
+	g := &rig{t: t}
 	g.caller, _ = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	g.agent, _ = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	t.Cleanup(func() { _ = g.caller.Close(); _ = g.agent.Close() })
+	// freePort closes its probe socket before the stack binds the port, so
+	// a test running in parallel (another package) can take it in between:
+	// the port is picked again then (CI flake of TestSRTPRequiredBridge,
+	// PR #17, "address already in use").
+	for try := 1; ; try++ {
+		err := g.start(agent, renew, mod)
+		if err == nil {
+			return g
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) || try == 5 {
+			t.Fatal(err)
+		}
+	}
+}
+
+// start builds the stack on a fresh free port and starts it.
+func (g *rig) start(agent bool, renew time.Duration, mod func(*Config)) error {
+	t := g.t
+	g.media, g.port = &fakeMedia{}, freePort(t)
 	adv := fmt.Sprintf("127.0.0.1:%d", g.port)
 	tp := transport.NewUDP(transport.UDPConfig{Listen: netip.MustParseAddrPort(adv), Clock: clock.Real{}})
 	mids := &MidSource{Epoch: 5}
@@ -207,10 +227,10 @@ func newB2BWith(t *testing.T, agent bool, renew time.Duration, mod func(*Config)
 		xs.Set(i, x.Server)
 	}
 	if err := g.st.Start(context.Background()); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	t.Cleanup(func() { _ = g.st.Stop(context.Background()) })
-	return g
+	return nil
 }
 
 func (g *rig) b2bOf(callID string) *B2B { return g.tus[shard.Index(callID, 2)].b }
