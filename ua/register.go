@@ -450,8 +450,10 @@ func (r *Registration) tooBrief(resp *syntax.Message) bool {
 	return r.sendExpires(r.expires) == nil
 }
 
-// failed waits and tries again: 503's Retry-After, else growing waits
-// with jitter (RFC 5626 §4.5, REG-018).
+// failed waits and tries again after growing waits with jitter (RFC 5626
+// §4.5, REG-018). The UA must wait at least that long; a 503's Retry-After
+// can only make the wait longer, so a short one (our own 503s say 5 to 7 s)
+// does not turn the backoff into a fast fixed retry.
 func (r *Registration) failed(code int, after time.Duration) {
 	r.Stats.Failed.Add(1)
 	r.fails++
@@ -461,9 +463,9 @@ func (r *Registration) failed(code int, after time.Duration) {
 	}
 	r.state.Store(int32(RegFailed))
 	r.stopTimers()
-	wait := after
-	if wait <= 0 {
-		wait = Backoff(r.cfg.MinWait, r.cfg.MaxWait, r.fails, r.cfg.Rand())
+	wait := Backoff(r.cfg.MinWait, r.cfg.MaxWait, r.fails, r.cfg.Rand())
+	if after > wait {
+		wait = after
 	}
 	r.log("registration: failed", "code", code, "fails", r.fails, "retry_in", wait.String())
 	r.timer = r.sched.AfterFunc(wait, r.send)
@@ -486,6 +488,13 @@ func Backoff(min, max time.Duration, n int, rnd float64) time.Duration {
 	return time.Duration(w * (0.5 + rnd/2))
 }
 
+// maxRetryAfter caps a 503's Retry-After in seconds: a longer one is cut to
+// a day, not ignored (ignoring it would retry sooner than the server asked).
+const maxRetryAfter = 86400
+
+// retryAfter is a 503's Retry-After (RFC 3261 §20.33: delta-seconds, then an
+// optional comment and parameters, as in "120 (maintenance);duration=60").
+// Only the leading seconds count; 0 or a missing or broken value gives 0.
 func retryAfter(resp *syntax.Message) time.Duration {
 	if resp.StatusCode != 503 {
 		return 0
@@ -494,9 +503,17 @@ func retryAfter(resp *syntax.Message) time.Duration {
 	if !ok {
 		return 0
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(v, ";", 2)[0]))
-	if err != nil || n <= 0 || n > 86400 {
+	v = strings.TrimSpace(v)
+	end := 0
+	for end < len(v) && v[end] >= '0' && v[end] <= '9' {
+		end++
+	}
+	if end == 0 {
 		return 0
+	}
+	n, err := strconv.Atoi(v[:end])
+	if err != nil || n > maxRetryAfter { // only digits, so err means too large
+		n = maxRetryAfter
 	}
 	return time.Duration(n) * time.Second
 }

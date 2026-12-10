@@ -128,7 +128,7 @@ func TestRegister(t *testing.T) {
 }
 
 // Failures wait 30 s, then twice as long each time (with jitter), at most
-// 30 min; 503 with Retry-After waits that long.
+// 30 min; a 503 whose Retry-After is longer than that waits that long.
 // req: REG-018
 func TestRegisterBackoff(t *testing.T) {
 	if Backoff(30*time.Second, 30*time.Minute, 1, 0) != 15*time.Second || Backoff(30*time.Second, 30*time.Minute, 3, 0.999) < 119*time.Second ||
@@ -160,6 +160,59 @@ func TestRegisterBackoff(t *testing.T) {
 	g.r.OnTimeout(g.cl.lastTx()) // no answer counts as a failure
 	if g.r.State() != RegFailed {
 		t.Fatal("timeout")
+	}
+}
+
+// A 503's Retry-After only makes the wait longer: a short one does not undo
+// the growing waits (RFC 5626 §4.5: the UA must wait at least the backoff).
+// req: REG-018
+func TestRegisterRetryAfterShort(t *testing.T) {
+	g := newRegRig(t, nil)
+	g.r.Start()
+	// rand 0: the backoff after failures 1, 2, 3 is 15 s, 30 s, 60 s; each 503 says 5 s
+	for i, want := range []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second} {
+		g.answer(503, "Retry-After", "5")
+		n := len(g.cl.sent)
+		g.e.run(want - time.Second)
+		if len(g.cl.sent) != n {
+			t.Fatalf("failure %d: retried before the backoff of %v", i+1, want)
+		}
+		g.e.run(2 * time.Second)
+		if len(g.cl.sent) != n+1 {
+			t.Fatalf("failure %d: no retry after the backoff of %v", i+1, want)
+		}
+	}
+}
+
+// Retry-After is the leading delta-seconds (RFC 3261 §20.33): a comment or
+// parameters may follow, more than a day is cut to a day, and only a 503's
+// counts.
+// req: REG-018
+func TestRetryAfterValue(t *testing.T) {
+	for _, c := range []struct {
+		code int
+		v    string
+		want time.Duration
+	}{
+		{503, "120", 120 * time.Second},
+		{503, " 120 ", 120 * time.Second},
+		{503, "120 (maintenance)", 120 * time.Second},
+		{503, "120;duration=3600", 120 * time.Second},
+		{503, "120 (maintenance);duration=3600", 120 * time.Second},
+		{503, "172800", 24 * time.Hour},
+		{503, "99999999999999999999", 24 * time.Hour},
+		{503, "0", 0},
+		{503, "soon", 0},
+		{503, "", 0},
+		{500, "120", 0},
+	} {
+		r := &syntax.Message{StatusCode: c.code}
+		if c.v != "" {
+			r.Headers.Add("Retry-After", c.v)
+		}
+		if got := retryAfter(r); got != c.want {
+			t.Errorf("%d %q: %v, want %v", c.code, c.v, got, c.want)
+		}
 	}
 }
 
