@@ -10,7 +10,7 @@
   - `go vet`, gofmt, golangci-lint 0건, `go test -race ./...` 통과, 문장 커버리지 88.8 %.
   - 스모크 15개 통과(`vbgw_config.py`에 `-bot-rate` 잘못된 값 검사 추가).
   - `reqcheck -strict` 833/864(RSN 접두어를 켬, 열린 31건은 아래).
-- 결정: D-48~D-55 모두 확정(D-49~D-55는 12/09, 임시 적용안 그대로). D-51의 상용 장비 이름은 아직 없다. D-53은 Mac에서 먼저 돌리고 Linux 서버가 생기면 다시 돌린다.
+- 결정: D-48~D-55 모두 확정(D-49~D-55는 12/09, 임시 적용안 그대로). D-51의 상용 장비 이름은 아직 없다. D-53은 Mac에서 먼저 돌리고 Linux 서버가 생기면 다시 돌린다. 12/10: 1시간 짧은 소크는 지금, 24시간 소크는 프로젝트 완료 직전(S5 뒤 M6 게이트 직전).
 - 12/09 브랜치 `m6-s4`(main `3c53b60`에서 땀): 결정 확정, 랩 스크립트 실행 권한, FreeSWITCH 랩 설정 고침, IOP-001~003, TLS-026, SRT-025, OUT-009, CMP-008, SBC-028, IOP-004, BTL-010 닫음(`reqcheck -strict` 843/864). `analyze_m5.py`가 Asterisk의 Request-URI(`sip:7090@<등록 주소>`)를 등록 Contact로 세지 못하던 것을 고쳤다. TLS 랩에서 찾은 결함을 고쳤다: `sip:...;transport=tls` 대상을 `-prefer-tls` 없이는 버려 B 레그가 500으로 실패했다(TLS-019, `ua/uac_locate.go`). 사용자 Mac에서 `go test -race ./...` 34개 패키지 모두 통과(12/10, `TestTCP_PerSourceLimit`은 127.0.0.2가 없으면 다른 출발지 단계만 건너뛴다).
 
 ## 이번에 한 일 (M6 S1~S3, 12/04)
@@ -42,7 +42,7 @@
    - M5에서 이월: ~~`LAB_SECURE=1`(TLS-026, SRT-025)~~ 12/09 닫음, ~~`LAB_M5=1`(CMP-008, OUT-009)~~ 12/09 닫음, ~~`LAB_PROXY=1 LAB_HIDE=1`(SBC-028)~~ 12/09 닫음, Mac 교차 확인: ~~BTL-010~~ 12/09 닫음(`run_interop.sh`에 `BOT_TLS=1`을 더함). WSK-013, ICE-017은 D-56으로 M6 S4(브라우저가 DTLS-SRTP로만 제안해 지금은 488).
    - **M5 게이트 판정(G-02)**: M5 랩 항목(G-00)이 12/09에 닫혔다. 교차 확인은 BTL-010을 닫았고 나머지 두 건은 D-56으로 옮겼으니 `m5-gate.md`를 쓸 수 있다.
    - 가능하면 FreeSWITCH 랩에서 G.722 트렁크(`codecs`에 `G722`)로 한 통 걸어 본다.
-3. **소크(D-53)**: 별도 Linux 서버에서 24시간(`docs/soak.md`). SOK-003~007을 닫는다.
+3. **소크(D-53, 12/10 일정)**: 1시간 짧은 소크(Mac, `docs/soak.md` 6장). 24시간 소크는 프로젝트 완료 직전에 마지막 코드로 돌려 SOK-003~007을 닫는다(Mac, Linux 서버가 있으면 거기서도).
 4. **볼 것**: `LAB_SECURE` 7090 호(Asterisk Echo를 거쳐 돌아오는 경로)에서 키 한 번에 RFC 4733 패킷이 약 1초 동안 초당 약 1,500개 돌았다(`evidence/20261209-133805`, 26바이트 SRTP, 이벤트 2개). Asterisk가 vbgw A 레그에서 받은 DTMF를 1 ms 안에 같은 레그로 다시 보내고, vbgw-media는 그대로 중계했다. 원인이 Asterisk 설정인지 정하고, 미디어 중계에 DTMF 속도 상한이 필요한지 본다.
    SBC 랩(`evidence/20261209-153927`) 2차 호가 시작될 때 echobot 송신 큐가 프레임 1,104개를 버렸다(`tx_dropped`). 통화 시작 때 받은 RTP가 몰린 것으로 보이며 판정은 모두 PASS였다. 다시 나오면 몰린 쪽(소프트폰, rtpengine)을 캡처로 본다.
 5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
@@ -64,7 +64,7 @@
 
 | ID | 이유 |
 | --- | --- |
-| SOK-003~007 | 24시간 소크 대기(D-53) |
+| SOK-003~007 | 24시간 소크, 프로젝트 완료 직전(D-53 12/10) |
 | COD-008 | G.722 ITU 시험 벡터 대기 |
 | WSK-013, ICE-017 | M6 S4로 옮김(D-56, DTLS-SRTP와 함께) |
 | SRT-026 | M6으로 미룸(D-46, 확정) |
