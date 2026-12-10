@@ -94,6 +94,10 @@ func (s *Session) SRTP() bool { return s.sec.Load() != nil }
 func (s *Session) unprotect(b []byte) ([]byte, bool) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.RxDTLSWait.Add(1)
+			return nil, false
+		}
 		return b, true
 	}
 	out, err := x.rxRTP.UnprotectRTP(x.rbuf[:0], b)
@@ -103,6 +107,10 @@ func (s *Session) unprotect(b []byte) ([]byte, bool) {
 func (s *Session) unprotectRTCP(b []byte) ([]byte, bool) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.RxDTLSWait.Add(1)
+			return nil, false
+		}
 		return b, true
 	}
 	x.rxc.Lock() // the RTCP goroutine, and with rtcp-mux the receive goroutine
@@ -129,6 +137,10 @@ func (s *Session) srtpErr(err error) bool {
 func (s *Session) protect(b []byte) ([]byte, bool) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.TxDTLSWait.Add(1)
+			return nil, false
+		}
 		return b, true
 	}
 	out, err := x.txRTP.ProtectRTP(x.wbuf[:0], b)
@@ -144,6 +156,10 @@ func (s *Session) protect(b []byte) ([]byte, bool) {
 func (s *Session) protectRTCP(b []byte, send func([]byte)) {
 	x := s.sec.Load()
 	if x == nil {
+		if s.dtlsWaiting() {
+			s.Stats.TxDTLSWait.Add(1)
+			return
+		}
 		send(b)
 		return
 	}

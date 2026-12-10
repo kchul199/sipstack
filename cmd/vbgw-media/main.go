@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"sipstack/dtls"
 	"sipstack/internal/certs"
 	"sipstack/internal/rtmetrics"
 	"sipstack/media"
@@ -49,6 +50,8 @@ func main() {
 	botProbe := flag.Duration("bot-probe", 5*time.Second, "check that each bot engine accepts TCP this often; vbgw is not ready when none does (HAA-002, 0: off)")
 	adminAddr := flag.String("admin", "", "address of /healthz /readyz /metrics, empty = off (service review V11; bind to loopback or the management network)")
 	botRate := flag.Int("bot-rate", 8000, "audio rate to and from the bot engine: 8000 or 16000 (bot protocol v0.4, VBG-030)")
+	dtlsTimeout := flag.Duration("dtls-timeout", 10*time.Second, "longest DTLS handshake of a DTLS-SRTP leg; past it the leg ends (DTL-009)")
+	dtlsMax := flag.Int("dtls-max-handshakes", 200, "DTLS handshakes in progress at most; more wait for a slot (DTL-021)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
 	flag.Parse()
 	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
@@ -79,6 +82,15 @@ func main() {
 	if *botRate != 8000 && *botRate != 16000 {
 		fmt.Fprintln(os.Stderr, "-bot-rate: 8000 or 16000")
 		os.Exit(2)
+	}
+	if *dtlsTimeout <= 0 || *dtlsMax <= 0 {
+		fmt.Fprintln(os.Stderr, "-dtls-timeout and -dtls-max-handshakes must be above 0")
+		os.Exit(2)
+	}
+	dtlsCert, err := dtls.NewCertificate(30 * 24 * time.Hour) // one per process (DTL-008, D-57 ④); the key stays here
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "dtls certificate:", err)
+		os.Exit(1)
 	}
 	if *rtpMin < 1024 || *rtpMax <= *rtpMin {
 		fmt.Fprintln(os.Stderr, "bad RTP port range")
@@ -127,7 +139,8 @@ func main() {
 	}
 	srv := mediasrv.New(mediasrv.Config{Pool: &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: ip}, Node: *node,
 		Epoch: uint64(time.Now().UnixNano()), Token: *token, MaxCalls: *maxCalls, Tone: *tone,
-		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken, Dial: (&vbg.Dialer{TLS: botTLS}).Dial}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree, BotRate: *botRate})
+		Bot: vbg.Config{URL: *botURL, Targets: targets, Token: *botToken, Dial: (&vbg.Dialer{TLS: botTLS}).Dial}, Farewell: farewell, RecordDir: *recordDir, RecordMax: *recordMax, RecordMinFree: *recordMinFree, BotRate: *botRate,
+		DTLSCert: dtlsCert, DTLSTimeout: *dtlsTimeout, DTLSMaxHandshakes: *dtlsMax})
 	say("vbgw-media listening on %s %s", network, addr)
 	go func() { _ = srv.Serve(l) }()
 	if *adminAddr != "" {
@@ -321,7 +334,28 @@ func mediaMetrics(srv *mediasrv.Server) string {
 	} {
 		put(c.name, "counter", c.help, float64(c.v))
 	}
+	dtlsMetrics(&b, srv, put)
 	return b.String()
+}
+
+// dtlsMetrics renders the DTLS counters (DTL-020): handshakes by result,
+// their total time, those in progress and those that waited for a slot.
+func dtlsMetrics(b *strings.Builder, srv *mediasrv.Server, put func(name, kind, help string, val float64)) {
+	st := &srv.Stats
+	const h = "vbgw_media_dtls_handshakes_total"
+	fmt.Fprintf(b, "# HELP %s DTLS handshakes by result (DTL-020)\n# TYPE %s counter\n", h, h)
+	for _, r := range []struct {
+		l string
+		v uint64
+	}{{"ok", st.DTLSOK.Load()}, {"timeout", st.DTLSTimeout.Load()}, {"fingerprint", st.DTLSFingerprint.Load()}, {"alert", st.DTLSAlert.Load()},
+		{"no_profile", st.DTLSNoProfile.Load()}, {"limit", st.DTLSLimit.Load()}, {"proto", st.DTLSProto.Load()}} {
+		fmt.Fprintf(b, "%s{result=%q} %d\n", h, r.l, r.v)
+	}
+	put("vbgw_media_dtls_handshake_ms_total", "counter", "time of the finished DTLS handshakes, ms (with result ok, the mean)", float64(st.DTLSMillis.Load()))
+	put("vbgw_media_dtls_in_progress", "gauge", "DTLS handshakes holding a slot of -dtls-max-handshakes", float64(srv.HandshakesInProgress()))
+	put("vbgw_media_dtls_waited_total", "counter", "DTLS associations that waited for a handshake slot (DTL-021)", float64(srv.HandshakesWaited()))
+	put("vbgw_media_dtls_wait_dropped_total", "counter", "RTP and RTCP of released legs dropped while waiting for DTLS keys (DTL-012)", float64(st.DTLSWaitDropped.Load()))
+	put("vbgw_media_dtls_dropped_total", "counter", "DTLS datagrams of released legs dropped (no association, another path)", float64(st.DTLSDropped.Load()))
 }
 
 // say writes an operational line as JSON on stderr, always (service review V12).

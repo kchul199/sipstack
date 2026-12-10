@@ -17,7 +17,7 @@ var allowed = map[string][]string{
 	"sipstack/auth":           {},
 	"sipstack/sdp":            {},
 	"sipstack/sbc":            {"sipstack/syntax"},
-	"sipstack/media":          {"sipstack/srtp", "sipstack/stun"},
+	"sipstack/media":          {"sipstack/srtp", "sipstack/stun", "sipstack/dtls"},
 	"sipstack/srtp":           {},
 	"sipstack/dtls":           {},
 	"sipstack/internal/shard": {"sipstack/internal/clock"},
@@ -41,13 +41,13 @@ var allowed = map[string][]string{
 	"sipstack/bot":            {"sipstack/sdp", "sipstack/media"},
 	"sipstack/resolve":        {"sipstack/syntax"},
 	"sipstack/mctl":           {},
-	"sipstack/mediasrv":       {"sipstack/mctl", "sipstack/media", "sipstack/vbg", "sipstack/srtp"},
+	"sipstack/mediasrv":       {"sipstack/mctl", "sipstack/media", "sipstack/vbg", "sipstack/srtp", "sipstack/dtls"},
 	"sipstack/vbg/pb":         {},
 	"sipstack/vbg/ws":         {"sipstack/internal/wsframe"},
 	"sipstack/vbg/grpc":       {},
 	"sipstack/vbg":            {"sipstack/vbg/pb", "sipstack/vbg/ws", "sipstack/vbg/grpc"},
 	"sipstack/cmd/vbgw":       {"sipstack/b2b", "sipstack/internal/clock", "sipstack/internal/shard", "sipstack/mctl", "sipstack/obs", "sipstack/resolve", "sipstack/syntax", "sipstack/transaction", "sipstack/transport", "sipstack/ua", "sipstack/internal/tlsflag", "sipstack/internal/certs", "sipstack/sdp", "sipstack/sbc", "sipstack/cdr", "sipstack/internal/adminapi", "sipstack/auth"},
-	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg", "sipstack/internal/certs", "sipstack/srtp", "sipstack/internal/rtmetrics"},
+	"sipstack/cmd/vbgw-media": {"sipstack/mediasrv", "sipstack/media", "sipstack/mctl", "sipstack/vbg", "sipstack/internal/certs", "sipstack/srtp", "sipstack/internal/rtmetrics", "sipstack/dtls"},
 	"sipstack/b2b":            {"sipstack/ua", "sipstack/sdp", "sipstack/syntax", "sipstack/internal/shard", "sipstack/mctl", "sipstack/sbc", "sipstack/cdr", "sipstack/obs"},
 	// records: obs for the masking rules only
 	"sipstack/cdr":                {"sipstack/obs"},
@@ -121,7 +121,7 @@ func TestProcessSplit(t *testing.T) {
 		}
 		return mod
 	}
-	mediaOK := map[string]bool{"sipstack/internal/rtmetrics": true, "sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true, "sipstack/stun": true,
+	mediaOK := map[string]bool{"sipstack/internal/rtmetrics": true, "sipstack/mediasrv": true, "sipstack/media": true, "sipstack/mctl": true, "sipstack/internal/certs": true, "sipstack/srtp": true, "sipstack/stun": true, "sipstack/dtls": true,
 		"sipstack/internal/wsframe": true, // framing only, no SIP (WSK-012)
 		"sipstack/vbg":              true, "sipstack/vbg/ws": true, "sipstack/vbg/grpc": true, "sipstack/vbg/pb": true}
 	for _, d := range deps("sipstack/cmd/vbgw-media") {
