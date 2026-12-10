@@ -31,3 +31,5 @@
 | IOP-003 | 같은 랩 20261209-124225: 7400 TLS 5091 레코드, SRTP 흐름 1·평문 0, Contact `;transport=tls`(기본). FreeSWITCH의 BYE가 TLS로 옴(UDP 캡처에 이 호의 SIP 0건, vbgw 로그에 BYE) | 12/09 |
 | PKG-003 | 이미지 검토 12/10(사용자 Mac Docker 29.10.1): `deploy/docker/Dockerfile` 다단계, distroless static nonroot, 사용자 65532:65532, `/bin/sh` 없음(실행 실패), `docker run --rm sipstack-<이름> -version` 세 이미지 모두 종료 0. CI `images` 작업이 같은 확인을 PR마다 한다 | 12/10 |
 | PKG-004 | 같은 빌드: OCI 라벨 source, version, revision, created, licenses(`NOASSERTION`, 라이선스 미정), title. 크기 vbgw 18.1 MB, vbgw-media 16.3 MB, sipproxy 16.5 MB(기준 30 MB) | 12/10 |
+| PKG-005 | 검토와 실행 12/10: Debian 12 컨테이너(systemd 252, 사용자 Mac Docker)에 `deploy/systemd/install.sh`로 설치, `systemd-analyze verify` 세 단위 오류 0, `systemctl enable --now vbgw-media vbgw` 뒤 두 프로세스가 `sipstack` 사용자로 뜨고 `/readyz` ready, sipsim 호 3개 성공(`rtp_silent` 0)과 `/var/lib/sipstack/cdr/cdr.jsonl` 기록, env 파일 0600 root. 함께 내리면 vbgw가 먼저 멈춤(`stop vbgw vbgw-media`; 이름 순서대로 작업이 들어가므로 반대 순서로 적으면 미디어가 먼저 멈춘다, 단위 주석) | 12/10 |
+| PKG-006 | 같은 컨테이너: `systemd-analyze security` 세 단위 모두 노출 1.4(OK). 시스템 호출 필터 위반은 EPERM으로 돌려주며, 호를 건 뒤 저널에 EPERM·panic 0 | 12/10 |
