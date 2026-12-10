@@ -44,3 +44,56 @@
 - Asterisk는 포킹된 두 번째 2xx를 스스로 정리하지 않는다. `sipproxy -fork-cleanup`(CMP-001)으로 대신한다.
 - FreeSWITCH는 `rtp_secure_media`를 그 레그에 걸지 않으면(프로파일의 `rtp-secure-media-outbound=optional` 등) `RTP/AVP`에 `a=crypto`를 붙여 제안한다. vbgw는 SDES를 `RTP/SAVP` 제안에서만 받으므로 평문 RTP로 답한다. SRTP가 필요하면 FreeSWITCH 쪽에서 나가는 레그에 `{rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80}`을 건다(12/09 랩).
 - 상담사 넘김(Replaces)은 상대 장비가 Replaces를 받아야 한다. 받지 않으면 상담사 상한 뒤 안내를 하고 끝낸다(`m4-gate.md` 4장).
+- FreeSWITCH는 기동하는 동안 REGISTER에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답한다. vbgw는 그대로 5분 기다린다(REG-018). FreeSWITCH가 준비된 뒤 vbgw를 띄우면 첫 REGISTER가 바로 200이다(12/10 랩, healthcheck).
+- 브라우저(Chrome)는 `UDP/TLS/RTP/SAVPF`로만 제안한다. `vbgw -dtls accept`(기본)와 `-ice`가 있어야 받는다. 12/10 헤드리스 Chrome 159로 echobot까지 ICE·DTLS 완료를 확인했고, 소리와 캡처는 브라우저 랩(DTL-010)에서 본다.
+
+## 4. 장비별 연동 안내 (DOC-002)
+
+아래는 랩에서 통과한 설정이다. 랩 파일은 `test/field/lab/`에 있고, 절차는 `field-test-m3.md`다. vbgw 쪽 예시 env는 `deploy/examples/`에 있다.
+
+### 4.1 Asterisk (chan_pjsip, 23.5에서 확인)
+
+| 항목 | Asterisk 쪽 | vbgw 쪽 |
+| --- | --- | --- |
+| IP 트렁크 | endpoint + aor(`contact=sip:<vbgw>:5060`) + identify(`match=<vbgw 주소>`) | `-trusted-peers <Asterisk 주소>/32`, SBC 규칙 트렁크 `"profile": "asterisk"` |
+| 등록 트렁크 | aor에 고정 contact 없이 `max_contacts=1`, auth | `-register register.json`(`deploy/examples/register`) |
+| TLS | TLS transport와 CA(랩: `up.sh`가 `LAB_SECURE=1`일 때 만드는 `protocol=tls` 설정) | `-tls-listen`, `-tls-cert`, `-tls-ca`. 인증서 SAN이 SIP 도메인과 맞아야 한다(틀리면 양쪽 모두 거부) |
+| SRTP | endpoint `media_encryption=sdes` | `-srtp optional` 또는 `required`(`deploy/examples/tls-srtp`) |
+| DTMF | `dtmf_mode=rfc4733` | 기본 그대로 |
+| 랩 설정 | `test/field/lab/asterisk/` | `LAB_M5=1`, `LAB_SECURE=1` |
+
+알려진 차이: 포킹된 두 번째 2xx를 정리하지 않는다(`sipproxy -fork-cleanup`). Outbound를 광고하지 않는다(vbgw는 Outbound 없이 등록한다). 180을 신뢰성 있게 보내지 않아 PRACK 교환은 없다.
+
+### 4.2 FreeSWITCH (mod_sofia, 1.11.3에서 확인)
+
+| 항목 | FreeSWITCH 쪽 | vbgw 쪽 |
+| --- | --- | --- |
+| IP 트렁크 | gateway 또는 dialplan `bridge sofia/gateway/vbgw/...`, ACL에 vbgw 주소 | 트렁크 `"profile": "freeswitch"`(발신번호는 PAI) |
+| 등록 트렁크 | directory 사용자와 비밀번호 | `-register register.json` |
+| TLS | TLS 프로필(5091) | `-tls-contact sips`로 `sips:` Contact도 된다(D-47) |
+| SRTP | 나가는 레그에 `{rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80}` | `-srtp optional` 이상 |
+| 기동 순서 | healthcheck(`fs_cli -x status`에 `is ready`, TLS 프로필 RUNNING) | FreeSWITCH가 준비된 뒤 띄운다 |
+| 랩 설정 | `test/field/lab/freeswitch/` | `LAB_FS=1`, `LAB_FS_CONTACT=sips` |
+
+### 4.3 Kamailio + rtpengine (SBC 앞단, 5.6.3과 10.5.3에서 확인)
+
+| 항목 | Kamailio 쪽 | vbgw 쪽 |
+| --- | --- | --- |
+| 노드 분산 | dispatcher, OPTIONS 감시(`ds_ping_interval 5`, `ds_probing_threshold 2`) | 드레인 중 OPTIONS에 503(runbook.md 2장) |
+| 다른 노드로 다시 보내기 | failure_route에서 503이면 `ds_next_dst` | 503 + Retry-After |
+| 미디어 | rtpengine `offer`/`answer`, `record-route` | Record-Route를 따라 BYE를 보낸다 |
+| 랩 설정 | `test/field/lab/` `Dockerfile.sbc` | `LAB_SBC=1` |
+
+### 4.4 브라우저 (WebRTC)
+
+| 항목 | 브라우저 쪽 | vbgw 쪽 |
+| --- | --- | --- |
+| 신호 | JsSIP 또는 SIP.js, `wss://` | `-wss-listen`, `-tls-cert`, `-ws-origins <페이지 Origin>` |
+| 미디어 | `UDP/TLS/RTP/SAVPF`, BUNDLE, rtcp-mux | `-ice`, `-dtls accept`(기본). 코덱은 PCMU·PCMA(opus 없음) |
+| 시험 페이지 | `test/webrtc/index.html` | `deploy/examples/browser` |
+
+### 4.5 새 장비를 붙일 때
+
+1. 장비 설명서에서 다섯 가지를 찾는다: 100rel, DTMF 방식, 발신번호 헤더, 세션 타이머 값, 코덱 순서.
+2. SBC 규칙 파일에 프로파일을 만든다(`operations-vbgw.md` 1-3장).
+3. 에코 호(빠른 시작), 봇 호, 상담사 브리지, 등록, TLS·SRTP 순으로 걸어 보고 1장 표에 열을 더한다.

@@ -107,3 +107,6 @@
 | 12/10 | S4-06, 08 | SRT-026 SDES 키 갱신 re-INVITE, DTL-022(동시 100개 0.02초, 한 쌍 0.35 ms, `sizing.md` M6 DTLS 절), CI reqcheck에 DTL(DTL-010만 -skip), 866/887 | `b98327b` |
 | 12/10 | S4-09 | 헤드리스 Chrome → echobot WSS 호: ICE와 DTLS 완료(`test/webrtc/README.md`). 소리·캡처·vbgw 경로는 사용자 랩 | |
 | 12/10 | S4 마무리, S5 계획 | `sizing.md` M6 DTLS 비용(한 쌍 0.35 ms, 벤치마크가 인증서를 다시 만들던 것 고침). PR #14 merge(`44a394d`). `requirements/m6.md` 13.10·13.11(PKG-001~010, DOC-001~005), 이 문서 3b장, D-58(같은 날 사용자 확정) | |
+| 12/10 | S5-01~03 | `internal/buildinfo`(`-version`, `sipstack_build_info`, 시작 로그), 이미지 셋(distroless nonroot, 16~18 MB, 재현 빌드, CI `images` 작업), systemd 단위·env·`install.sh`(Debian 12 systemd 컨테이너에서 호 3통과 CDR, 보안 점수 1.4). main lint 수정(PR #14가 CI 전에 merge됨) | `634ee7e`, `34d986f`, `92a8377`, `2ea8189` |
+| 12/10 | S5-04, 06, 07 | 예시 여섯 묶음과 스모크(20 PASS, CI 단계), `quickstart.md`, `runbook.md`(운영 문서 둘은 런북을 가리킴) | `a316b3a` |
+| 12/10 | S5-05, 07, 08 | 릴리스 워크플로(태그 실행은 `v0.6.0`에서), 노트 틀, `interop.md` 4장, `flags.md`(`-h`에서 생성, `test/flagdoc` 대조), README. CI reqcheck에 PKG·DOC(DOC-001만 -skip). 세션 도구 연결이 자주 끊겨 커밋이 묶였다 | |

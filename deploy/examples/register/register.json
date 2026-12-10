@@ -1,0 +1,14 @@
+{
+  "registrations": [
+    {
+      "name": "pbx",
+      "registrar": "sip:pbx.example.com",
+      "aor": "sip:7000@pbx.example.com",
+      "next_hop": "192.0.2.20:5060",
+      "user": "7000",
+      "password_env": "PBX_PASSWORD",
+      "expires": 600,
+      "outbound": true
+    }
+  ]
+}

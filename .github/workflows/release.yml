@@ -1,0 +1,70 @@
+# Release (PKG-008, PKG-009, D-58 ③): pushing a tag vX.Y.Z runs the
+# checks, builds linux amd64 and arm64 executables with sha256sums, pushes
+# the three images to GHCR (ghcr.io/<owner>/sipstack-<process>:X.Y.Z) and
+# makes a GitHub release whose notes are docs/releases/vX.Y.Z.md. A tag
+# without notes fails before anything is published.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: write
+  packages: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: release notes exist
+        run: test -s "docs/releases/${GITHUB_REF_NAME}.md"
+      - name: checks
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l .)"
+          go test -race -count=1 ./...
+      - name: version
+        id: v
+        run: |
+          echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(TZ=UTC0 git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)" >> "$GITHUB_OUTPUT"
+          echo "owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - name: executables
+        env:
+          LDF: -s -w -buildid= -X sipstack/internal/buildinfo.Version=${{ steps.v.outputs.version }} -X sipstack/internal/buildinfo.Commit=${{ steps.v.outputs.commit }} -X sipstack/internal/buildinfo.Date=${{ steps.v.outputs.date }}
+        run: |
+          mkdir dist
+          for arch in amd64 arm64; do
+            d="sipstack-${GITHUB_REF_NAME}-linux-${arch}"
+            mkdir -p "build/$d"
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "$LDF" -o "build/$d/" ./cmd/vbgw ./cmd/vbgw-media ./cmd/sipproxy ./cmd/echobot
+            cp -r deploy/systemd deploy/examples "build/$d/"
+            cp "docs/releases/${GITHUB_REF_NAME}.md" "build/$d/RELEASE-NOTES.md"
+            tar -C build -czf "dist/$d.tar.gz" "$d"
+          done
+          ./build/sipstack-${GITHUB_REF_NAME}-linux-amd64/vbgw -version
+          (cd dist && sha256sum *.tar.gz > sha256sums.txt)
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: images
+        run: |
+          for t in vbgw vbgw-media sipproxy; do
+            img="ghcr.io/${{ steps.v.outputs.owner }}/sipstack-$t"
+            docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile --target "$t" \
+              --build-arg VERSION=${{ steps.v.outputs.version }} --build-arg COMMIT=${{ steps.v.outputs.commit }} --build-arg DATE=${{ steps.v.outputs.date }} \
+              -t "$img:${GITHUB_REF_NAME#v}" -t "$img:latest" --push .
+          done
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "sipstack ${GITHUB_REF_NAME}" --notes-file "docs/releases/${GITHUB_REF_NAME}.md" --verify-tag
