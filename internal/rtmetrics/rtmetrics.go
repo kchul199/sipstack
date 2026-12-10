@@ -34,7 +34,25 @@ func Collect(emit func(name, kind, help string, value float64, labels ...string)
 		}
 		emit(n.name, n.kind, n.help, v)
 	}
-	if fds, err := os.ReadDir("/proc/self/fd"); err == nil { // Linux; elsewhere the series is left out
-		emit("process_open_fds", "gauge", "open file descriptors", float64(len(fds)-1)) // less the one ReadDir holds
+	if n, ok := openFDs(); ok {
+		emit("process_open_fds", "gauge", "open file descriptors", float64(n))
 	}
+}
+
+// openFDs counts this process's open descriptors: Linux lists them in
+// /proc/self/fd, macOS and the BSDs in /dev/fd; elsewhere ok is false. Names
+// only: a stat of each entry fails on macOS for a descriptor closed meanwhile.
+func openFDs() (int, bool) {
+	for _, dir := range []string{"/proc/self/fd", "/dev/fd"} {
+		d, err := os.Open(dir)
+		if err != nil {
+			continue
+		}
+		names, err := d.Readdirnames(-1)
+		d.Close()
+		if err == nil {
+			return len(names) - 1, true // less the one we held for reading
+		}
+	}
+	return 0, false
 }

@@ -7,7 +7,7 @@ import (
 )
 
 // The runtime series are there with sane values; a file we open shows in
-// process_open_fds (SOK-009).
+// process_open_fds (SOK-009) on Linux and macOS.
 // req: SOK-009
 func TestCollect(t *testing.T) {
 	read := func() map[string]float64 {
@@ -20,7 +20,7 @@ func TestCollect(t *testing.T) {
 	if m["go_goroutines"] < 1 || m["go_heap_live_bytes"] <= 0 || m["go_gc_cycles_total"] < 1 {
 		t.Fatalf("%v", m)
 	}
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return
 	}
 	before := m["process_open_fds"]
