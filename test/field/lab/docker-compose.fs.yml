@@ -64,6 +64,8 @@ services:
         condition: service_started
       asterisk:
         condition: service_healthy
+      sniffer:
+        condition: service_healthy
     volumes:
       - ./certs:/certs:ro
       - ./fs:/lab:ro
@@ -95,6 +97,16 @@ services:
       - -sbc-rules=/lab/sbc.json
 
   sniffer:
+    # capture before vbgw starts: its first REGISTER (401, then 200) is IOP-002's evidence, and since
+    # vbgw waits for FreeSWITCH it registers at once (12/10). tcpdump -w writes the file header on open.
+    depends_on: !override
+      asterisk:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /evidence/capture.pcap"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
     command:
       - tcpdump
       - -i
