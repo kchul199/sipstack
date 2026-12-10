@@ -87,6 +87,14 @@ jobs:
           python3 test/smoke/ws.py
           python3 test/smoke/vbgw_bot_tls.py
           python3 test/smoke/srtp.py
+      - name: example bundles smoke (deploy/examples start as written, PKG-007)
+        run: |
+          go build -o vbgw ./cmd/vbgw
+          go build -o vbgw-media ./cmd/vbgw-media
+          go build -o botengine ./test/botengine/cmd/botengine
+          go build -o mkcert ./tools/mkcert
+          go build -o sipsim ./tools/sipsim
+          python3 test/smoke/examples.py
   images:
     runs-on: ubuntu-latest
     steps:

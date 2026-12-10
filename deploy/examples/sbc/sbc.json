@@ -1,0 +1,17 @@
+{
+  "trunks": [
+    {
+      "name": "pbx",
+      "sources": [
+        "192.0.2.20/32"
+      ],
+      "profile": "asterisk",
+      "max_calls": 200,
+      "cps": 20,
+      "codecs": [
+        "PCMU",
+        "PCMA"
+      ]
+    }
+  ]
+}
