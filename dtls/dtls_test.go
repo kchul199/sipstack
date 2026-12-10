@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -462,6 +463,39 @@ func TestCertificate(t *testing.T) {
 	k := SRTPKeys{Local: []byte("secret")}
 	if strings.Contains(k.String(), "secret") {
 		t.Fatal("keys in String")
+	}
+}
+
+// 100 handshakes at once finish within a second (DTL-022: on 2 cores;
+// this host may have more, the race detector makes it slower).
+// req: DTL-022
+func TestConcurrentHandshakes(t *testing.T) {
+	cc, sc := mustCert(t), mustCert(t)
+	start := time.Now()
+	var wg sync.WaitGroup
+	fail := make(chan string, 100)
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p := newPair(t, Config{Cert: cc}, Config{Cert: sc})
+			p.run(5 * time.Second)
+			if !p.c.Done() || !p.s.Done() {
+				fail <- "not done"
+			}
+		}()
+	}
+	wg.Wait()
+	close(fail)
+	if msg, bad := <-fail; bad {
+		t.Fatal(msg)
+	}
+	limit := time.Second
+	if raceOn {
+		limit = 10 * time.Second
+	}
+	if d := time.Since(start); d > limit {
+		t.Fatalf("100 handshakes took %v", d)
 	}
 }
 

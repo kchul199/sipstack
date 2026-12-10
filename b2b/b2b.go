@@ -108,6 +108,7 @@ type LegStats struct {
 	BFailed4xx, BFailed5xx, BFailed6xx     atomic.Uint64
 	BNoAnswer, RingTimeouts                atomic.Uint64 // 408: no response, or rang too long
 	Orphans, Replaced, MediaLost, BotCalls atomic.Uint64
+	Rekeys, RekeyFailed                    atomic.Uint64 // SDES re-keying re-INVITEs sent and refused (SRT-026)
 	DTLSFailed                             atomic.Uint64 // calls ended for a failed or closed DTLS association (DTL-009)
 	InfoDigits, InfoDigitsSent             atomic.Uint64 // DTMF in INFO (CMP-004)
 	// graceful stop (drain.go)
@@ -129,6 +130,7 @@ type state struct {
 	capsA      sdp.Caps
 	capsB      sdp.Caps
 	offerA     *sdp.Session
+	rekeying   bool // a re-keying re-INVITE is out (SRT-026)
 	rang       bool
 	echo       bool
 	bot        bool     // the bot answers A

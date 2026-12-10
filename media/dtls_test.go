@@ -208,3 +208,21 @@ func TestSessionDTLSOtherPath(t *testing.T) {
 		t.Fatal("other first byte")
 	}
 }
+
+// A key warning asks signalling to re-key an SDES leg, not a DTLS one
+// (SRT-026: DTLS keys outlive no call).
+// req: SRT-026
+func TestKeyWarnAsksForRekey(t *testing.T) {
+	n := 0
+	_, pa := peer(t)
+	s := newSess(t, pool(t, 1), pa, func(c *Config) { c.OnKeyWarn = func() { n++ } })
+	s.keyWarn()
+	if n != 1 || s.Stats.SRTPKeyWarn.Load() != 1 {
+		t.Fatal("SDES leg not re-keyed")
+	}
+	s.SetDTLS(&DTLSConfig{Role: dtls.Server, Cert: dtlsCert(t)})
+	s.keyWarn()
+	if n != 1 || s.Stats.SRTPKeyWarn.Load() != 2 {
+		t.Fatal("DTLS leg asked for a re-key")
+	}
+}

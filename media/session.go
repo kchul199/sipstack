@@ -145,6 +145,11 @@ type Config struct {
 	// Tick, so the listener's time axis keeps going (vbgw-protocol.md 3장).
 	// Only without a jitter buffer.
 	FillGaps bool
+	// OnKeyWarn runs when an SDES master key of the leg reaches 90 % of its
+	// limit (SRT-008), so signalling can re-key it with a re-INVITE
+	// (SRT-026). Not for DTLS-SRTP legs, whose keys outlive no call. It runs
+	// on a media goroutine and must not block.
+	OnKeyWarn func()
 	// Rand returns a number in [0,1) for the report interval; default math/rand.
 	Rand func() float64
 }

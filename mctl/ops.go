@@ -32,7 +32,8 @@ const (
 	EvBotTransfer = "bot_transfer"
 	EvBotHangup   = "bot_hangup"
 	EvBotLost     = "bot_lost"
-	EvDTLSFailed  = "dtls_failed" // the leg's DTLS association failed or the peer closed it (DTL-009, DTL-015)
+	EvKeyWarn     = "srtp_key_warn" // an SDES key of the leg is near its limit: re-key it (SRT-026)
+	EvDTLSFailed  = "dtls_failed"   // the leg's DTLS association failed or the peer closed it (DTL-009, DTL-015)
 )
 
 // AllocResult is the answer to alloc.

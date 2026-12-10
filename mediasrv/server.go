@@ -452,6 +452,9 @@ func (s *Server) alloc(c *mctl.Conn, id string, ep uint64) (any, *mctl.Error) {
 		},
 		OnRxTimeout: func() {
 			_ = x.conn.Load().Event(mctl.EvRxSilence, x.id, nil)
+		},
+		OnKeyWarn: func() {
+			_ = x.conn.Load().Event(mctl.EvKeyWarn, x.id, nil)
 		}})
 	if err != nil {
 		s.mu.Lock()

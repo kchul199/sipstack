@@ -46,7 +46,7 @@ func peerHandshake(t *testing.T, pc *net.UDPConn, to *net.UDPAddr, cert *dtls.Ce
 	return c, nil
 }
 
-// req: DTL-011, DTL-018
+// req: DTL-011, DTL-016, DTL-018
 func TestDTLSLegOverMctl(t *testing.T) {
 	cert, err := dtls.NewCertificate(time.Hour)
 	if err != nil {

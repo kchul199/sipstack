@@ -36,6 +36,8 @@ func (b *B2B) OnMediaEvent(callID, mid, op string, a json.RawMessage) {
 		}
 		st.endReason, st.cause = "media_error", cdr.BotLost
 		b.hangupBoth(st, "bot lost")
+	case mctl.EvKeyWarn: // SRT-026
+		b.rekey(st, mid)
 	case mctl.EvDTLSFailed: // DTL-009, DTL-015: the leg cannot carry media
 		b.dtlsFailed(st, mid, a)
 	case mctl.EvBotTransfer:

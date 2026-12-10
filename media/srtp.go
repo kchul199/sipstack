@@ -71,7 +71,7 @@ func (s *Session) SetSRTP(k *SRTPKeys) error {
 	if old != nil && old.keys.equal(*k) {
 		return nil
 	}
-	x, err := newSec(*k, func() { s.Stats.SRTPKeyWarn.Add(1) })
+	x, err := newSec(*k, s.keyWarn)
 	if err != nil {
 		return err
 	}
@@ -85,6 +85,15 @@ func (s *Session) SetSRTP(k *SRTPKeys) error {
 	}
 	s.sec.Store(x)
 	return nil
+}
+
+// keyWarn counts a key reaching 90 % of its limit and, on an SDES leg,
+// asks for new keys (SRT-026).
+func (s *Session) keyWarn() {
+	s.Stats.SRTPKeyWarn.Add(1)
+	if s.dt.Load() == nil && s.cfg.OnKeyWarn != nil {
+		s.cfg.OnKeyWarn()
+	}
 }
 
 // SRTP reports whether the session encrypts.
