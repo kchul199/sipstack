@@ -33,12 +33,11 @@ type pair struct {
 }
 
 func newPair(t testing.TB, cc, sc Config) *pair {
-	cert1, cert2 := mustCert(t), mustCert(t)
 	if cc.Cert == nil {
-		cc.Cert = cert1
+		cc.Cert = mustCert(t)
 	}
 	if sc.Cert == nil {
-		sc.Cert = cert2
+		sc.Cert = mustCert(t)
 	}
 	if cc.PeerFingerprints == nil {
 		cc.PeerFingerprints = []Fingerprint{sc.Cert.Fingerprint()}

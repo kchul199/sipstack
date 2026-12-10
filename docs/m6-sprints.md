@@ -86,5 +86,5 @@
 | 12/10 | S4-02~04, 07 | `dtls` 패키지: DTLS 1.2(ECDHE-ECDSA-AES128-GCM, X25519·P-256), 양쪽 역할, 비행 재전송, 조각·재조립과 상한, HelloVerifyRequest 쿠키, use_srtp, EMS, 재협상 거부, close_notify, 재생 창, exporter 키. OpenSSL 3 `s_server`·`s_client`와 양쪽 역할 교차 확인(키 일치, 변이 확인), TLS 1.2 PRF 벡터, 퍼저 3개 야간 CI | `cd00e42` |
 | 12/10 | S4-05 | 미디어 세션 DTLS(경로 확정 뒤 시작, 완료 전 미디어 막음, 시간 제한, 동시 핸드셰이크 상한), mctl 지문·역할·`dtls_failed`, `vbgw-media -dtls-timeout`·`-dtls-max-handshakes`, 지표 `vbgw_media_dtls_*` | `985d1cf` |
 | 12/10 | S4-01, 05 | SDP SAVPF 응답(Chrome 159 실제 제안으로 시험), b2b DTLS 레그와 실패 BYE(Reason 488, CDR media_lost), `vbgw -dtls`, echobot `-dtls`와 ICE-lite | `9cc903d` |
-| 12/10 | S4-06, 08 | SRT-026 SDES 키 갱신 re-INVITE, DTL-022(동시 100개 0.02초, 2 CPU에서 한 쌍 0.56 ms), CI reqcheck에 DTL(DTL-010만 -skip), 866/887 | `b98327b` |
+| 12/10 | S4-06, 08 | SRT-026 SDES 키 갱신 re-INVITE, DTL-022(동시 100개 0.02초, 한 쌍 0.35 ms, `sizing.md` M6 DTLS 절), CI reqcheck에 DTL(DTL-010만 -skip), 866/887 | `b98327b` |
 | 12/10 | S4-09 | 헤드리스 Chrome → echobot WSS 호: ICE와 DTLS 완료(`test/webrtc/README.md`). 소리·캡처·vbgw 경로는 사용자 랩 | |
