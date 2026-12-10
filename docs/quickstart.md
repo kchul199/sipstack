@@ -2,6 +2,8 @@
 
 새 Linux 서버에 vbgw와 vbgw-media를 띄우고, 소프트폰으로 에코 호를 한 통 건다. 봇과 상담사 연결은 그다음 단계다(D-58 ④). 운영 중의 일은 [runbook.md](runbook.md), 플래그는 [flags.md](flags.md)에 있다.
 
+처음 해 보는 사람은 시작하기 전에 [quickstart-record.md](quickstart-record.md)를 열어 두고, 단계마다 시각과 막힌 곳을 적는다(DOC-001).
+
 ## 0. 준비 (5분)
 
 | 필요한 것 | 내용 |
@@ -50,7 +52,7 @@ sudo deploy/systemd/install.sh bin
 
 ```
 sudo systemctl enable --now vbgw-media vbgw
-journalctl -u vbgw -u vbgw-media -f      # 첫 줄에 버전이 나온다
+journalctl -u vbgw -u vbgw-media -f      # systemd의 Starting 줄 다음, 첫 JSON 줄에 버전이 나온다
 ```
 
 내릴 때는 `sudo systemctl stop vbgw vbgw-media` 순서로 적는다. 시그널링이 먼저 멈춰야 진행 중인 호가 안내를 듣고 끝난다.
