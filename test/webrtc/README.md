@@ -2,7 +2,11 @@
 
 `index.html`은 JsSIP로 echobot이나 vbgw에 WebSocket으로 INVITE를 보내는 시험 페이지다(D-22: 시험 도구이며 제품에 들어가지 않는다).
 
-## 지금 상태 (2026-12-09, D-56)
+## 지금 상태 (2026-12-10, M6 S4)
+
+DTLS-SRTP가 들어왔다(`vbgw -dtls accept`, echobot `-dtls accept`가 기본). 12/10 이 Mac에서 헤드리스 Chrome 159로 echobot에 `#url=wss://127.0.0.1:5295&target=sip:echo@127.0.0.1&auto=10&tone=1`로 걸었다. 페이지 로그는 `sending INVITE`, `progress 180`, `accepted 200`, `confirmed`, `ice connected`, `peer connection connected`(DTLS 완료), `ended` 순서였다. 소리 확인과 캡처(DTL-010)와 vbgw 봇 경로는 사용자 랩에서 한다.
+
+## 이전 상태 (2026-12-09, D-56)
 
 브라우저(Chrome)는 음성을 `UDP/TLS/RTP/SAVPF`(DTLS-SRTP)로만 제안한다. 우리는 `RTP/AVP`와 `RTP/SAVP`만 받으므로 echobot과 vbgw는 **488**로 거절한다. vbgw 로그의 원인은 `sdp: media protocol UDP/TLS/RTP/SAVPF not supported`다. WSS 신호(INVITE, 100, 180, 488, ACK)까지는 오간다.
 

@@ -83,3 +83,8 @@
 | 12/10 | 정리 | `TestTCP_PerSourceLimit`: 127.0.0.2가 없는 호스트(macOS)에서는 다른 출발지 단계만 건너뛰고 출발지별 상한은 그대로 본다. Mac `go test -race ./...` 34/34, Linux 컨테이너에서 건너뛰지 않는 경로도 통과 | |
 | 12/10 | 소크 | 1시간 짧은 소크(Mac, 350호, 5 CPS, `soak.md` 6장): 호 10,500 성공, SOK-003·005·006 통과, SOK-004 힙 기울기 vbgw 4.99 %/시간·vbgw-media 1.03 %/시간으로 넘음(부하 뒤 힙은 풀림). `test/perf/soakwatch.sh`. M5 게이트 통과(`m5-gate.md`, 사용자 승인) | |
 | 12/10 | S4 계획 | `requirements/m6.md` 13.9(DTL-001~023, M5 12.9에서 옮김), 이 문서 3a장, D-57(같은 날 사용자 확정) | |
+| 12/10 | S4-02~04, 07 | `dtls` 패키지: DTLS 1.2(ECDHE-ECDSA-AES128-GCM, X25519·P-256), 양쪽 역할, 비행 재전송, 조각·재조립과 상한, HelloVerifyRequest 쿠키, use_srtp, EMS, 재협상 거부, close_notify, 재생 창, exporter 키. OpenSSL 3 `s_server`·`s_client`와 양쪽 역할 교차 확인(키 일치, 변이 확인), TLS 1.2 PRF 벡터, 퍼저 3개 야간 CI | `cd00e42` |
+| 12/10 | S4-05 | 미디어 세션 DTLS(경로 확정 뒤 시작, 완료 전 미디어 막음, 시간 제한, 동시 핸드셰이크 상한), mctl 지문·역할·`dtls_failed`, `vbgw-media -dtls-timeout`·`-dtls-max-handshakes`, 지표 `vbgw_media_dtls_*` | `985d1cf` |
+| 12/10 | S4-01, 05 | SDP SAVPF 응답(Chrome 159 실제 제안으로 시험), b2b DTLS 레그와 실패 BYE(Reason 488, CDR media_lost), `vbgw -dtls`, echobot `-dtls`와 ICE-lite | `9cc903d` |
+| 12/10 | S4-06, 08 | SRT-026 SDES 키 갱신 re-INVITE, DTL-022(동시 100개 0.02초, 2 CPU에서 한 쌍 0.56 ms), CI reqcheck에 DTL(DTL-010만 -skip), 866/887 | `b98327b` |
+| 12/10 | S4-09 | 헤드리스 Chrome → echobot WSS 호: ICE와 DTLS 완료(`test/webrtc/README.md`). 소리·캡처·vbgw 경로는 사용자 랩 | |
