@@ -122,6 +122,9 @@ jobs:
       - run: go test ./vbg/grpc -run xxx -fuzz FuzzGRPCFrame -fuzztime 3m
       - run: go test ./transport -run xxx -fuzz FuzzStreamFraming -fuzztime 3m
       - run: go test ./srtp -run xxx -fuzz FuzzSRTPUnprotect -fuzztime 3m
+      - run: go test ./dtls -run xxx -fuzz '^FuzzRecords$' -fuzztime 3m
+      - run: go test ./dtls -run xxx -fuzz '^FuzzHandshake$' -fuzztime 5m
+      - run: go test ./dtls -run xxx -fuzz '^FuzzExtensions$' -fuzztime 3m
       - run: go test ./sbc -run xxx -fuzz FuzzSBCRules -fuzztime 3m
       - run: go test ./internal/wsframe -run xxx -fuzz FuzzWSServerRead -fuzztime 3m
       - run: go test ./stun -run xxx -fuzz FuzzSTUN -fuzztime 5m
