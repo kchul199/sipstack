@@ -88,7 +88,7 @@ var exit = os.Exit
 // Exit prints the version line to w and exits 0 when asked (PKG-001).
 func Exit(asked bool, name string, w io.Writer) {
 	if asked {
-		fmt.Fprintln(w, Line(name))
+		_, _ = fmt.Fprintln(w, Line(name)) // stdout of a process about to exit
 		exit(0)
 	}
 }
