@@ -256,6 +256,26 @@ func (c *call) applySecure() {
 	}})
 }
 
+// dtlsCertFor is the process's DTLS certificate for -dtls accept, nil for
+// off (DTL-001, DTL-008: one per process, the key stays here). Another value
+// exits with code 2.
+func dtlsCertFor(mode string) *dtls.Certificate {
+	switch mode {
+	case "off":
+		return nil
+	case "accept":
+		c, err := dtls.NewCertificate(30 * 24 * time.Hour)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "dtls certificate:", err)
+			os.Exit(1)
+		}
+		return c
+	}
+	fmt.Fprintln(os.Stderr, "-dtls: accept or off")
+	os.Exit(2)
+	return nil
+}
+
 func (t *echoApp) OnInvite(c *ua.Call) {
 	if off, err := c.Offer(); err == nil && off != nil && bot.CheckOffer(off) != nil {
 		t.rejected.Add(1)
@@ -457,18 +477,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "need 1024 <= -rtp-min < -rtp-max <= 65535")
 		os.Exit(2)
 	}
-	var dtlsCert *dtls.Certificate
-	switch *dtlsMode {
-	case "off":
-	case "accept":
-		if dtlsCert, err = dtls.NewCertificate(30 * 24 * time.Hour); err != nil { // one per process (DTL-008); the key stays here
-			fmt.Fprintln(os.Stderr, "dtls certificate:", err)
-			os.Exit(1)
-		}
-	default:
-		fmt.Fprintln(os.Stderr, "-dtls: accept or off")
-		os.Exit(2)
-	}
+	dtlsCert := dtlsCertFor(*dtlsMode)
 	checkFDs(*rtpMax - *rtpMin + 1)
 	pool := &media.PortPool{Min: *rtpMin, Max: *rtpMax, IP: mip}
 	thePool = pool

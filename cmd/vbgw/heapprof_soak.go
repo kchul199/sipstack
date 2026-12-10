@@ -27,7 +27,7 @@ func init() {
 		for i := 0; ; i++ {
 			time.Sleep(every)
 			runtime.GC()
-			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("heap-%03d.pb.gz", i)))
+			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("heap-%03d.pb.gz", i))) // #nosec G304 -- the operator names the directory (soak investigation build only)
 			if err != nil {
 				continue
 			}
