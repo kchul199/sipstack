@@ -47,7 +47,7 @@
    SBC 랩(`evidence/20261209-153927`) 2차 호가 시작될 때 echobot 송신 큐가 프레임 1,104개를 버렸다(`tx_dropped`). 통화 시작 때 받은 RTP가 몰린 것으로 보이며 판정은 모두 PASS였다. 다시 나오면 몰린 쪽(소프트폰, rtpengine)을 캡처로 본다.
 5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
 6. **COD-008**: ITU-T G.722 시험 벡터를 구하면 비트 단위로 맞춘다. 지금은 왕복 SNR로만 확인했다.
-7. **M6 S4 (DTLS-SRTP)**: 12/10 요구사항(`requirements/m6.md` 13.9)과 작업표(`m6-sprints.md` 3a장)를 썼다. D-57 결정을 받은 뒤(또는 임시 적용으로) S4-02 레코드 계층부터 시작한다.
+7. **M6 S4 (DTLS-SRTP)**: 12/10 요구사항(`requirements/m6.md` 13.9)과 작업표(`m6-sprints.md` 3a장)를 썼다. D-57 확정(12/10). 다음은 S4-02 레코드 계층부터 시작한다.
 
 ## 막힌 것
 
@@ -57,7 +57,6 @@
 
 ## 사용자 결정 대기
 
-- D-57: DTLS-SRTP 세부 여섯 가지(기본 정책, rtcp-mux, EMS, 인증서 수명, 실패 CDR, SRTP 프로파일). `decisions.md`.
 
 
 - D-51: 팀이 붙일 상용 교환기·SBC 이름(오면 F4 프로파일을 문서로 만든다).
