@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"sipstack/internal/buildinfo"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -129,7 +130,10 @@ func main() {
 	admF.Register(flag.CommandLine)
 	var wsF tlsflag.WSFlags
 	wsF.RegisterWS(flag.CommandLine)
+	showVersion := buildinfo.Flag(flag.CommandLine) // PKG-001
 	flag.Parse()
+	buildinfo.Exit(*showVersion, "vbgw", os.Stdout)
+	say("%s", buildinfo.Line("vbgw")) // PKG-002: the first line of the log
 	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
 	// taken and dropped (the watchers that reload add their own channel;
 	// service review V3)

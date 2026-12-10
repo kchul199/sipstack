@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"sipstack/internal/buildinfo"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -105,7 +106,10 @@ func main() {
 	tlsF.Register(flag.CommandLine)
 	var admF adminapi.Flags
 	admF.Register(flag.CommandLine)
+	showVersion := buildinfo.Flag(flag.CommandLine) // PKG-001
 	flag.Parse()
+	buildinfo.Exit(*showVersion, "sipproxy", os.Stdout)
+	say("%s", buildinfo.Line("sipproxy")) // PKG-002: the first line of the log
 	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
 	// taken and dropped (the watchers that reload add their own channel;
 	// service review V3)

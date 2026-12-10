@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sipstack/internal/buildinfo"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -433,7 +434,10 @@ func main() {
 	tlsF.Register(flag.CommandLine)
 	var wsF tlsflag.WSFlags
 	wsF.RegisterWS(flag.CommandLine)
+	showVersion := buildinfo.Flag(flag.CommandLine) // PKG-001
 	flag.Parse()
+	buildinfo.Exit(*showVersion, "echobot", os.Stdout)
+	fmt.Fprintln(os.Stderr, buildinfo.Line("echobot")) // PKG-002
 
 	var lg *slog.Logger
 	var dumper *obs.Dumper

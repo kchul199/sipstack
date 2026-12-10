@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"sipstack/internal/buildinfo"
 	"strings"
 	"syscall"
 	"time"
@@ -53,7 +54,10 @@ func main() {
 	dtlsTimeout := flag.Duration("dtls-timeout", 10*time.Second, "longest DTLS handshake of a DTLS-SRTP leg; past it the leg ends (DTL-009)")
 	dtlsMax := flag.Int("dtls-max-handshakes", 200, "DTLS handshakes in progress at most; more wait for a slot (DTL-021)")
 	drain := flag.Duration("drain", 6*time.Minute, "on SIGTERM: refuse new calls (vbgw uses another media process) and wait this long for calls to end (0: stop at once). Longer than vbgw's -drain-agent plus the farewell, so a node stopped as a whole still plays it (service review V1)")
+	showVersion := buildinfo.Flag(flag.CommandLine) // PKG-001
 	flag.Parse()
+	buildinfo.Exit(*showVersion, "vbgw-media", os.Stdout)
+	say("%s", buildinfo.Line("vbgw-media")) // PKG-002: the first line of the log
 	// SIGHUP means "reload" here, never "exit": with nothing to reload it is
 	// taken and dropped (the watchers that reload add their own channel;
 	// service review V3)
@@ -300,6 +304,9 @@ func mediaMetrics(srv *mediasrv.Server) string {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", name, help, name, kind, name, val)
 	}
 	rtmetrics.Collect(func(name, kind, help string, v float64, _ ...string) { put(name, kind, help, v) }) // SOK-009
+	buildinfo.Collect(func(name, kind, help string, _ float64, l ...string) {                             // PKG-002
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s{%s=%q,%s=%q,%s=%q} 1\n", name, help, name, kind, name, l[0], l[1], l[2], l[3], l[4], l[5])
+	})
 	put("vbgw_media_calls", "gauge", "legs held", float64(srv.Calls()))
 	put("vbgw_media_ports_in_use", "gauge", "RTP ports leased (SOK-002)", float64(srv.PortsInUse()))
 	put("vbgw_bot_sessions", "gauge", "bot engine sessions open (SOK-002)", float64(v.Live.Load()))
