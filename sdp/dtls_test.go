@@ -168,3 +168,73 @@ func drop(m *Media, name string) {
 	}
 	m.Attrs = out
 }
+
+// Our re-offer of an agreed DTLS-SRTP stream: same protocol, fingerprint,
+// mid and BUNDLE group, setup actpass, no a=crypto (RFC 8842 §5.5); a plain
+// stream is left alone.
+// req: DTL-016, DTL-018
+func TestKeepDTLS(t *testing.T) {
+	ans, err := Answer(chromeOffer(t), dtlsCaps(), 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := caps()
+	c.SRTP, c.SRTPKey = SRTPRequired, make([]byte, SRTPKeyLen)
+	c.Dir = SendOnly
+	re := NewOffer(c, 1, 2)
+	if !KeepDTLS(re, ans) {
+		t.Fatal("not kept")
+	}
+	m := &re.Media[0]
+	if m.Proto != "UDP/TLS/RTP/SAVPF" || !m.RTCPMux() {
+		t.Fatalf("proto %q", m.Proto)
+	}
+	for name, want := range map[string]string{"fingerprint": ourFP, "setup": "actpass", "mid": "0"} {
+		if v, _ := m.attr(name); v != want {
+			t.Errorf("a=%s %q, want %q", name, v, want)
+		}
+	}
+	if _, ok := m.attr("crypto"); ok {
+		t.Error("a=crypto left")
+	}
+	if !strings.Contains(string(re.Bytes()), "a=group:BUNDLE 0") {
+		t.Errorf("no BUNDLE:\n%s", re.Bytes())
+	}
+	plain := NewOffer(caps(), 1, 1)
+	if KeepDTLS(NewOffer(caps(), 1, 2), plain) {
+		t.Error("plain stream changed")
+	}
+}
+
+// After our actpass re-offer the answer's role decides ours; an actpass
+// re-offer from the peer is then answered with that role, not flipped
+// (RFC 8842 §5.3, RFC 4145 §4).
+// req: DTL-003, DTL-016
+func TestKeepRole(t *testing.T) {
+	first, err := Answer(chromeOffer(t), dtlsCaps(), 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := NewOffer(caps(), 1, 2)
+	KeepDTLS(re, first)
+	peer := strings.Replace(string(chromeOffer(t).Bytes()), "a=setup:actpass", "a=setup:active", 1) // the browser takes the client role
+	pa, err := Parse([]byte(peer), Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok := DTLSOf(re, pa)
+	if !ok || d.Setup != "passive" {
+		t.Fatalf("role after our re-offer %+v %v", d, ok)
+	}
+	// the browser re-offers actpass: we stay passive
+	ans, err := Answer(chromeOffer(t), dtlsCaps().KeepRole(re, pa), 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := ans.Media[0].attr("setup"); v != "passive" {
+		t.Fatalf("setup %q, want passive", v)
+	}
+	if c := dtlsCaps().KeepRole(nil, nil); c.DTLS.Role != "" {
+		t.Error("role without a pair")
+	}
+}

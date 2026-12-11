@@ -68,7 +68,8 @@ type echoApp struct {
 	transfer  string // -transfer target, "" off
 	log       *slog.Logger
 	rxTimeout time.Duration // silent peer: 0 = bot default (30 s), negative = off
-	rxEnded   atomic.Uint64
+	rxEnded   atomic.Uint64 // calls ended for a silent peer
+	dtlsEnded atomic.Uint64 // calls ended for a failed or closed DTLS association (design review D2)
 	live      map[*ua.Dialog]*call
 	out       map[*ua.Dialog]*ua.OutCall // dialogs of -call calls: ended with OutCall.Hangup
 	ok, bye   atomic.Uint64
@@ -126,9 +127,13 @@ func (t *echoApp) newCall() (*call, error) {
 
 // onSilent runs on the media goroutine: the peer has sent nothing for too long,
 // so the call is ended with a BYE from the call's own shard (service review V1).
-func (t *echoApp) onSilent(c *call) {
+func (t *echoApp) onSilent(c *call) { t.hangup(c, false) }
+
+// hangup ends c with a BYE from the call's own shard and counts why: a
+// silent peer, or a failed DTLS association.
+func (t *echoApp) hangup(c *call, dtlsFailed bool) {
 	if o := c.owner.Load(); o != nil && o != t {
-		o.onSilent(c)
+		o.hangup(c, dtlsFailed)
 		return
 	}
 	id, _ := c.id.Load().(string)
@@ -138,7 +143,11 @@ func (t *echoApp) onSilent(c *call) {
 	_ = theStack.Post(id, func() {
 		for d, m := range t.live {
 			if m == c {
-				t.rxEnded.Add(1)
+				if dtlsFailed {
+					t.dtlsEnded.Add(1)
+				} else {
+					t.rxEnded.Add(1)
+				}
 				if oc := t.out[d]; oc != nil { // our own call: BYE through the UAC
 					_ = oc.Hangup()
 					return
@@ -252,7 +261,7 @@ func (c *call) applySecure() {
 	c.audio.S.SetDTLS(&media.DTLSConfig{Role: role, Cert: t.dtlsCert, Fingerprints: fps, OnDone: func(err error) {
 		if err != nil {
 			t.log.Info("dtls ended", "result", dtls.Result(err))
-			t.onSilent(c)
+			t.hangup(c, true)
 		}
 	}})
 }
@@ -598,13 +607,15 @@ func hangupAll(st *transaction.Stack, tus []*tu, wait time.Duration) int {
 }
 
 func emit(tp *transport.UDP, st *transaction.Stack, tus []*tu) {
-	var rtx, ackn, unm, atmo, dlg, okc, rej, nop, cpai, cfrm uint64
+	var rtx, ackn, unm, atmo, dlg, okc, rej, nop, cpai, cfrm, rxe, dte uint64
 	for _, x := range tus {
 		cpai += x.app.callerPAI.Load()
 		cfrm += x.app.callerFrm.Load()
 		okc += x.app.ok.Load()
 		rej += x.app.rejected.Load()
 		nop += x.app.noPorts.Load()
+		rxe += x.app.rxEnded.Load()
+		dte += x.app.dtlsEnded.Load()
 		rtx += x.UAS.Retransmits.Load()
 		ackn += x.UAS.Confirmed.Load()
 		unm += x.UAS.Unmatched.Load()
@@ -619,7 +630,7 @@ func emit(tp *transport.UDP, st *transaction.Stack, tus []*tu) {
 		"parse_err": tp.Stats.ParseErrors.Load(), "unrouted": st.Unrouted.Load(), "unidentified": st.Unidentified.Load(),
 		"limited": st.Limited(), "panics": st.Panics.Load(), "queues": st.QueueLens(),
 		"answered": okc, "rejected": rej, "no_ports": nop, "ports_used": thePool.InUse(), "rtx": rtx, "acks": ackn, "ack_unmatched": unm, "ack_timeouts": atmo, "dialogs": dlg, "strays": st.Strays(), "rate_limited": st.RateLimited.Load(), "absorbed": st.Absorbed(), "heap_mb": ms.HeapAlloc >> 20, "goroutines": runtime.NumGoroutine(),
-		"caller_pai": cpai, "caller_from": cfrm, "pai_ignored": ua.PAIIgnored.Load(),
+		"caller_pai": cpai, "caller_from": cfrm, "rx_ended": rxe, "dtls_ended": dte, "pai_ignored": ua.PAIIgnored.Load(),
 		"tx_dropped": mediaTotals.TxDropped.Load(), // frames our send queue refused (ended calls)
 	}
 	if theResolver != nil {

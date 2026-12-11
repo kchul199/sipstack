@@ -541,7 +541,7 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 	return func(emit func(name, kind, help string, value float64, labels ...string)) {
 		var legs, calls int
 		var pairs, refused uint64
-		var ls [20]uint64
+		var ls [23]uint64
 		for _, t := range tus {
 			legs += t.b.Table.Len()
 			calls += t.b.Table.Calls()
@@ -551,7 +551,8 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 			for i, v := range []uint64{x.BAttempts.Load(), x.BAnswered.Load(), x.BFailed4xx.Load(), x.BFailed5xx.Load(), x.BFailed6xx.Load(),
 				x.BNoAnswer.Load(), x.RingTimeouts.Load(), x.Orphans.Load(), x.MediaLost.Load(),
 				x.Replaced.Load(), x.BotCalls.Load(), x.DrainRejected.Load(), x.BotNotified.Load(), x.HandedOff.Load(), x.HandoffFailed.Load(),
-				x.Farewells.Load(), x.TransfersRefused.Load(), x.ReplacesRefused.Load(), x.InfoDigits.Load(), x.InfoDigitsSent.Load()} {
+				x.Farewells.Load(), x.TransfersRefused.Load(), x.ReplacesRefused.Load(), x.InfoDigits.Load(), x.InfoDigitsSent.Load(),
+				x.Rekeys.Load(), x.RekeyFailed.Load(), x.DTLSFailed.Load()} {
 				ls[i] += v
 			}
 		}
@@ -589,6 +590,9 @@ func gwCollector(tus []*tu, mm *b2b.MediaPool) obs.Collector {
 			{"vbgw_replaced_total", "A legs moved to a new dialog by Replaces", ls[9]},
 			{"vbgw_info_digits_total", "DTMF digits received in SIP INFO (CMP-004)", ls[18]},
 			{"vbgw_info_digits_sent_total", "DTMF digits sent in SIP INFO (CMP-004)", ls[19]},
+			{"vbgw_srtp_rekeys_total", "SDES re-keying re-INVITEs sent (SRT-026)", ls[20]},
+			{"vbgw_srtp_rekey_failed_total", "SDES re-keying refused or failed; the old keys go on to their limit (SRT-026)", ls[21]},
+			{"vbgw_dtls_failed_calls_total", "calls ended for a failed or closed DTLS association (DTL-009)", ls[22]},
 			{"vbgw_bot_calls_total", "calls answered by the bot engine", ls[10]},
 			{"vbgw_drain_rejected_total", "calls refused with 503 at the drain", ls[11]},
 			{"vbgw_drain_bot_notified_total", "bot calls told to finish at the drain", ls[12]},

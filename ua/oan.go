@@ -150,6 +150,7 @@ func (r *Reinvite) AcceptSDP(n *sdp.Negotiator, caps sdp.Caps) error {
 		return rejectConflict(n, r.Reject)
 	}
 	body := sdp.NewOffer(caps, 0, 0) // no offer in it: ours goes in the 2xx, the answer comes in the ACK
+	sdp.KeepDTLS(body, n.Local())    // a DTLS leg stays DTLS (DTL-018)
 	if err := n.SendOffer(body); err != nil {
 		return rejectWith(err, r.Reject)
 	}

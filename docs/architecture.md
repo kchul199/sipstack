@@ -35,6 +35,7 @@ flowchart TB
     media["media: RTP, RTCP, G.711, DTMF, 지터, 세션"]:::m3
     relay["media: 중계(앵커링), 녹취 탭, WAV"]:::m4
     srtp["srtp: SRTP·SRTCP (RFC 3711), media의 ICE-lite"]:::m5
+    dtls["dtls: DTLS 1.2 핸드셰이크, DTLS-SRTP 키 (RFC 6347, RFC 5764)"]:::m6
     bot["bot: 같은 프로세스용 PCM API"]:::m3
   end
   mctl["mctl: 시그널링 ↔ 미디어 제어"]:::m4
@@ -71,6 +72,7 @@ flowchart TB
   b2b --> cdr
   proxy --> sbc
   media --> srtp
+  media --> dtls
   media --> stun
   TP --> stun
   proxy --> txn
@@ -95,11 +97,12 @@ flowchart TB
   classDef m3 fill:#fef3c7,stroke:#b45309,color:#111
   classDef m4 fill:#ede9fe,stroke:#6d28d9,color:#111
   classDef m5 fill:#fce7f3,stroke:#be185d,color:#111
+  classDef m6 fill:#ccfbf1,stroke:#0f766e,color:#111
   classDef gap fill:#fee2e2,stroke:#b91c1c,color:#111,stroke-dasharray: 4 3
   classDef next fill:#f3f4f6,stroke:#6b7280,color:#111,stroke-dasharray: 4 3
 ```
 
-범례: 파랑 = M1, 초록 = M2, 노랑 = M3, 보라 = M4, 분홍 = M5, 빨강 점선 = 계획했지만 미룸(D-17, P2).
+범례: 파랑 = M1, 초록 = M2, 노랑 = M3, 보라 = M4, 분홍 = M5, 청록 = M6, 빨강 점선 = 계획했지만 미룸(D-17, P2).
 
 `architecture.png`는 M3 시점(2026-11-19) 그림이다. 위 Mermaid가 최신이다.
 
@@ -151,6 +154,7 @@ flowchart LR
 | `cmd/vbgw` | 시그널링 실행 파일: SIP, 호 정책, 미디어 풀, 관리 포트, 드레인 | M4 | VBG, HAA |
 | `transport` TLS·WS, `internal/certs`, `internal/wsframe`, `internal/tlsflag` | SIP over TLS(인증서 다시 읽기, 클라이언트 인증서, sips), WebSocket·WSS(RFC 7118), 공통 플래그. TLS 대화의 Contact는 `;transport=tls`(또는 `-tls-contact sips`, D-47) | M5 (S1, S3) | TLS, WSK |
 | `srtp`, `sdp` crypto, `mediasrv` | SRTP·SRTCP(AES-CM, HMAC-SHA1), SDES 키 교환, 방향별 재키 | M5 (S1) | SRT |
+| `dtls`, `media` DTLS, `sdp` DTLS | DTLS 1.2(ECDHE-ECDSA-AES128-GCM, X25519·P-256, use_srtp, EMS, HelloVerifyRequest), SRTP 키 내보내기, SDP `UDP/TLS/RTP/SAVPF` 답과 재제안(지문, `a=setup`, mid, BUNDLE) | M6 (S4) | DTL |
 | `stun`, `media` ICE | ICE-lite(점검 응답, 지명, 동의), rtcp-mux. 지명된 경로는 재시작 전까지 re-INVITE의 SDP 주소보다 앞선다 | M5 (S4) | ICE |
 | `sbc` | 트렁크 매칭(출발지, TLS 도메인), 입장(동시 호, 속도), 헤더·번호 규칙, 코덱, 장비 프로파일, 토폴로지 은닉 키(D-45) | M5 (S2, S5) | SBC, CMP |
 | `cdr` | 호 기록 JSON 줄, 회전, 훅(재시도, 배치), 닫힌 뒤 기록은 버리고 셈 | M5 (S2) | CDR |
@@ -165,11 +169,11 @@ flowchart LR
 
 - `syntax`, `auth`, `sdp`, `media`, `mctl`, `internal/clock`, `vbg/pb`, `vbg/ws`, `vbg/grpc`는 다른 모듈 패키지를 가져오지 않는다.
 - `transport` → `syntax`, `clock`, `obs`, `internal/certs`, `internal/wsframe`, `stun`. `transaction` → `syntax`, `transport`, `clock`, `shard`, `obs`. `resolve` → `syntax`.
-- `srtp`, `stun`, `internal/certs`, `internal/wsframe`는 다른 모듈 패키지를 가져오지 않는다. `media` → `srtp`, `stun`. `sbc` → `syntax`. `cdr` → `obs`(마스킹 규칙만).
+- `srtp`, `stun`, `dtls`, `internal/certs`, `internal/wsframe`는 다른 모듈 패키지를 가져오지 않는다. `media` → `srtp`, `stun`, `dtls`. `dtls`는 `media`, `mediasrv`, `cmd/vbgw-media`, `cmd/echobot`만 가져온다. `sbc` → `syntax`. `cdr` → `obs`(마스킹 규칙만).
 - `ua` → `resolve`, `auth`, `sdp`, `syntax`, `transport`, `transaction`, `shard`, `obs`. `ua`는 `media`를 모른다.
 - `b2b` → `ua`, `sdp`, `syntax`, `shard`, `mctl`, `sbc`, `cdr`, `obs`. 미디어는 `mctl`로만 다룬다.
 - `proxy` → `syntax`, `transaction`, `transport`, `resolve`, `shard`, `obs`, `sbc`. **UA 코드를 쓰지 않는다**(proxy는 스스로 트랜잭션 사용자다).
-- `mediasrv` → `mctl`, `media`, `vbg`, `srtp`. `vbg` → `vbg/pb`, `vbg/ws`, `vbg/grpc`. `vbg/ws` → `internal/wsframe`.
+- `mediasrv` → `mctl`, `media`, `vbg`, `srtp`, `dtls`. `vbg` → `vbg/pb`, `vbg/ws`, `vbg/grpc`. `vbg/ws` → `internal/wsframe`.
 - `cmd/vbgw`는 `media`·`vbg`·`mediasrv`를 링크하지 않고, `cmd/vbgw-media`는 SIP 패키지(`syntax`, `transport`, `transaction`, `ua`, `b2b`)를 링크하지 않는다.
 - `bot` → `sdp`, `media`. `bot`과 `cmd/echobot`은 같은 프로세스 시험용으로 남는다.
 - `tools/sipsim`은 스택 패키지를 하나도 쓰지 않는다(밖에서 검사하기 위해).
@@ -192,4 +196,5 @@ M3까지는 SIP 신호와 RTP 미디어가 같은 프로세스에 있었고 `bot
 - **토폴로지 은닉**: 다중 인터페이스 proxy에서는 안쪽 인터페이스의 Record-Route도 토큰에 넣어 바깥에는 우리 항목 하나만 보인다. 응답에서는 [바깥, 안쪽, 상류…] 순서로 되돌린다.
 - **미디어 목적지**: ICE 에이전트가 경로를 지명했으면 re-INVITE의 SDP 주소는 목적지를 바꾸지 않는다. ICE 재시작(자격 변경)만 지명을 지운다. SRTP는 방향별로 판단해, 상대만 키를 바꾸면 우리 송신 문맥과 인덱스를 유지한다.
 - **CDR 종료 순서**: `Close` 뒤에 오는 기록(미디어 프로세스의 늦은 답)은 버리고 `cdr_dropped_total`로 센다.
+- **DTLS-SRTP (M6 S4, D-57)**: 핸드셰이크와 키는 미디어 프로세스 안에서 끝난다. vbgw는 SDP의 지문과 `a=setup`만 다루고, mctl로는 우리 역할과 상대 지문만 보낸다(`DTLSArgs`). 인증서, 개인 키, master secret, SRTP 키는 미디어 프로세스 밖으로 나가지 않는다(DTL-008, DTL-011). 실패는 mctl `dtls_failed` 이벤트로 돌아와 BYE(`Reason: SIP;cause=488`)가 된다. re-INVITE는 지문과 역할이 같으면 연관을 유지한다(DTL-016).
 - **SIGHUP**: 세 실행 파일 모두 SIGHUP을 항상 받는다. 다시 읽을 것이 없으면 아무것도 하지 않는다. 끝내기는 SIGTERM(드레인)과 SIGINT뿐이다.

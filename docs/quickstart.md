@@ -22,18 +22,19 @@
 ```
 git clone https://github.com/kchul199/sipstack && cd sipstack
 deploy/docker/build.sh                 # sipstack-vbgw, sipstack-vbgw-media, sipstack-sipproxy
-# 릴리스 뒤: docker pull ghcr.io/kchul199/sipstack-vbgw:v0.6.0 (vbgw-media도 같다)
+# 릴리스 뒤: docker pull ghcr.io/kchul199/sipstack-vbgw:0.6.0 (vbgw-media도 같다)
 ```
 
 미디어 프로세스를 먼저, 시그널링을 그다음에 띄운다. RTP 포트가 많아서 host 네트워크로 띄운다.
 
 ```
-docker run -d --name vbgw-media --network host --restart on-failure sipstack-vbgw-media \
+docker run -d --name vbgw-media --network host --restart on-failure:5 --stop-timeout 30 sipstack-vbgw-media \
   -listen 127.0.0.1:7070 -media-ip SERVER_IP -rtp-min 20000 -rtp-max 29999 -admin 127.0.0.1:9091
-docker run -d --name vbgw --network host --restart on-failure sipstack-vbgw \
+docker run -d --name vbgw --network host --restart on-failure:5 --stop-timeout 330 sipstack-vbgw \
   -listen SERVER_IP:5060 -trusted-peers PHONE_NET -media 127.0.0.1:7070 -admin 127.0.0.1:9090
 ```
 
+- 내릴 때는 `docker stop vbgw && docker stop vbgw-media` 순서다. `--stop-timeout`은 드레인(`-drain-agent` 5분 + 안내 30초)을 다 기다리게 한다. 기본 10초면 진행 중 호가 안내도 CDR도 없이 잘린다.
 - `-bot`과 `-agent`를 주지 않았으므로 vbgw는 모든 호를 에코로 받는다.
 - `-trusted-peers`는 INVITE를 보내도 되는 주소 대역이다. 소프트폰 대역을 넣지 않으면 호가 거절된다.
 - CDR을 남기려면 vbgw에 `-cdr-dir /data/cdr`과 `-v /var/lib/sipstack/cdr:/data/cdr`를 더한다. 디렉터리 주인은 UID 65532여야 한다.

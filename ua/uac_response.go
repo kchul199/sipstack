@@ -106,7 +106,10 @@ func (u *UAC) onFailure(c *OutCall, resp *syntax.Message) {
 	if code == 503 && u.nextTarget(c) { // the server is out of service: the next one (RSV-010)
 		return
 	}
-	if retryable && code >= 300 && code < 400 && u.redirect(c, resp) { // UAC-018
+	// 300-302 name new targets; 305's Contact is a proxy to go through and
+	// 380's alternatives are in the body (RFC 3261 §21.3.5, §21.3.6): those
+	// are the call's failure (UAC-018, rfc review R12)
+	if retryable && code >= 300 && code <= 302 && u.redirect(c, resp) { // UAC-018
 		return
 	}
 	if c.cancel && code == 487 {

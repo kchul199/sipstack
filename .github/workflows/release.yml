@@ -20,8 +20,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: release notes exist
-        run: test -s "docs/releases/${GITHUB_REF_NAME}.md"
+      - name: tag and release notes
+        # the tag name goes into shell commands below: only vX.Y.Z[-pre] passes (security review S3)
+        run: |
+          [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag: ${GITHUB_REF_NAME}" >&2; exit 1; }
+          test -s "docs/releases/${GITHUB_REF_NAME}.md"
       - name: checks
         run: |
           go vet ./...
@@ -36,8 +39,11 @@ jobs:
           echo "owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
       - name: executables
         env:
-          LDF: -s -w -buildid= -X sipstack/internal/buildinfo.Version=${{ steps.v.outputs.version }} -X sipstack/internal/buildinfo.Commit=${{ steps.v.outputs.commit }} -X sipstack/internal/buildinfo.Date=${{ steps.v.outputs.date }}
+          VERSION: ${{ steps.v.outputs.version }}
+          COMMIT: ${{ steps.v.outputs.commit }}
+          DATE: ${{ steps.v.outputs.date }}
         run: |
+          LDF="-s -w -buildid= -X sipstack/internal/buildinfo.Version=${VERSION} -X sipstack/internal/buildinfo.Commit=${COMMIT} -X sipstack/internal/buildinfo.Date=${DATE}"
           mkdir dist
           for arch in amd64 arm64; do
             d="sipstack-${GITHUB_REF_NAME}-linux-${arch}"
@@ -57,11 +63,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: images
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          COMMIT: ${{ steps.v.outputs.commit }}
+          DATE: ${{ steps.v.outputs.date }}
+          OWNER: ${{ steps.v.outputs.owner }}
         run: |
           for t in vbgw vbgw-media sipproxy; do
-            img="ghcr.io/${{ steps.v.outputs.owner }}/sipstack-$t"
+            img="ghcr.io/${OWNER}/sipstack-$t"
             docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile --target "$t" \
-              --build-arg VERSION=${{ steps.v.outputs.version }} --build-arg COMMIT=${{ steps.v.outputs.commit }} --build-arg DATE=${{ steps.v.outputs.date }} \
+              --build-arg "VERSION=${VERSION}" --build-arg "COMMIT=${COMMIT}" --build-arg "DATE=${DATE}" \
               -t "$img:${GITHUB_REF_NAME#v}" -t "$img:latest" --push .
           done
       - name: GitHub release

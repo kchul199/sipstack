@@ -21,7 +21,7 @@ vbgw, vbgw-media, sipproxy를 운영하는 사람이 장애 때 처음 펴는 �
 
 | 환경 | 명령 |
 | --- | --- |
-| systemd | `systemctl stop vbgw vbgw-media`(이 순서로 적는다. 반대로 적으면 동시에 내려간다) |
+| systemd | `systemctl stop vbgw vbgw-media`(이 순서로 적는다. 반대로 적으면 vbgw-media가 먼저 내려가 진행 중 호가 안내 없이 끊긴다) |
 | 컨테이너 | `docker stop -t 330 vbgw && docker stop -t 30 vbgw-media`. 유예는 `-drain-agent` + 30초 이상 |
 | 쿠버네티스 | `terminationGracePeriodSeconds`를 330 이상. readiness는 `/readyz`, liveness는 `/healthz` |
 
@@ -42,9 +42,9 @@ vbgw, vbgw-media, sipproxy를 운영하는 사람이 장애 때 처음 펴는 �
 | 등록 트렁크로 호가 안 옴 | `vbgw_registered{trunk}` 0, 로그 `registration: failed`(code, retry_in) | 401·403이면 계정, 503이면 PBX 상태. 첫 성공 뒤의 실패는 `/readyz`를 바꾸지 않으므로 지표로 경보한다. FreeSWITCH는 기동 중 `503` + `Retry-After: 300`을 주고 vbgw는 그대로 5분 기다린다 |
 | TLS 호가 실패 | `sip_tls_handshake_failed_total{reason}`(expired, ca, name) | 상대 인증서 문제. `name`이면 SIP 도메인과 SAN이 다르다 |
 | 우리 인증서 만료 임박 | 로그 경고(하루 한 번), `sip_tls_cert_expiry_seconds` | 5장의 인증서 교체 |
-| 브라우저 호가 끊김 | CDR `cause=media_lost`, BYE의 `Reason: SIP;cause=488;text="dtls <원인>"`, `vbgw_media_dtls_handshakes_total{result}` | `timeout`: 브라우저와 UDP가 안 통한다(방화벽, `-media-ip`). `fingerprint`: SDP를 바꾸는 장비가 중간에 있다. `limit`: `-dtls-max-handshakes`를 올린다 |
+| 브라우저 호가 끊김 | CDR `cause=media_lost`, BYE의 `Reason: SIP;cause=488;text="dtls <원인>"`, `vbgw_media_dtls_handshakes_total{result}`, `vbgw_dtls_failed_calls_total` | `timeout`: 브라우저와 UDP가 안 통한다(방화벽, `-media-ip`). `fingerprint`: SDP를 바꾸는 장비가 중간에 있다. `limit`: `-dtls-max-handshakes`를 올린다 |
 | 연결은 되는데 소리 없음, 30초 뒤 끊김 | CDR `cause=media_lost`, 로그 `no media on` | 상대 RTP가 오지 않는다. RTP 포트 범위 방화벽, 상대 NAT, SDP 주소 |
-| SRTP 호 잡음·끊김 | `vbgw_media_srtp_auth_failed_total`, `vbgw_media_srtp_replayed_total` | 키가 맞지 않거나 패킷이 조작됐다. 상대 장비의 SRTP 설정 |
+| SRTP 호 잡음·끊김 | `vbgw_media_srtp_auth_failed_total`, `vbgw_media_srtp_replayed_total`, `vbgw_srtp_rekey_failed_total`(재키가 거절되면 이전 키로 한도까지 간다) | 키가 맞지 않거나 패킷이 조작됐다. 상대 장비의 SRTP 설정 |
 | CDR이 안 쌓임 | `cdr_*` 쓰기 실패·버림 지표 | 디스크가 찼거나 권한(`/var/lib/sipstack/cdr`의 주인). 큐가 넘친 레코드는 버리고 센다 |
 | 녹취가 안 됨 | `vbgw_media_record_no_space_total`, `vbgw_media_record_failed_total` | `-record-min-free`(기본 1 GiB) 아래다. 오래된 녹취는 운영자가 지운다 |
 | vbgw `/healthz` 503, 곧 종료 코드 3 | 로그의 `event panic:` 줄(메시지 해시, 출발지, 스택) | 1분에 panic이 `-fatal-panics`(20)회를 넘었다. 감시자가 다시 띄운다. 같은 출발지면 앞단에서 막고, 로그를 개발팀에 넘긴다 |

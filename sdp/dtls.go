@@ -10,6 +10,7 @@ import "strings"
 // "sha-256 AB:CD:...", from the media process.
 type DTLSCaps struct {
 	Fingerprint string
+	Role        string // our role in the association already up ("active", "passive"), else ""
 }
 
 // IsDTLSProto reports a DTLS-SRTP media protocol (RFC 5764 §8, RFC 5124).
@@ -78,6 +79,9 @@ func (c *Caps) answerDTLS(offer *Session, om *Media) (setup, why string) {
 		return "", "no a=rtcp-mux"
 	}
 	v, ok := offer.attrIn(om, "setup")
+	if ok && strings.EqualFold(v, "actpass") && c.DTLS.Role != "" {
+		return c.DTLS.Role, "" // a re-offer: keep the role (RFC 8842 §5.3)
+	}
 	setup, good := answerSetup(v, ok)
 	if !good {
 		return "", "a=setup " + v
@@ -147,9 +151,75 @@ func DTLSOf(local, remote *Session) (DTLS, bool) {
 		return DTLS{}, false
 	}
 	setup, _ := local.attrIn(lm, "setup")
+	if strings.EqualFold(setup, "actpass") { // we offered: the answer chose (RFC 4145 §4)
+		switch v, _ := remote.attrIn(rm, "setup"); strings.ToLower(v) {
+		case "active":
+			setup = "passive"
+		case "passive":
+			setup = "active"
+		}
+	}
 	fps := remote.Fingerprints(rm)
 	if (setup != "active" && setup != "passive") || len(fps) == 0 {
 		return DTLS{}, false
 	}
 	return DTLS{Setup: setup, Fingerprints: fps}, true
+}
+
+// KeepDTLS turns our offer into a re-offer of the DTLS-SRTP stream agreed in
+// prev (our last description) when prev is one: the same protocol,
+// fingerprint, rtcp-mux, mid and BUNDLE group, a=setup:actpass, and no
+// a=crypto (RFC 8842 §5.5, RFC 3264 §8, DTL-018). The answerer keeps the
+// roles of the association (RFC 8842 §5.3). It reports whether it changed
+// offer.
+func KeepDTLS(offer, prev *Session) bool {
+	pm := firstLive(prev)
+	if offer == nil || len(offer.Media) == 0 || pm == nil || !IsDTLSProto(pm.Proto) {
+		return false
+	}
+	fp := prev.Fingerprints(pm)
+	if len(fp) == 0 {
+		return false
+	}
+	m := &offer.Media[0]
+	m.Proto = pm.Proto
+	kept := m.Attrs[:0]
+	for _, a := range m.Attrs {
+		if a.Name != "crypto" {
+			kept = append(kept, a)
+		}
+	}
+	m.Attrs = kept
+	for _, v := range fp {
+		m.Attrs = append(m.Attrs, Attr{Name: "fingerprint", Value: v, HasValue: true})
+	}
+	m.Attrs = append(m.Attrs, Attr{Name: "setup", Value: "actpass", HasValue: true})
+	if !m.RTCPMux() {
+		m.Attrs = append(m.Attrs, Attr{Name: "rtcp-mux"})
+	}
+	if mid, ok := pm.attr("mid"); ok {
+		m.Attrs = append(m.Attrs, Attr{Name: "mid", Value: mid, HasValue: true})
+		for _, a := range prev.Attrs {
+			if a.Name == "group" {
+				offer.Attrs = append(offer.Attrs, a)
+			}
+		}
+	}
+	return true
+}
+
+// KeepRole returns c with the DTLS role we hold in the pair we agreed last
+// (local, remote): an actpass re-offer is then answered with that role, so
+// the association is kept (RFC 8842 §5.3, DTL-003). c is unchanged when the
+// pair is not DTLS-SRTP.
+func (c Caps) KeepRole(local, remote *Session) Caps {
+	if c.DTLS == nil || local == nil || remote == nil {
+		return c
+	}
+	if d, ok := DTLSOf(local, remote); ok {
+		x := *c.DTLS
+		x.Role = d.Setup
+		c.DTLS = &x
+	}
+	return c
 }
