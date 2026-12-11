@@ -1,9 +1,10 @@
 # 인계 (다른 노트북·다른 계정에서 이어 갈 때 먼저 읽는다)
 
-마지막 갱신: 2026-12-10, Claude(사용자 Mac 세션). M6 S5 코드·문서 끝(PR #15)
+마지막 갱신: 2026-12-11, Claude(사용자 Mac 세션). M6 에이전트 검수 끝, P0 1건·P1 6건 고침(브랜치 `m6-review`)
 
 ## 지금 상태
 
+- **12/11 M6 에이전트 검수(G-01)**: 다섯 관점(보안, RFC 두 번, 기능, 운영, 설계는 직접)을 `docs/review-m6.md`로 합쳤다. P0 1건(DTLS 레그에 RTP/AVP 재제안), P1 6건. **모두 `m6-review`에서 고쳤다**(커밋 `af9d18f`, 회귀 시험과 변이 확인, `review-m6.md` 7장). 다음: PR, 그다음 3장의 P2(값싼 것: 문서 V5·V6·V8·D4, V3, R12, D2, D5, S3), R13은 사용자 결정 뒤.
 - 마일스톤: **M6 S1~S4 main에 merge됨**(S4는 PR #14, merge 커밋 `44a394d`). **S5(패키징·문서)는 `m6-s5`에서 끝났고 PR #15로 열려 있다.** 남은 것은 브라우저 랩, 팀원 빠른 시작, 24시간 소크, M6 게이트.
 - 브랜치: `m6-s5`(main `44a394d`에서 땀). PR #15에는 main lint 수정(`634ee7e`)도 들어 있다. PR #14가 CI 전에 merge되어 main의 lint는 PR #15가 merge될 때까지 빨간색이다.
 - 확인 상태(12/04, `m6-s1`):
@@ -48,7 +49,7 @@
 5. **정리할 것**: 12/10 등록 재시도를 고쳤다(`ua/register.go`, REG-018). Retry-After는 계산한 대기를 늘리기만 하고, comment가 붙은 값과 하루를 넘는 값도 읽는다. FreeSWITCH 랩의 첫 등록 5분 대기는 결함이 아니다. FreeSWITCH가 기동 중에 `503 Maximum Calls In Progress`와 `Retry-After: 300`으로 답했고 vbgw는 그대로 따랐다(캡처 `-112606`, `-124225`, `-130601`). 12/10 랩도 고쳤다: vbgw는 FreeSWITCH가 준비된 뒤 뜬다(`docker-compose.fs.yml` healthcheck, 두 번 올려 첫 REGISTER가 바로 200). macOS에서 `TestTCP_PerSourceLimit`을 건너뛰거나 고친다.
 6. **COD-008**: ITU-T G.722 시험 벡터를 구하면 비트 단위로 맞춘다. 지금은 왕복 SNR로만 확인했다.
 8. **M6 S5 (패키징·문서)**: 12/10 끝(`m6-sprints.md` 4장 12/10 행, PR #15). `-version`과 `sipstack_build_info`, 이미지 셋(`deploy/docker`), systemd 단위(`deploy/systemd`, Debian 12 컨테이너에서 실행 확인), 예시 여섯 묶음과 스모크(`deploy/examples`, `test/smoke/examples.py`), 릴리스 워크플로(`.github/workflows/release.yml`, 아직 태그 실행 없음), 문서 `quickstart.md`·`runbook.md`·`flags.md`(`-h`에서 생성, `test/flagdoc`)·`interop.md` 4장·README. CI reqcheck에 PKG·DOC. **남은 것**: DOC-001(팀원 한 명이 새 서버에서 `quickstart.md`만 보고 호 한 통, 걸린 시간과 막힌 곳 기록), 이미지 라이선스 라벨(저장소 라이선스 미정, `NOASSERTION`).
-9. **M6 게이트 준비**: ~~브라우저 랩~~ 12/10 닫음. DOC-001, 그다음 마지막 코드로 24시간 소크(3번), 에이전트 검수 다섯 관점, `m6-gate.md`, 첫 릴리스 `v0.6.0`(노트 `docs/releases/v0.6.0.md`를 쓰고 태그).
+9. **M6 게이트 준비**: ~~브라우저 랩~~ 12/10 닫음. DOC-001, ~~에이전트 검수 다섯 관점~~ 12/11 끝(P0·P1 고침, P2 남음), 그다음 마지막 코드로 24시간 소크(3번), `m6-gate.md`, 첫 릴리스 `v0.6.0`(노트 `docs/releases/v0.6.0.md`를 쓰고 태그).
 7. **M6 S4 (DTLS-SRTP)**: 12/10 요구사항(`requirements/m6.md` 13.9)과 작업표(`m6-sprints.md` 3a장)를 썼다. D-57 확정(12/10). **12/10 S4 코드 끝**(`m6-sprints.md` 4장 12/10 행): `dtls` 패키지, 미디어·mctl·SDP·b2b·vbgw·echobot 통합, SRT-026, OpenSSL 교차 확인, CI reqcheck에 DTL(866/887). 헤드리스 Chrome → echobot은 ICE·DTLS 완료까지 확인했다. **12/10 브라우저 랩으로 DTL-010·WSK-013·ICE-017 닫음**(`test/webrtc/lab.sh`, 두 경로 소리 확인, 캡처 평문 RTP 0, `evidence.md`). golangci-lint는 이 Mac에 없어 CI에서 확인한다. 그다음 S5(패키징·문서).
 
 ## 막힌 것
@@ -70,6 +71,6 @@
 | --- | --- |
 | SOK-003~007 | 24시간 소크, 프로젝트 완료 직전(D-53 12/10) |
 | COD-008 | G.722 ITU 시험 벡터 대기 |
-| DOC-001 | 팀원 한 명이 `quickstart.md`만 보고 새 서버에서 호 한 통(사용자). 12/10 사전 시험 실행 `test/quickstart/dryrun.sh` 12/12 통과, 기록 양식 `quickstart-record.md` |
+| DOC-001 | 팀원 한 명이 `quickstart.md`만 보고 새 서버에서 호 한 통(사용자). 12/10 사전 시험 실행 `test/quickstart/dryrun.sh` 12/12 통과(12/11 단위 검사 3개를 더해 15/15), 기록 양식 `quickstart-record.md` |
 | SRT-026 | M6으로 미룸(D-46, 확정) |
 | REG-006~017 | 레지스트라 역할, 범위 밖(D-52) |

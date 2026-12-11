@@ -68,3 +68,20 @@ DTL-016(새 연관, 전환 중 끊김 없음), DTL-018(b2b 브리지 뒤 re-INVI
 2. 값싼 P2(문서 V5·V6·V8·D4, V3, R12, D2, D5, S3)를 같이 고친다.
 3. R13은 사용자 결정 뒤에 고친다.
 4. 수정이 끝난 코드로 24시간 소크를 돌린다.
+
+## 7. 수정 현황 (2026-12-11, 브랜치 `m6-review`, 커밋 `af9d18f`)
+
+| ID | 상태 | 수정 | 회귀 시험 | 변이 확인 |
+| --- | --- | --- | --- | --- |
+| P0-1 | 고침 | `sdp.KeepDTLS`: DTLS 레그에 다시 제안할 때 같은 proto, fingerprint, mid, BUNDLE과 `setup:actpass`, crypto 없음(RFC 8842 §5.5). `Caps.KeepRole`: actpass 재제안에 지금 역할로 답한다(§5.3). `DTLSOf`는 우리가 actpass로 제안했으면 답의 역할에서 우리 역할을 정한다. 지연 제안 re-INVITE(`ua/oan.go`)에도 적용 | `b2b` `TestDTLSBrowserHeldByAgent`, `sdp` `TestKeepDTLS`, `TestKeepRole` | `KeepDTLS` 호출 제거, 역할 유지 제거, actpass 역할 해석 제거: 모두 실패 |
+| P1-1 | 고침 | 핸드셰이크가 끝난 뒤 epoch 0 레코드(경보, close_notify, 핸드셰이크)를 버린다. 서버의 마지막 비행 재전송은 epoch 1 Finished 반복으로 일어난다 | `dtls` `TestPlaintextAfterDone` | 버리는 분기 제거: 실패 |
+| P1-2 | 고침 | 클라이언트는 Start에서 message_seq 0을 기다린다 | `TestNoHelloVerifyFirstDatagramLost`(HelloVerifyRequest 없는 서버, ServerHello 데이터그램 손실) | 초기화 제거: 실패 |
+| P1-3 | 고침 | 서버가 조각난 ClientHello를 하나씩 모은다(`MaxReassembly` 안에서, 다른 조각이 오면 새로 시작) | `TestFragmentedClientHello`(MTU 100, 손실·중복 시드 20개) | 조각 거부로 되돌림: 실패 |
+| S2 (P2) | 같이 고침 | 쿠키 확인 전에는 ClientHello가 아니거나 깨진 레코드, 읽을 수 없는 ClientHello를 버린다 | `TestFragmentedClientHello`의 앞부분 | 실패로 되돌림: 실패 |
+| P1-4 | 고침 | `reinviteDone`이 `srtp`와 함께 `dtls`, `ice`도 옮긴다. 시험용 `fakeMedia.Update`도 둘을 기록한다 | `b2b` `TestDTLSBrowserReinvite` | `srtp`만 옮기게 되돌림: 실패 |
+| P1-6 | 고침 | 세 단위에 `RestartPreventExitStatus=2` | `test/quickstart/dryrun.sh` "a bad flag (exit 2) is not restarted" | main 단위로 실행: `restarts=2`로 실패 |
+| P1-7 | 고침 | 세 단위에 `WorkingDirectory=/var/lib/sipstack` | dryrun "relative -instance-file lands in /var/lib/sipstack" | main 단위로 실행: 시작 실패 |
+
+확인: gofmt, `go vet`, `go test -race ./...`, golangci-lint 0건, reqcheck 883/902(변화 없음), `dryrun.sh` 15/15 통과(Debian 12 systemd 컨테이너, `systemd-analyze verify` 포함).
+
+남은 것: 3장의 P2(S2는 고침). R13은 사용자 결정 뒤에 고친다.
