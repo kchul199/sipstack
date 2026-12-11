@@ -1,0 +1,54 @@
+# sipstack
+
+Go 표준 라이브러리만으로 처음부터 만든 SIP 스택이다. 그 위에 AI 콜봇 게이트웨이(VBGW)와 SIP proxy·SBC를 올렸다. 저장소: `github.com/kchul199/sipstack`(비공개).
+
+## 한 줄 상태 (2026-12-11)
+
+M1~M6 코드가 끝났고 범위를 동결했다(D-63). 6시간 소크 판정과 M6 게이트를 마치면 첫 릴리스 **v0.6.0**을 낸다.
+
+| 항목 | 값 |
+| --- | --- |
+| 요구사항 추적 | 902건 중 884건이 시험 또는 랩 증빙에 연결됨. 열린 18건은 소크 판정 대기 5건, G.722 ITU 벡터 1건, 범위 밖(레지스트라) 12건 |
+| 시험 | `go test -race` 전 패키지, 문장 커버리지 하한 80 %, 스모크 16개, 퍼저(야간), golangci-lint |
+| 상호 운용 | Asterisk 23.5, FreeSWITCH 1.11.3, Kamailio 5.6.3 + rtpengine 10.5.3, Chrome(WebRTC) |
+| 외부 의존 | 제품 코드 0개(`go.mod`에 `require` 없음) |
+| 소크 | 1시간(12/10) 통과, 힙 기울기만 기준 초과. 6시간(12/11) 판정 대기 |
+
+## 무엇을 하나
+
+- SIP over UDP, TCP, TLS, WebSocket
+- B2BUA: 봇 엔진(WebSocket·gRPC, 8·16 kHz) 연결 또는 상담사 브리지
+- REFER와 Replaces 전환, 트렁크 등록과 SIP Outbound
+- SDES-SRTP, DTLS-SRTP, 브라우저용 ICE-lite
+- G.711, G.722, DTMF(RFC 4733, INFO)
+- SBC 규칙과 장비 프로파일, CDR, 관리 API, 무중단 드레인
+- stateful·stateless proxy와 포킹
+
+아직 하지 않는 것: 레지스트라, TURN, 전체 ICE, DTLS 1.3, opus, 노드 간 진행 중 호 이동.
+
+## 실행 파일
+
+| 실행 파일 | 역할 |
+| --- | --- |
+| `vbgw` | VBGW 시그널링(UAS, UAC, B2BUA, 호 정책, 전환, 등록, CDR, 드레인) |
+| `vbgw-media` | VBGW 미디어(RTP, SRTP, DTLS, 레그 중계, 녹취, 봇 엔진 연결) |
+| `sipproxy` | SIP proxy와 SBC |
+| `echobot`, `echouas`, `sipsim`, `soak` | 시험·부하·소크 도구 |
+
+## 앞으로
+
+주 목표는 **범용 SIP 스택**이다(D-64). 솔루션 개발자(사내 팀과 외부 협력사)가 스택을 고치지 않고 Go 라이브러리로 가져다 써서 SBC·PBX와 연동하는 솔루션을 만든다. VBGW는 별도 저장소로 옮겨 첫 사례로 삼는다. 계획은 "7. 고도화 계획" 페이지에 있다.
+
+## 하위 페이지
+
+1. 구조
+2. 마일스톤 이력
+3. 품질과 검증
+4. 설치와 운영
+5. 주요 결정
+6. 릴리스 노트 v0.6.0
+7. 고도화 계획 (초안)
+
+## 문의
+
+진행 상태의 원본은 저장소 `docs/HANDOFF.md`다.

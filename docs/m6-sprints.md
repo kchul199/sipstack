@@ -110,3 +110,7 @@
 | 12/10 | S5-01~03 | `internal/buildinfo`(`-version`, `sipstack_build_info`, 시작 로그), 이미지 셋(distroless nonroot, 16~18 MB, 재현 빌드, CI `images` 작업), systemd 단위·env·`install.sh`(Debian 12 systemd 컨테이너에서 호 3통과 CDR, 보안 점수 1.4). main lint 수정(PR #14가 CI 전에 merge됨) | `634ee7e`, `34d986f`, `92a8377`, `2ea8189` |
 | 12/10 | S5-04, 06, 07 | 예시 여섯 묶음과 스모크(20 PASS, CI 단계), `quickstart.md`, `runbook.md`(운영 문서 둘은 런북을 가리킴) | `a316b3a` |
 | 12/10 | S5-05, 07, 08 | 릴리스 워크플로(태그 실행은 `v0.6.0`에서), 노트 틀, `interop.md` 4장, `flags.md`(`-h`에서 생성, `test/flagdoc` 대조), README. CI reqcheck에 PKG·DOC(DOC-001만 -skip). 세션 도구 연결이 자주 끊겨 커밋이 묶였다 | |
+| 12/10 | 브라우저 랩, DOC-001 준비 | DTL-010·WSK-013·ICE-017 닫음(PR #17). b2b 시험 포트 재시도(PR #18). `test/quickstart/dryrun.sh`와 `quickstart-record.md`(PR #19) | |
+| 12/11 | 검수(G-01) | 다섯 관점 검수, `review-m6.md`. P0 1, P1 6, 값싼 P2 고침(PR #20) | `af9d18f` |
+| 12/11 | 검수 마무리 | 남은 P2, R13(D-59 등록 대기 `base × 2^n`), CI·릴리스 워크플로 SHA 고정, 릴리스 노트 `releases/v0.6.0.md`, DOC-001 닫음(D-61)(PR #21) | `a289fb1` |
+| 12/11 | 소크, 동결 | 6시간 소크 시작(D-60, main `a289fb1`). 범위 동결(D-63), 다음 프로젝트 방향(D-64), 고도화 계획 초안 `stack-roadmap.md`, 팀 공유본 `docs/confluence/` | |
