@@ -59,9 +59,8 @@ func (c *Conn) acceptHello(m *clientHello) error {
 	if m.ext.reneg && len(m.ext.renegData) != 0 {
 		return errHandshake
 	}
-	if len(m.ext.srtpMKI) != 0 {
-		return errHandshake
-	}
+	// an MKI the client offers is answered with an empty one: we use none
+	// (RFC 5764 §4.1.3, rfc review R4); marshalServerHello sends it empty
 	c.profile = 0
 	for _, p := range c.cfg.Profiles {
 		if has16(m.ext.srtp, uint16(p)) {
@@ -82,6 +81,7 @@ func (c *Conn) acceptHello(m *clientHello) error {
 		return errNoCommon
 	}
 	c.crand, c.ems = m.random, m.ext.ems
+	c.answer = helloAnswer{ems: m.ext.ems, reneg: m.ext.reneg || has16(m.suites, scsvRenegotiation), points: m.ext.hasPoints}
 	if _, err := io.ReadFull(c.rand, c.srand[:]); err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (c *Conn) serverFlight(now time.Time) ([][]byte, error) {
 		return nil, err
 	}
 	c.flight = nil
-	c.queue(hsServerHello, marshalServerHello(c.srand[:], uint16(c.profile), c.ems))
+	c.queue(hsServerHello, marshalServerHello(c.srand[:], uint16(c.profile), c.answer))
 	c.queue(hsCertificate, marshalCertificate(c.cfg.Cert.DER))
 	c.queue(hsServerKeyExchange, marshalSigned(params, sig))
 	c.queue(hsCertificateRequest, marshalCertificateRequest())
@@ -134,6 +134,7 @@ func (c *Conn) serverMessage(typ byte, seq uint16, body, full []byte, now time.T
 		c.queueCCS()
 		c.queue(hsFinished, c.verifyData("server finished"))
 		out := c.encodeFlight() // kept, not timed: resent when the client repeats flight 5
+		c.forget()
 		return out, nil
 	}
 	return nil, errHandshake

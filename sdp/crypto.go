@@ -202,3 +202,32 @@ func SRTPOf(local, remote *Session) (SRTP, bool, error) {
 	}
 	return SRTP{}, false, ErrNoCrypto
 }
+
+// ReKey is a copy of our last description local with key in place of ours
+// in every a=crypto line of its audio stream: the same m= lines, direction
+// and suites, for a re-keying re-offer (RFC 3264 §8, RFC 4568 §7.1.4,
+// SRT-026). ok is false when local has no SDES audio stream.
+func ReKey(local *Session, key []byte) (*Session, bool) {
+	if local == nil {
+		return nil, false
+	}
+	out := local.Clone()
+	m := firstLive(out)
+	if m == nil || m.Type != "audio" || m.Proto != "RTP/SAVP" {
+		return nil, false
+	}
+	n := 0
+	for i, a := range m.Attrs {
+		if a.Name != "crypto" {
+			continue
+		}
+		cr, err := ParseCrypto(a.Value)
+		if err != nil {
+			continue
+		}
+		cr.Key = append([]byte(nil), key...)
+		m.Attrs[i] = cr.attr()
+		n++
+	}
+	return out, n > 0
+}

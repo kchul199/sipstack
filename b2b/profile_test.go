@@ -171,6 +171,9 @@ func TestDiversionOf(t *testing.T) {
 		{"Diversion: <sip:0215551000@pbx>;reason=no-answer, <sip:0215552000@pbx>;reason=unconditional\r\n", "0215552000", "unconditional"},
 		{"History-Info: <sip:0215553000@pbx>;index=1, <sip:bot@x;cause=302>;index=1.1\r\n", "0215553000", "302"},
 		{"History-Info: <sip:bot@x>;index=1\r\n", "", ""},
+		// a registrar's AOR to contact mapping (rc) is no diversion; an mp tag is (rfc review R14)
+		{"History-Info: <sip:bot@x>;index=1, <sip:bot@192.0.2.5:5060>;index=1.1;rc=1\r\n", "", ""},
+		{"History-Info: <sip:0215554000@pbx>;index=1, <sip:bot@x>;index=1.1;mp=1\r\n", "0215554000", ""},
 		{"", "", ""},
 	} {
 		if f, w := diversionOf(m(c.h)); f != c.from || w != c.why {

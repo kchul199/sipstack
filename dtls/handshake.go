@@ -82,8 +82,13 @@ func (c *Conn) alertRecord(b []byte) [][]byte {
 }
 
 func (c *Conn) handshakeRecord(r record, b []byte, from string, now time.Time) ([][]byte, bool) {
-	if c.st == stDone && r.epoch == 1 && c.cfg.Role == Client {
-		return nil, false // HelloRequest or a new handshake: no renegotiation (DTL-013)
+	if c.st == stDone && r.epoch == 1 {
+		if c.cfg.Role == Client {
+			return nil, false // HelloRequest or a new handshake: no renegotiation (DTL-013)
+		}
+		if len(b) > 0 && b[0] == hsClientHello { // a client asks to renegotiate: refused with a warning (RFC 5746 §4.4, rfc review R5)
+			return [][]byte{c.alert(alertNoRenegotiation, 1)}, false
+		}
 	}
 	again := false
 	for len(b) > 0 {
@@ -416,6 +421,7 @@ func (c *Conn) peerFinished(body []byte, label string) error {
 	c.st = stDone
 	if c.cfg.Role == Client {
 		c.flight, c.timer = nil, time.Time{}
+		c.forget()
 	}
 	return nil
 }
@@ -460,16 +466,28 @@ type SRTPKeys struct {
 // String leaves the keys out.
 func (k SRTPKeys) String() string { return "dtls-srtp-keys" }
 
-// Keys exports the SRTP keys (RFC 5764 §4.2).
+// Keys returns the SRTP keys of the finished handshake (RFC 5764 §4.2).
 func (c *Conn) Keys() (SRTPKeys, bool) {
-	if c.st != stDone {
+	if c.st != stDone || c.srtpKeys.Local == nil {
 		return SRTPKeys{}, false
 	}
+	k := c.srtpKeys
+	k.Local, k.Remote = append([]byte(nil), k.Local...), append([]byte(nil), k.Remote...)
+	return k, true
+}
+
+// forget exports the SRTP keys and clears what the finished handshake no
+// longer needs: the master secret, the transcript and our ECDH key (design
+// review D3).
+func (c *Conn) forget() {
 	m := prf(c.master, "EXTRACTOR-dtls_srtp", append(append([]byte(nil), c.crand[:]...), c.srand[:]...), 60)
 	client := append(append([]byte(nil), m[0:16]...), m[32:46]...)
 	server := append(append([]byte(nil), m[16:32]...), m[46:60]...)
+	clear(m)
+	c.srtpKeys = SRTPKeys{Profile: c.profile, Local: client, Remote: server}
 	if c.cfg.Role == Server {
-		return SRTPKeys{Profile: c.profile, Local: server, Remote: client}, true
+		c.srtpKeys.Local, c.srtpKeys.Remote = server, client
 	}
-	return SRTPKeys{Profile: c.profile, Local: client, Remote: server}, true
+	clear(c.master)
+	c.master, c.transcript, c.priv = nil, nil, nil
 }

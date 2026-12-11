@@ -243,6 +243,7 @@ func TestServerTimingSimilar(t *testing.T) {
 			diff = -diff
 		}
 		if diff*4 <= a {
+			t.Logf("known %v unknown %v per 2000 checks, difference %.1f%%", a, b, 100*float64(diff)/float64(a)) // SOK-007 reads this under load
 			return
 		}
 	}

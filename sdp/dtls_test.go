@@ -238,3 +238,38 @@ func TestKeepRole(t *testing.T) {
 		t.Error("role without a pair")
 	}
 }
+
+// a=tls-id: answered with our value when the offer has one, the same value
+// in a later answer and in our re-offer, none when the offer has none (RFC
+// 8842 §5.3, §5.5).
+// req: DTL-016, DTL-017
+func TestTLSID(t *testing.T) {
+	c := dtlsCaps()
+	c.DTLS = NewDTLSCaps(ourFP)
+	if n := len(c.DTLS.TLSID); n < 20 || n > 255 {
+		t.Fatalf("tls-id length %d", n)
+	}
+	plain, err := Answer(chromeOffer(t), c, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plain.Media[0].attr("tls-id"); ok {
+		t.Fatal("tls-id without one in the offer")
+	}
+	withID, err := Parse([]byte(strings.Replace(string(chromeOffer(t).Bytes()), "a=setup:actpass\r\n", "a=setup:actpass\r\na=tls-id:abcdefghijklmnopqrstuv\r\n", 1)), Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, _ := Answer(withID, c, 1, 1)
+	a2, _ := Answer(withID, c.KeepRole(a1, withID), 1, 2)
+	v1, _ := a1.Media[0].attr("tls-id")
+	v2, _ := a2.Media[0].attr("tls-id")
+	if v1 != c.DTLS.TLSID || v2 != v1 {
+		t.Fatalf("tls-id %q then %q, want %q", v1, v2, c.DTLS.TLSID)
+	}
+	re := NewOffer(caps(), 1, 3)
+	KeepDTLS(re, a1)
+	if v, _ := re.Media[0].attr("tls-id"); v != v1 {
+		t.Fatalf("re-offer tls-id %q", v)
+	}
+}

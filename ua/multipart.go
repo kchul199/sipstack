@@ -51,6 +51,7 @@ func sdpPart(ct string, body []byte) ([]byte, error) {
 	if len(parts) > maxParts+2 {
 		parts = parts[:maxParts+2]
 	}
+	var found []byte
 	for _, p := range parts[1:] { // [0] is the preamble
 		if bytes.HasPrefix(p, []byte("--")) {
 			break // the close delimiter
@@ -63,15 +64,44 @@ func sdpPart(ct string, body []byte) ([]byte, error) {
 			}
 		}
 		if partType(head) != SDPType {
+			if required(head) {
+				return nil, ErrBadMultipart // a part we must understand and do not (RFC 5621 §8.1: 415, rfc review R14, D-62)
+			}
 			continue
+		}
+		if found != nil {
+			continue // only the first SDP part; the rest are still checked for handling=required
 		}
 		content = bytes.TrimSuffix(bytes.TrimSuffix(content, []byte("\n")), []byte("\r")) // the CRLF before the next delimiter
 		if len(content) == 0 {
 			return nil, ErrBadMultipart
 		}
-		return content, nil
+		found = content
 	}
-	return nil, ErrBadMultipart
+	if found == nil {
+		return nil, ErrBadMultipart
+	}
+	return found, nil
+}
+
+// required reports a part whose Content-Disposition says handling=required
+// (RFC 5621 §8.1, RFC 3204). RFC 5621's default for a part without the
+// parameter is also required; we take such a part as optional, because
+// SIP-I sends ISUP that way and the SDP beside it is what we need (D-62).
+func required(head []byte) bool {
+	for _, l := range strings.Split(string(head), "\n") {
+		k, v, ok := strings.Cut(l, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "Content-Disposition") {
+			continue
+		}
+		for _, p := range strings.Split(v, ";")[1:] {
+			pk, pv, _ := strings.Cut(p, "=")
+			if strings.EqualFold(strings.TrimSpace(pk), "handling") && strings.EqualFold(strings.TrimSpace(pv), "required") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // partType is the media type in a part's headers; a part without one is

@@ -49,8 +49,9 @@ func prf(secret []byte, label string, seed []byte, n int) []byte {
 // Certificate is our self-signed ECDSA P-256 certificate (DTL-008). Key
 // never leaves the process: it is not marshalled, logged or sent on mctl.
 type Certificate struct {
-	DER []byte
-	Key *ecdsa.PrivateKey
+	DER      []byte
+	Key      *ecdsa.PrivateKey
+	NotAfter time.Time // the end of its validity, for the expiry metric (ops review V4)
 }
 
 // String leaves the key out.
@@ -78,7 +79,7 @@ func NewCertificate(d time.Duration) (*Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Certificate{DER: der, Key: key}, nil
+	return &Certificate{DER: der, Key: key, NotAfter: tpl.NotAfter}, nil
 }
 
 // Fingerprint is a=fingerprint (RFC 8122 §5): a hash name and its value.
@@ -146,12 +147,21 @@ func hashOf(name string) hash.Hash {
 	return nil
 }
 
-// Match reports whether der matches one of fps (DTL-002). Fingerprints with
-// a hash we do not know are skipped; with none known there is no match.
+// hashRank orders the hashes we know, strongest last.
+var hashRank = map[string]int{"sha-256": 1, "sha-384": 2, "sha-512": 3}
+
+// Match reports whether der matches one of fps (DTL-002). Only the
+// fingerprints with the strongest hash we know count (RFC 8122 §5.1: the
+// set of our most preferred hash out of those offered); with no hash we
+// know there is no match.
 func Match(der []byte, fps []Fingerprint) bool {
+	best := 0
+	for _, f := range fps {
+		best = max(best, hashRank[f.Hash])
+	}
 	for _, f := range fps {
 		h := hashOf(f.Hash)
-		if h == nil {
+		if h == nil || hashRank[f.Hash] != best {
 			continue
 		}
 		h.Write(der)

@@ -70,7 +70,7 @@ func (b *B2B) OnInvite(c *ua.Call) {
 				}
 			}
 			if fp := b.cfg.Media.Fingerprint(st.midA); b.cfg.DTLS && fp != "" {
-				st.capsA.DTLS = &sdp.DTLSCaps{Fingerprint: fp}
+				st.capsA.DTLS = sdp.NewDTLSCaps(fp)
 			}
 			// an offer we cannot answer (no common codec, or SRTP the policy does
 			// not allow) gets 488 before any B leg rings (SRT-013)
@@ -232,6 +232,9 @@ func (b *B2B) OnCancelled(c *ua.Call) {
 			}
 			if st.cause == "" {
 				st.cause, st.code = cdr.Cancelled, 487
+			}
+			if c.CancelQ850 != 0 {
+				st.q850 = c.CancelQ850 // the caller's cause goes to the CDR and the bot (RSN-001, RSN-002)
 			}
 			b.finish(st)
 		}

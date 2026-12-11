@@ -2,6 +2,7 @@ name: ci
 permissions:
   contents: read
 on:
+  workflow_call: # release.yml runs the same checks before it publishes (ops review V7)
   pull_request:
   push:
     branches: [main]
@@ -11,8 +12,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: build
@@ -24,7 +27,7 @@ jobs:
       - name: test (race)
         run: go test -race -count=1 ./...
       - name: requirement coverage
-        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,OVL,PRF,SOK,IOP,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK,TLS,BTL,SRT,SBC,CDR,ADM,WSK,ICE,CMP,REG,OUT,RSN,DTL,PKG,DOC -skip COD-008,SOK-003,SOK-004,SOK-005,SOK-006,SOK-007,DOC-001,REG-006,REG-007,REG-008,REG-009,REG-010,REG-011,REG-012,REG-013,REG-014,REG-015,REG-016,REG-017
+        run: go run ./test/reqcheck -strict -evidence docs/evidence.md -prefix SYN,URI,TPT,ICT,IST,NICT,NIST,MAT,TMR,SHD,FLT,LIM,LOG,OPS,OVL,PRF,SOK,IOP,UAS,DLG,UAC,AUT,TCP,SDP,RTP,COD,DTM,OAN,REL,JIT,RTC,PRK,UPD,SST,PAI,RSV,RFR,B2B,MCT,ANC,VBG,XSH,HAA,PRX,FRK,TLS,BTL,SRT,SBC,CDR,ADM,WSK,ICE,CMP,REG,OUT,RSN,DTL,PKG,DOC -skip COD-008,SOK-003,SOK-004,SOK-005,SOK-006,SOK-007,REG-006,REG-007,REG-008,REG-009,REG-010,REG-011,REG-012,REG-013,REG-014,REG-015,REG-016,REG-017
       - name: statement coverage floor (80 %)
         run: |
           # libraries only: the executables (cmd/) and test tools are covered by the smoke tests below
@@ -98,8 +101,9 @@ jobs:
   images:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # build.sh reads the commit time and tags
       - name: build the three images (PKG-003, PKG-004)
         run: deploy/docker/build.sh
@@ -114,19 +118,23 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
         with:
           version: v2.5.0 # rules in .golangci.yml
   fuzz:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - run: go test ./syntax -run xxx -fuzz FuzzParseURI -fuzztime 5m
@@ -157,7 +165,7 @@ jobs:
       - run: go test ./media -run xxx -fuzz FuzzG722 -fuzztime 3m
       - name: keep failing inputs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fuzz-failures
           path: |

@@ -4,7 +4,7 @@
 
 ## 지금 상태
 
-- **12/11 M6 에이전트 검수(G-01)**: 다섯 관점(보안, RFC 두 번, 기능, 운영, 설계는 직접)을 `docs/review-m6.md`로 합쳤다. P0 1건(DTLS 레그에 RTP/AVP 재제안), P1 6건. **모두 `m6-review`에서 고쳤다**(커밋 `af9d18f`, 회귀 시험과 변이 확인, `review-m6.md` 7장). 값싼 P2(V3, V5, V6, V8, D4, D2, D5, S3, R12)도 같은 브랜치에서 고쳤다(`review-m6.md` 7.1). 다음: PR merge 뒤 남은 P2(7.1 끝), R13은 사용자 결정 뒤, 그다음 24시간 소크.
+- **12/11 M6 에이전트 검수(G-01)**: 다섯 관점(보안, RFC 두 번, 기능, 운영, 설계는 직접)을 `docs/review-m6.md`로 합쳤다. P0 1건(DTLS 레그에 RTP/AVP 재제안), P1 6건. **모두 `m6-review`에서 고쳤다**(커밋 `af9d18f`, 회귀 시험과 변이 확인, `review-m6.md` 7장). 값싼 P2(V3, V5, V6, V8, D4, D2, D5, S3, R12)도 같은 브랜치에서 고쳤다(`review-m6.md` 7.1). 12/11 남은 P2와 R13(D-59)도 고쳤다(`review-m6.md` 7.2). DOC-001은 D-61로 닫았다. 소크는 6시간으로 판정한다(D-60). 릴리스 노트 `docs/releases/v0.6.0.md`를 썼다. 다음: PR #20 merge(사용자) → merge된 main으로 6시간 소크(SOK-003~007, SOK-007은 `go test ./auth -run TestServerTimingSimilar -v`를 부하 중에 돌려 값을 기록) → `m6-gate.md` → 사용자 확인 뒤 `v0.6.0` 태그(태그 커밋이 main에 있어야 릴리스가 돈다). D-62(multipart handling) 사용자 확인 대기.
 - 마일스톤: **M6 S1~S4 main에 merge됨**(S4는 PR #14, merge 커밋 `44a394d`). **S5(패키징·문서)는 `m6-s5`에서 끝났고 PR #15로 열려 있다.** 남은 것은 브라우저 랩, 팀원 빠른 시작, 24시간 소크, M6 게이트.
 - 브랜치: `m6-s5`(main `44a394d`에서 땀). PR #15에는 main lint 수정(`634ee7e`)도 들어 있다. PR #14가 CI 전에 merge되어 main의 lint는 PR #15가 merge될 때까지 빨간색이다.
 - 확인 상태(12/04, `m6-s1`):
@@ -63,7 +63,7 @@
 - 저장소 라이선스: 이미지 OCI 라벨 `licenses`가 지금 `NOASSERTION`이다(PKG-004).
 - 자동 merge: PR #14는 CI가 끝나기 전에 `kchul199` 계정으로 merge됐다. 자동 merge를 쓰는지, CI 통과를 merge 조건(branch protection)으로 걸지 정한다.
 - D-51: 팀이 붙일 상용 교환기·SBC 이름(오면 F4 프로파일을 문서로 만든다).
-- 등록 재시도 대기 크기: `ua.Backoff`는 `30초 × 2^(n-1)`이라 첫 대기가 15~30초다. RFC 5626 §4.5 식(`30초 × 2^n`)이면 30~60초다. 상한(15~30분)에 닿기 전까지는 매 단계가 RFC의 절반이다. REG-018의 "초기 30초"를 어느 뜻으로 볼지 정한다.
+- D-62: multipart에서 `handling` 파라미터가 없는 부분을 optional로 보는 임시 적용을 확정할지.
 
 ## 열린 요구사항 (`reqcheck -skip`)
 

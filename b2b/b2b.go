@@ -131,6 +131,7 @@ type state struct {
 	capsB      sdp.Caps
 	offerA     *sdp.Session
 	rekeying   bool // a re-keying re-INVITE is out (SRT-026)
+	rekeyTries int  // retries of the re-keying after 491 (review F4)
 	rang       bool
 	echo       bool
 	bot        bool     // the bot answers A

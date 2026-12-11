@@ -225,7 +225,7 @@ func (m *clientHello) marshal(ourExt []byte) []byte {
 	b = append(b, 0) // no session ID: no resumption (DTL-013)
 	b = with8(b, func(b []byte) []byte { return append(b, m.cookie...) })
 	b = with16(b, func(b []byte) []byte {
-		return put16(put16(b, suiteECDHEECDSAAES128GCM), scsvRenegotiation)
+		return put16(b, suiteECDHEECDSAAES128GCM) // the empty renegotiation_info extension says it; not the SCSV too (RFC 5746 §3.3)
 	})
 	b = append(b, 1, 0) // null compression only
 	return with16(b, func(b []byte) []byte { return append(b, ourExt...) })
@@ -290,17 +290,27 @@ func clientExts(profiles []uint16) []byte {
 	return appendExt(b, extRenegotiationInfo, func(b []byte) []byte { return append(b, 0) })
 }
 
-func marshalServerHello(random []byte, profile uint16, ems bool) []byte {
+// helloAnswer is what our ServerHello answers: extensions are sent only
+// when the client sent them (RFC 5246 §7.4.1.4, RFC 5746 §3.6).
+type helloAnswer struct {
+	ems, reneg, points bool
+}
+
+func marshalServerHello(random []byte, profile uint16, a helloAnswer) []byte {
 	b := put16(nil, verDTLS12)
 	b = append(b, random...)
 	b = append(b, 0) // no session ID
 	b = put16(b, suiteECDHEECDSAAES128GCM)
 	b = append(b, 0)
 	return with16(b, func(b []byte) []byte {
-		b = appendExt(b, extRenegotiationInfo, func(b []byte) []byte { return append(b, 0) })
-		b = appendExt(b, extPointFormats, func(b []byte) []byte { return append(b, 1, 0) })
+		if a.reneg {
+			b = appendExt(b, extRenegotiationInfo, func(b []byte) []byte { return append(b, 0) })
+		}
+		if a.points {
+			b = appendExt(b, extPointFormats, func(b []byte) []byte { return append(b, 1, 0) })
+		}
 		b = srtpExt(b, []uint16{profile})
-		if ems {
+		if a.ems {
 			b = appendExt(b, extEMS, func(b []byte) []byte { return b })
 		}
 		return b
@@ -308,7 +318,7 @@ func marshalServerHello(random []byte, profile uint16, ems bool) []byte {
 }
 
 func marshalHelloVerify(cookie []byte) []byte {
-	b := put16(nil, verDTLS12)
+	b := put16(nil, 0xfeff) // DTLS 1.0 whatever is negotiated (RFC 6347 §4.2.1 SHOULD)
 	return with8(b, func(b []byte) []byte { return append(b, cookie...) })
 }
 
