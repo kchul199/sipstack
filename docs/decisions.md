@@ -223,6 +223,10 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - 영향: 동작 변경은 ②의 플래그 추가뿐이다(기본 동작은 같다). 공수 약 0.5일, S5-06(밀린 항목)에 넣는다. 요구사항은 SBC-018에 "키 파일과 두 키 교체" 합격 기준을 더한다.
 - 2026-12-04 사용자 승인. S5-06에서 구현한다.
 
+## D-62 (SDP-020) multipart 부분의 handling — 결정 2026-12-11 (임시 적용)
+**결정.** multipart/mixed 본문에서 SDP가 아닌 부분이 `Content-Disposition: ...;handling=required`를 적었으면 415(`Accept: application/sdp`)로 거절한다. `handling` 파라미터가 없는 부분은 optional로 보고 넘어간다. M6 검수 R14 ②.
+**이유.** RFC 5621 §8.1과 RFC 3204는 handling의 기본값을 required로 둔다. 그대로 따르면 handling을 적지 않은 SIP-I ISUP 부분 때문에 호가 모두 415가 된다. vbgw가 필요한 것은 옆의 SDP뿐이므로 명시한 required만 지킨다. 사용자 확인 전 임시 적용이다. 시험: `TestUASMultipartOffer`, `TestUASMultipartRejected`.
+
 ## D-61 (M6 게이트) DOC-001은 사용자 판단으로 닫는다 — 결정 2026-12-11 (사용자 확정)
 **결정.** DOC-001(팀원 한 명이 `quickstart.md`만 보고 새 서버에서 호 한 통)을 팀원 실행 기록 없이 닫는다. 근거는 Claude가 새 Debian 12 systemd 컨테이너에서 문서 명령을 그대로 따라 한 시험 실행(`test/quickstart/dryrun.sh`, 12/10 12/12, 12/11 15/15)이다.
 **이유.** 사용자 결정(12/11). 소프트폰으로 듣는 확인과 사람이 문서를 읽는 시간은 시험 실행이 증명하지 못한다. 팀원이 해 보면 `quickstart-record.md`에 적고, 막힌 곳이 나오면 문서를 고친다.

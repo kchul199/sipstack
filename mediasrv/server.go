@@ -139,6 +139,15 @@ func New(cfg Config) *Server {
 }
 
 // Calls is the number of calls held.
+// DTLSCertNotAfter is when the process's DTLS certificate expires; zero
+// without one (ops review V4).
+func (s *Server) DTLSCertNotAfter() time.Time {
+	if s.cfg.DTLSCert == nil {
+		return time.Time{}
+	}
+	return s.cfg.DTLSCert.NotAfter
+}
+
 func (s *Server) Calls() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) }
 
 // PortsInUse is the number of RTP ports leased from the pool.

@@ -57,7 +57,7 @@ func FuzzHandshake(f *testing.F) {
 // req: DTL-019
 func FuzzExtensions(f *testing.F) {
 	f.Add(with16(nil, func(b []byte) []byte { return append(b, clientExts([]uint16{1, 2})...) }))
-	f.Add(marshalServerHello(make([]byte, 32), 1, true))
+	f.Add(marshalServerHello(make([]byte, 32), 1, helloAnswer{ems: true, reneg: true, points: true}))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = parseExts(b)
 		_, _ = parseClientHello(b)

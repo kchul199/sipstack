@@ -98,4 +98,30 @@ DTL-016(새 연관, 전환 중 끊김 없음), DTL-018(b2b 브리지 뒤 re-INVI
 | S3 | `release.yml`: 태그 이름을 `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`로 먼저 거르고, 단계 값은 `env`로 넘겨 셸에 펼치지 않는다 | 정규식에 `v1.1.1$(curl${IFS}x|sh)`, `v1.2.3;id` 거부 확인, YAML 읽기 |
 | R12 | 300~302만 Contact로 다시 건다. 305, 380은 호의 실패다. UAC-018 문구도 고쳤다 | `TestRedirectLimits`, 변이(3xx 전체로 되돌림) 실패 |
 
-남은 P2: S4·V7(액션·이미지 고정, 쓰기 토큰 잡 분리, 태그가 main에 있는지), V4(DTLS 인증서 만료 지표), R4~R8·R9 나머지·두 번째 R8(DTLS·SDP 세부), D1, D3, F3·R10, F4·R11, R14, RSN-001 CANCEL. R13은 사용자 결정 뒤에 고친다.
+### 7.2 남은 P2와 R13 (12/11 사용자 지시)
+
+| ID | 수정 | 확인 |
+| --- | --- | --- |
+| R13 | `ua.Backoff`를 `min × 2^n`으로 바꿨다(첫 대기 30~60초, D-59) | `TestRegisterBackoff`, `TestRegisterRetryAfterShort` |
+| R4 | 클라이언트가 MKI를 제안해도 빈 MKI로 답한다(RFC 5764 §4.1.3) | `TestHelloDetails` |
+| R5 | 핸드셰이크 뒤 서버에 온 재협상 ClientHello에는 no_renegotiation 경고만 보내고 연관을 유지한다(RFC 5746 §4.4) | 같음 |
+| R6 | ClientHello에 SCSV를 빼고 renegotiation_info 확장만 보낸다(RFC 5746 §3.3) | 같음 |
+| R7 | ServerHello는 클라이언트가 보낸 확장(RI 또는 SCSV, point_formats, EMS)에만 답한다 | 같음 |
+| R8 | HelloVerifyRequest의 server_version을 DTLS 1.0(`fe ff`)으로 보낸다(RFC 6347 §4.2.1) | 같음 |
+| 두 번째 R8 | 지문은 우리가 아는 가장 강한 해시의 집합만 비교한다(RFC 8122 §5.1) | `TestFingerprintStrongest` |
+| R9 나머지 | 상대 제안에 `a=tls-id`가 있으면 레그마다 고정한 우리 값으로 답하고, 재제안에도 같은 값을 넣는다. 없으면 넣지 않는다(RFC 8842 §5.3, §5.5) | `TestTLSID` |
+| D1 | `SetDTLS`는 `dtlsTick`만 부른다 | 미디어 시험 |
+| D3 | 핸드셰이크가 끝나면 SRTP 키를 꺼내 두고 master secret, transcript, ECDH 키를 지운다 | `TestExporterSplit` |
+| F3, R10 | 재키 offer는 우리 직전 기술에서 키만 바꾼 사본이다(같은 m= 줄, 우리 방향). 보류 중이면 그대로 보류다 | `TestSRTPRekeyHold491SameKey` |
+| F4, R11 | 재키의 491과 겹친 offer는 2.1~4초 뒤 최대 3번 다시 한다. ua의 자체 491 재시도는 끄고 b2b가 맡는다. 상대가 같은 키로 답하면 `vbgw_srtp_rekey_failed_total`로 센다 | 같음 |
+| RSN-001 | CANCEL의 `Reason: Q.850`을 읽어 CDR `q850`과 봇 `end`에 싣는다(`ua.Call.CancelQ850`) | `TestCDRQ850` |
+| R14 ① | History-Info는 뒤 항목에 `cause` URI 파라미터나 `mp` 태그가 있을 때만 전환으로 본다. 등록기의 `rc` 항목은 전환이 아니다 | `TestDiversionOf` |
+| R14 ② | multipart의 SDP가 아닌 부분이 `handling=required`를 적었으면 415. 파라미터가 없으면 optional로 본다(D-62 임시 적용). 모든 부분을 본다 | `TestUASMultipartRejected` |
+| V4 | `vbgw_media_dtls_cert_expiry_seconds` 지표, 런북 경보 표(3일 미만 경고) | vbgw-media `/metrics`에서 확인(약 30일) |
+| S4, V7 | 액션을 커밋 SHA로, 베이스 이미지를 digest로 고정했다. checkout은 `persist-credentials: false`. 릴리스는 CI 전체(`workflow_call`)를 읽기 토큰으로 먼저 돌리고, 쓰기 토큰은 게시 잡에만 준다. 태그 커밋이 main에 있어야 한다. `latest`는 가장 높은 릴리스에만 붙인다 | YAML 읽기, 고정한 베이스로 이미지 빌드 |
+
+변이 확인: R4~R8, 지문, D3, F3, F4, R11, RSN-001, R14 ①② 모두 고친 줄을 되돌리면 해당 시험이 실패했다. D1은 시험으로 가르지 못한다(Tick 전체를 돌아도 결과가 같다).
+
+그 밖에(검수 밖, 스모크로 찾음): vbgw의 미디어 재연결 대기가 1.6초에서 3.2초로 두 배가 되어 설계 상한 2초를 넘었다(`b2b/pool.go`). 미디어가 3초 넘게 내려가 있으면 `vbgw_media_ha.py`가 실패했다. 상한 2초로 고친 뒤 5번 연속 통과.
+
+남은 지적: 없음(P0·P1·P2 모두 처리). D-62는 사용자 확인 대기.

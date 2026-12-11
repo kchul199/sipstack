@@ -266,7 +266,7 @@ func TestCDRNumbersOnceAfterRetry(t *testing.T) {
 // The Q.850 cause a peer gives goes into the record and, with the release,
 // to the media process for the bot's end; the B leg's failure cause too
 // (RSN-002, RSN-003).
-// req: RSN-002, RSN-003
+// req: RSN-001, RSN-002, RSN-003
 func TestCDRQ850(t *testing.T) {
 	addr := func(g *rig) string { return fmt.Sprintf("127.0.0.1:%d", g.port) }
 	var qm qMedia
@@ -288,6 +288,23 @@ func TestCDRQ850(t *testing.T) {
 	recv(t, g2.caller, "SIP/2.0 486")
 	if r := one(t, read2()); r["q850"] != 17.0 {
 		t.Fatalf("B leg's cause: %v", r)
+	}
+	// the caller's CANCEL carries the cause (RSN-001, function review)
+	g3, read3 := cdrRig(t, true, nil)
+	inv := g3.callerReq("INVITE", 1, "", "", sdpBody(30000, "sendrecv"))
+	g3.send(g3.caller, addr(g3), inv)
+	bInv3, bf3 := recv(t, g3.agent, "INVITE")
+	g3.send(g3.agent, bf3.String(), reply(bInv3, 180, "", ""))
+	recv(t, g3.caller, "SIP/2.0 180")
+	cancel := strings.Replace(strings.Replace(inv, "INVITE sip:", "CANCEL sip:", 1), "CSeq: 1 INVITE", "CSeq: 1 CANCEL", 1)
+	cancel = cancel[:strings.Index(cancel, "Content-Type:")] + "Reason: Q.850;cause=19\r\nContent-Length: 0\r\n\r\n"
+	g3.send(g3.caller, addr(g3), cancel)
+	recv(t, g3.caller, "SIP/2.0 487")
+	c, _ := recv(t, g3.agent, "CANCEL")
+	g3.send(g3.agent, bf3.String(), reply(c, 200, "", ""))
+	g3.send(g3.agent, bf3.String(), reply(bInv3, 487, "", ""))
+	if r := one(t, read3()); r["q850"] != 19.0 || r["cause"] != "cancelled" {
+		t.Fatalf("CANCEL's cause: %v", r)
 	}
 }
 

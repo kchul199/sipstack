@@ -162,13 +162,16 @@ type Call struct {
 	Req    *syntax.Message // the INVITE as the application sees it (Rewrite may change it)
 	orig   *syntax.Message // the INVITE as it came, once Rewrite ran: our answers and the dialog use it
 	Dialog *Dialog         // set by Accept
-	srv    *Server
-	tx     transaction.ServerTx
-	tag    string
-	final  bool
-	key    string
-	rel    *relState    // reliable provisional responses (PRK)
-	early  *sdp.Session // answer sent in a 183 (OAN-006)
+	// CancelQ850 is the Q.850 cause in the caller's CANCEL (RFC 3326,
+	// RSN-001), 0 without one; set before OnCancelled
+	CancelQ850 int
+	srv        *Server
+	tx         transaction.ServerTx
+	tag        string
+	final      bool
+	key        string
+	rel        *relState    // reliable provisional responses (PRK)
+	early      *sdp.Session // answer sent in a 183 (OAN-006)
 	// UPDATE in the early dialog (RFC 3311 §5.1)
 	inUp     *Update
 	upCSeq   uint32
@@ -537,6 +540,7 @@ func (s *Server) OnCancel(cancel transaction.ServerTx, target transaction.Server
 	r := c.response(487)
 	if err := target.Respond(r); err == nil {
 		c.final = true
+		c.CancelQ850 = syntax.Q850Cause(creq)
 		s.Stats.Cancelled.Add(1)
 		if !c.lookup {
 			s.app.OnCancelled(c)

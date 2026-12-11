@@ -9,8 +9,10 @@ import (
 // diversionOf is where a diverted call was first headed and why (VBG-028):
 // the last Diversion entry (RFC 5806: the newest comes first) with its
 // reason, else the first History-Info entry (RFC 7044: the original
-// Request-URI) with its cause URI parameter (RFC 4458) when there are two
-// or more entries. "" when the call was not diverted.
+// Request-URI) when a later entry says the request was diverted: a cause
+// URI parameter (RFC 4458) or an mp tag (RFC 7044 §10.3). An entry that
+// only maps an AOR to a contact (rc) is no diversion (rfc review R14).
+// "" when the call was not diverted.
 func diversionOf(m *syntax.Message) (from, why string) {
 	var div []syntax.NameAddr
 	for _, v := range m.Headers.Values("Diversion") {
@@ -32,13 +34,25 @@ func diversionOf(m *syntax.Message) (from, why string) {
 			}
 		}
 	}
-	if len(hi) < 2 {
-		return "", ""
+	for _, e := range hi[min(1, len(hi)):] {
+		p, cause := e.URI.Param("cause") // the cause sits on the entry the diversion made
+		if cause {
+			return hi[0].URI.User, p.Value
+		}
+		if hasParam(e.Params, "mp") {
+			return hi[0].URI.User, ""
+		}
 	}
-	if p, ok := hi[1].URI.Param("cause"); ok { // the cause sits on the entry the diversion made
-		why = p.Value
+	return "", ""
+}
+
+func hasParam(ps []syntax.Param, name string) bool {
+	for _, p := range ps {
+		if strings.EqualFold(p.Name, name) {
+			return true
+		}
 	}
-	return hi[0].URI.User, why
+	return false
 }
 
 func paramOf(ps []syntax.Param, name string) string {

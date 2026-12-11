@@ -1,7 +1,10 @@
 package b2b
 
 import (
+	"bytes"
 	"crypto/rand"
+	mrand "math/rand/v2"
+	"time"
 
 	"sipstack/sdp"
 	"sipstack/syntax"
@@ -34,16 +37,20 @@ func (b *B2B) rekey(st *state, mid string) {
 	c := sd.caps
 	c.SRTPKey = make([]byte, sdp.SRTPKeyLen)
 	_, _ = rand.Read(c.SRTPKey)
-	c.SRTP = sdp.SRTPRequired // the offer carries the new key (RTP/SAVP)
-	c.Dir = cur.dir
-	offer := sdp.NewOffer(c, 0, 0)
+	// our last description with the new key: the same m= lines and our own
+	// direction, so a held call stays held (RFC 3264 §8, review F3, R10)
+	offer, ok := sdp.ReKey(sd.neg.Local(), c.SRTPKey)
+	if !ok {
+		return
+	}
 	if err := sd.neg.SendOffer(offer); err != nil {
-		return // an offer is out already; the next warning tries again
+		b.rekeyLater(st, mid) // another offer is out: try again after it (review F4)
+		return
 	}
 	st.rekeying = true
 	b.Stats.Rekeys.Add(1)
-	done := func(code int, resp *syntax.Message) { b.rekeyDone(st, sd, c, dlg, code, resp) }
-	opts := ua.ReinviteOpts{ContentType: ua.SDPType, Body: offer.Bytes()}
+	done := func(code int, resp *syntax.Message) { b.rekeyDone(st, sd, c, dlg, cur, code, resp) }
+	opts := ua.ReinviteOpts{ContentType: ua.SDPType, Body: offer.Bytes(), NoRetry: true} // a 491 comes back here: rekeyLater retries with a new offer
 	if dlg == st.aDlg {
 		b.cfg.Server.Reinvite(dlg, opts, done)
 		return
@@ -55,9 +62,41 @@ func (b *B2B) rekey(st *state, mid string) {
 	}
 }
 
-func (b *B2B) rekeyDone(st *state, sd side, c sdp.Caps, dlg *ua.Dialog, code int, resp *syntax.Message) {
+// rekeyGlare is the wait before re-keying again after a 491 or a crossing
+// offer (RFC 3261 §14.1: 2.1 to 4 s for the side that did not start the
+// call; we use it on both legs). Tests shorten it.
+var rekeyGlare = func() time.Duration { return 2100*time.Millisecond + mrand.N(1900*time.Millisecond) } //nolint:gosec // timing jitter, not a secret
+
+// rekeyTriesMax bounds the retries of one re-keying.
+const rekeyTriesMax = 3
+
+// rekeyLater tries the re-keying of mid again after the glare wait, at most
+// rekeyTriesMax times: the key warning came once and does not come again
+// (review F4, R11).
+func (b *B2B) rekeyLater(st *state, mid string) {
+	if st.rekeyTries >= rekeyTriesMax {
+		b.Stats.RekeyFailed.Add(1)
+		return
+	}
+	st.rekeyTries++
+	cid, _ := st.a.Req.CallID()
+	time.AfterFunc(rekeyGlare(), func() {
+		b.post(cid, func() {
+			if !st.ended {
+				b.rekey(st, mid)
+			}
+		})
+	})
+}
+
+func (b *B2B) rekeyDone(st *state, sd side, c sdp.Caps, dlg *ua.Dialog, cur stream, code int, resp *syntax.Message) {
 	st.rekeying = false
 	if st.ended {
+		return
+	}
+	if code == 491 {
+		sd.neg.Rollback()
+		b.rekeyLater(st, sd.mid) // glare: again after the wait
 		return
 	}
 	if code < 200 || code >= 300 {
@@ -70,6 +109,12 @@ func (b *B2B) rekeyDone(st *state, sd side, c sdp.Caps, dlg *ua.Dialog, code int
 	if err != nil || !ok || s.srtp == nil {
 		b.Stats.RekeyFailed.Add(1)
 		return
+	}
+	st.rekeyTries = 0
+	if bytes.Equal(s.srtp.Rx, cur.srtp.Rx) {
+		// the peer kept its key: our receive side goes on to its limit
+		// (RFC 4568 §7.1.4 lets it; counted so the operator sees it, R11)
+		b.Stats.RekeyFailed.Add(1)
 	}
 	c.SRTP = sd.caps.SRTP
 	if dlg == st.aDlg {

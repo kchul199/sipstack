@@ -175,9 +175,7 @@ func (p *MediaPool) keep(ctx context.Context, n *MediaNode) {
 				return
 			case <-time.After(wait):
 			}
-			if wait < 2*time.Second {
-				wait *= 2
-			}
+			wait = min(2*wait, 2*time.Second) // at most 2 s (before: 1.6 s doubled to 3.2 s)
 			continue
 		}
 		wait = 200 * time.Millisecond

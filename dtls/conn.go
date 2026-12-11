@@ -74,14 +74,15 @@ func Result(err error) string {
 
 // Alert descriptions (RFC 5246 §7.2).
 const (
-	alertClose        = 0
-	alertHandshake    = 40
-	alertBadCert      = 42
-	alertIllegalParam = 47
-	alertDecode       = 50
-	alertDecrypt      = 51
-	alertProtoVersion = 70
-	alertInternal     = 80
+	alertClose           = 0
+	alertNoRenegotiation = 100
+	alertHandshake       = 40
+	alertBadCert         = 42
+	alertIllegalParam    = 47
+	alertDecode          = 50
+	alertDecrypt         = 51
+	alertProtoVersion    = 70
+	alertInternal        = 80
 )
 
 type state uint8
@@ -146,7 +147,9 @@ type Conn struct {
 	buffered   int
 	hello      *assembly // a fragmented ClientHello being collected (server)
 	helloSeq   uint16
-	noCookie   bool // tests: a server that sends no HelloVerifyRequest, like BoringSSL's
+	noCookie   bool        // tests: a server that sends no HelloVerifyRequest, like BoringSSL's
+	answer     helloAnswer // what our ServerHello answers (server)
+	srtpKeys   SRTPKeys    // exported when the handshake is done; master and transcript are then cleared
 	reqCert    bool
 	msgEpoch   uint16 // epoch of the message being processed
 

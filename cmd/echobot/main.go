@@ -120,7 +120,7 @@ func (t *echoApp) newCall() (*call, error) {
 		if cr, err := sdp.NewICECreds(); err == nil {
 			c.caps.ICE = &cr
 		}
-		c.caps.DTLS = &sdp.DTLSCaps{Fingerprint: t.dtlsCert.Fingerprint().String()}
+		c.caps.DTLS = sdp.NewDTLSCaps(t.dtlsCert.Fingerprint().String())
 	}
 	return c, nil
 }

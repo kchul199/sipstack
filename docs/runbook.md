@@ -60,6 +60,7 @@ vbgw, vbgw-media, sipproxy를 운영하는 사람이 장애 때 처음 펴는 �
 | `vbgw_media_up` 감소 | 경고 | 미디어 프로세스를 잃었다 |
 | `vbgw_registered{trunk}` 0이 5분 | 위험 | 그 트렁크로 호가 오지 않는다 |
 | `sip_tls_cert_expiry_seconds` < 14일 | 경고 | 인증서 교체 |
+| `vbgw_media_dtls_cert_expiry_seconds` < 3일 | 경고 | 그 vbgw-media를 롤링 재시작(DTLS 인증서는 시작할 때 30일짜리로 만든다) |
 | `vbgw_bot_connect_failed_total`, `vbgw_bot_lost_total` 증가율 | 경고 | 봇 엔진 상태 |
 | `vbgw_media_dtls_handshakes_total{result!="ok"}` 비율 > 5 % | 경고 | 브라우저 경로 |
 | `cdr_*` 쓰기 실패·버림 증가 | 위험 | CDR 손실 |

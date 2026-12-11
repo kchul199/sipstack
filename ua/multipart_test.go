@@ -19,7 +19,8 @@ func TestUASMultipartOffer(t *testing.T) {
 	a := &app{}
 	_, s := newServer(t, a, ServerConfig{})
 	n := sdp.NewNegotiator(5)
-	body := mixed("Content-Type: application/sdp\r\n\r\n"+oanOffer, isupPart)
+	// ISUP without a handling parameter is taken as optional too (D-62)
+	body := mixed("Content-Type: application/sdp\r\n\r\n"+oanOffer, isupPart, "Content-Type: application/isup\r\nContent-Disposition: signal\r\n\r\n\x01")
 	tx, err := inviteWith(t, s, a, "multipart/mixed;boundary=b1", body, n)
 	if err != nil || last(tx).StatusCode != 200 || n.Remote() == nil {
 		t.Fatalf("err %v codes %v", err, codes(tx))
@@ -35,6 +36,8 @@ func TestUASMultipartRejected(t *testing.T) {
 		{"multipart/mixed;boundary=b1", "--b1\r\nContent-Type: application/sdp\r\n\r\n" + oanOffer}, // never closed
 		{"multipart/mixed", mixed("Content-Type: application/sdp\r\n\r\n" + oanOffer)},              // no boundary
 		{"text/plain", "hello"},
+		// a part we must understand and do not (RFC 5621 §8.1, rfc review R14)
+		{"multipart/mixed;boundary=b1", mixed("Content-Type: application/sdp\r\n\r\n"+oanOffer, strings.Replace(isupPart, "handling=optional", "handling=required", 1))},
 	} {
 		a := &app{}
 		_, s := newServer(t, a, ServerConfig{})

@@ -278,12 +278,23 @@ func TestPRFVector(t *testing.T) {
 
 // req: DTL-006
 func TestExporterSplit(t *testing.T) {
-	p := newPair(t, Config{}, Config{})
-	p.run(5 * time.Second)
-	m := prf(p.c.master, "EXTRACTOR-dtls_srtp", append(p.c.crand[:], p.c.srand[:]...), 60)
-	ck, _ := p.c.Keys()
+	master := bytes.Repeat([]byte{7}, 48)
+	c := &Conn{cfg: Config{Role: Client}, st: stDone, master: append([]byte(nil), master...), transcript: []byte{1}}
+	c.crand[0], c.srand[0] = 1, 2
+	m := prf(master, "EXTRACTOR-dtls_srtp", append(c.crand[:], c.srand[:]...), 60)
+	c.forget()
+	ck, _ := c.Keys()
 	if !bytes.Equal(ck.Local[:16], m[:16]) || !bytes.Equal(ck.Local[16:], m[32:46]) || !bytes.Equal(ck.Remote[:16], m[16:32]) || !bytes.Equal(ck.Remote[16:], m[46:60]) {
 		t.Fatal("client key, server key, client salt, server salt order")
+	}
+	// the finished handshake keeps the keys, not the secrets (design review D3)
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	p.checkKeys()
+	for _, x := range []*Conn{p.c, p.s} {
+		if x.master != nil || x.transcript != nil || x.priv != nil {
+			t.Fatalf("%v kept the master secret, transcript or ECDH key", x.cfg.Role)
+		}
 	}
 }
 
@@ -594,5 +605,82 @@ func TestFragmentedClientHello(t *testing.T) {
 			t.Fatalf("seed %d: client %v %v, server %v %v", seed, p.c.st, p.errC, p.s.st, p.errS)
 		}
 		p.checkKeys()
+	}
+}
+
+// Hello details (rfc review R4-R8): an offered MKI is answered with an
+// empty one, a renegotiating ClientHello after the handshake gets a
+// no_renegotiation warning, our ClientHello sends the renegotiation_info
+// extension without the SCSV, the ServerHello echoes only extensions the
+// client sent, and HelloVerifyRequest carries DTLS 1.0.
+// req: DTL-013, DTL-005, DTL-014
+func TestHelloDetails(t *testing.T) {
+	base := func() *clientHello {
+		return &clientHello{ext: exts{sigAlgs: []uint16{sigECDSAP256SHA256}, srtp: []uint16{1}, groups: []uint16{groupP256}}, suites: []uint16{suiteECDHEECDSAAES128GCM}, comps: []byte{0}}
+	}
+	m := base()
+	m.ext.srtpMKI = []byte{1, 2}
+	s := New(Config{Role: Server, Cert: mustCert(t)})
+	if err := s.acceptHello(m); err != nil {
+		t.Fatalf("MKI refused: %v", err)
+	}
+	sh, err := parseServerHello(marshalServerHello(make([]byte, 32), 1, s.answer))
+	if err != nil || sh.ext.reneg || sh.ext.hasPoints || sh.ext.ems || len(sh.ext.srtpMKI) != 0 {
+		t.Fatalf("ServerHello to a bare hello: %+v %v", sh.ext, err)
+	}
+	m = base()
+	m.suites = append(m.suites, scsvRenegotiation)
+	m.ext.hasPoints, m.ext.ems = true, true
+	if err := s.acceptHello(m); err != nil {
+		t.Fatal(err)
+	}
+	if sh, _ = parseServerHello(marshalServerHello(make([]byte, 32), 1, s.answer)); !sh.ext.reneg || !sh.ext.hasPoints || !sh.ext.ems {
+		t.Fatalf("ServerHello to SCSV, points, EMS: %+v", sh.ext)
+	}
+	c := New(Config{Role: Client, Cert: mustCert(t)})
+	ch, err := parseClientHello(c.Start(time.Unix(0, 0))[0][recHdr+hsHdr:])
+	if err != nil || has16(ch.suites, scsvRenegotiation) || !ch.ext.reneg {
+		t.Fatalf("our ClientHello: suites %v reneg %v %v", ch.suites, ch.ext.reneg, err)
+	}
+	if hv := marshalHelloVerify([]byte{1}); hv[0] != 0xfe || hv[1] != 0xff {
+		t.Fatalf("HelloVerifyRequest version %x", hv[:2])
+	}
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	p.checkKeys()
+	rec := p.c.wr.seal(nil, ctHandshake, 1, p.c.nextSeq(1), fullMessage(hsClientHello, 9, []byte{1}))
+	out, err := p.s.Handle(rec, "c", p.now)
+	if err != nil || len(out) != 1 || !p.s.Done() {
+		t.Fatalf("renegotiation: %d %v", len(out), err)
+	}
+	if a, err := p.c.Handle(out[0], "s", p.now); err != nil || len(a) != 0 || !p.c.Done() {
+		t.Fatalf("client on the warning: %v", err)
+	}
+}
+
+// The certificate knows when it expires, for the expiry metric (ops review V4).
+// req: DTL-008
+func TestCertificateNotAfter(t *testing.T) {
+	c, err := NewCertificate(30 * 24 * time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Until(c.NotAfter); d < 29*24*time.Hour || d > 30*24*time.Hour {
+		t.Fatalf("NotAfter in %v", d)
+	}
+}
+
+// With fingerprints in several hashes only the strongest set counts (RFC
+// 8122 §5.1): a right SHA-256 does not save a wrong SHA-512.
+// req: DTL-002
+func TestFingerprintStrongest(t *testing.T) {
+	cert := mustCert(t)
+	good := cert.Fingerprint()
+	wrong512 := Fingerprint{Hash: "sha-512", Value: make([]byte, 64)}
+	if Match(cert.DER, []Fingerprint{good, wrong512}) {
+		t.Fatal("weaker hash matched while the strongest did not")
+	}
+	if !Match(cert.DER, []Fingerprint{good, {Hash: "md5", Value: []byte{1}}}) {
+		t.Fatal("unknown hash spoiled the match")
 	}
 }

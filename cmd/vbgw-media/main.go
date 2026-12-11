@@ -308,6 +308,9 @@ func mediaMetrics(srv *mediasrv.Server) string {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s{%s=%q,%s=%q,%s=%q} 1\n", name, help, name, kind, name, l[0], l[1], l[2], l[3], l[4], l[5])
 	})
 	put("vbgw_media_calls", "gauge", "legs held", float64(srv.Calls()))
+	if na := srv.DTLSCertNotAfter(); !na.IsZero() {
+		put("vbgw_media_dtls_cert_expiry_seconds", "gauge", "seconds until the DTLS certificate expires; it is made at start for 30 days (DTL-008)", time.Until(na).Seconds())
+	}
 	put("vbgw_media_ports_in_use", "gauge", "RTP ports leased (SOK-002)", float64(srv.PortsInUse()))
 	put("vbgw_bot_sessions", "gauge", "bot engine sessions open (SOK-002)", float64(v.Live.Load()))
 	for _, c := range []struct {

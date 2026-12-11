@@ -4,8 +4,9 @@
 #   docker build -f deploy/docker/Dockerfile --target vbgw .
 # The run stage is distroless static nonroot (UID 65532, no shell).
 
-ARG GO_IMAGE=golang:1.26.1-bookworm
-ARG RUN_IMAGE=gcr.io/distroless/static-debian12:nonroot
+# base images by digest (security review S4); change tag and digest together
+ARG GO_IMAGE=golang:1.26.1-bookworm@sha256:ab3d6955bbc813a0f3fdf220c1d817dd89c0b3f283777db8ece4a32fe7858edd
+ARG RUN_IMAGE=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 FROM ${GO_IMAGE} AS build
 WORKDIR /src

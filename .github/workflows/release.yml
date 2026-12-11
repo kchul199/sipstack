@@ -1,23 +1,32 @@
-# Release (PKG-008, PKG-009, D-58 ③): pushing a tag vX.Y.Z runs the
-# checks, builds linux amd64 and arm64 executables with sha256sums, pushes
-# the three images to GHCR (ghcr.io/<owner>/sipstack-<process>:X.Y.Z) and
-# makes a GitHub release whose notes are docs/releases/vX.Y.Z.md. A tag
-# without notes fails before anything is published.
+# Release (PKG-008, PKG-009, D-58 ③): pushing a tag vX.Y.Z runs the whole
+# CI (ci.yml: tests, lint, reqcheck, smoke, images) with a read-only token,
+# then, on a tag of a commit on main, builds linux amd64 and arm64
+# executables with sha256sums, pushes the three images to GHCR
+# (ghcr.io/<owner>/sipstack-<process>:X.Y.Z, and latest only for the
+# highest release) and makes a GitHub release whose notes are
+# docs/releases/vX.Y.Z.md. A tag without notes fails before anything is
+# published. Actions and base images are pinned (security review S4).
 name: release
 on:
   push:
     tags: ["v*.*.*"]
 permissions:
-  contents: write
-  packages: write
+  contents: read
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml # the checks run without the write token (ops review V7)
   release:
+    needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: tag and release notes
@@ -25,11 +34,8 @@ jobs:
         run: |
           [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad tag: ${GITHUB_REF_NAME}" >&2; exit 1; }
           test -s "docs/releases/${GITHUB_REF_NAME}.md"
-      - name: checks
-        run: |
-          go vet ./...
-          test -z "$(gofmt -l .)"
-          go test -race -count=1 ./...
+      - name: tag is on main
+        run: git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || { echo "the tag's commit is not on main" >&2; exit 1; }
       - name: version
         id: v
         run: |
@@ -55,9 +61,9 @@ jobs:
           done
           ./build/sipstack-${GITHUB_REF_NAME}-linux-amd64/vbgw -version
           (cd dist && sha256sum *.tar.gz > sha256sums.txt)
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -69,11 +75,15 @@ jobs:
           DATE: ${{ steps.v.outputs.date }}
           OWNER: ${{ steps.v.outputs.owner }}
         run: |
+          # latest moves only to the highest release, not to a later patch of an older line
+          top=$(git tag -l 'v*.*.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
           for t in vbgw vbgw-media sipproxy; do
             img="ghcr.io/${OWNER}/sipstack-$t"
+            tags=(-t "$img:${GITHUB_REF_NAME#v}")
+            [ "$top" = "${GITHUB_REF_NAME}" ] && tags+=(-t "$img:latest")
             docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile --target "$t" \
               --build-arg "VERSION=${VERSION}" --build-arg "COMMIT=${COMMIT}" --build-arg "DATE=${DATE}" \
-              -t "$img:${GITHUB_REF_NAME#v}" -t "$img:latest" --push .
+              "${tags[@]}" --push .
           done
       - name: GitHub release
         env:

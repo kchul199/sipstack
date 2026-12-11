@@ -1,6 +1,10 @@
 package sdp
 
-import "strings"
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"strings"
+)
 
 // DTLS-SRTP in SDP (DTL-001, DTL-003, DTL-017; RFC 5763, RFC 5764 §8,
 // RFC 8842, RFC 8843). We answer a UDP/TLS/RTP/SAVPF offer when the leg's
@@ -10,7 +14,16 @@ import "strings"
 // "sha-256 AB:CD:...", from the media process.
 type DTLSCaps struct {
 	Fingerprint string
+	TLSID       string // our a=tls-id for this leg, answered when the offer has one (RFC 8842 §5.3)
 	Role        string // our role in the association already up ("active", "passive"), else ""
+}
+
+// NewDTLSCaps are the caps for a leg with our fingerprint and a fresh
+// tls-id (24 base64url characters, RFC 8842 §4: 20 to 255 tls-id-char).
+func NewDTLSCaps(fingerprint string) *DTLSCaps {
+	b := make([]byte, 18)
+	_, _ = rand.Read(b) // crypto/rand does not fail (Go 1.24)
+	return &DTLSCaps{Fingerprint: fingerprint, TLSID: base64.RawURLEncoding.EncodeToString(b)}
 }
 
 // IsDTLSProto reports a DTLS-SRTP media protocol (RFC 5764 §8, RFC 5124).
@@ -98,6 +111,11 @@ func (c *Caps) dtlsAttrs(ans *Session, offer *Session, om, m *Media, setup strin
 	m.Attrs = append(m.Attrs,
 		Attr{Name: "fingerprint", Value: c.DTLS.Fingerprint, HasValue: true},
 		Attr{Name: "setup", Value: setup, HasValue: true})
+	if _, ok := offer.attrIn(om, "tls-id"); ok && c.DTLS.TLSID != "" {
+		// the same value every time: we keep the association (RFC 8842 §5.3);
+		// none when the offer has none
+		m.Attrs = append(m.Attrs, Attr{Name: "tls-id", Value: c.DTLS.TLSID, HasValue: true})
+	}
 	if !m.RTCPMux() {
 		m.Attrs = append(m.Attrs, Attr{Name: "rtcp-mux"})
 	}
@@ -194,6 +212,9 @@ func KeepDTLS(offer, prev *Session) bool {
 		m.Attrs = append(m.Attrs, Attr{Name: "fingerprint", Value: v, HasValue: true})
 	}
 	m.Attrs = append(m.Attrs, Attr{Name: "setup", Value: "actpass", HasValue: true})
+	if id, ok := pm.attr("tls-id"); ok { // the association is kept: the same tls-id (RFC 8842 §5.5)
+		m.Attrs = append(m.Attrs, Attr{Name: "tls-id", Value: id, HasValue: true})
+	}
 	if !m.RTCPMux() {
 		m.Attrs = append(m.Attrs, Attr{Name: "rtcp-mux"})
 	}

@@ -92,7 +92,7 @@ func (s *Session) SetDTLS(cfg *DTLSConfig) {
 	if old := s.dt.Swap(d); old != nil {
 		old.release()
 	}
-	s.Tick(time.Now()) // a client with a known path starts now
+	s.dtlsTick(time.Now()) // a client with a known path starts now (only the DTLS part of Tick: design review D1)
 }
 
 // DTLSDone reports a finished handshake.
