@@ -11,10 +11,11 @@
 | 기능 | 조건부 승인 | 0 | 2 | 2 | [function.md](review-m6/function.md) |
 | 서비스 운영 | 조건부 승인 | 0 | 2 | 6 | [ops.md](review-m6/ops.md) |
 | 설계(직접) | 조건부 승인 | 0 | 0 | 5 | [design.md](review-m6/design.md) |
+| RFC 준수(두 번째) | 불합격 | 1 | 1 | 7 | [rfc-2.md](review-m6/rfc-2.md) |
 
-다섯 관점 모두 P0이 없다. 관점끼리 겹치는 지적을 하나로 합치면 P1은 **7건**이다.
+RFC 관점은 재시작 과정에서 에이전트 두 개가 따로 봤다. 두 번째 검수자는 F2(`passReinvite`)를 임시 b2b 시험으로 재현했다. 상담사 쪽 보류 re-INVITE가 브라우저 레그에 `RTP/AVP` 제안으로 가서 브라우저가 거절하고, 받아 주더라도 `SetDTLS(nil)`로 SRTP가 꺼진다. 이 결과를 받아들여 이 항목을 **P0**으로 올린다. 관점끼리 겹치는 지적을 하나로 합치면 **P0 1건, P1 6건**이다.
 
-## 2. P1 (게이트 전에 고친다)
+## 2. P0, P1 (게이트 전에 고친다)
 
 | 합친 ID | 원래 ID | 파일 | 내용 |
 | --- | --- | --- | --- |
@@ -22,7 +23,7 @@
 | P1-2 | R1 | `dtls/handshake.go:114` | 클라이언트가 기대할 message_seq를 처음 받은 조각으로 정한다. HelloVerifyRequest를 보내지 않는 서버(BoringSSL, Chrome)에서 flight 4의 첫 데이터그램을 잃으면 handshake_failure로 끝난다. Start에서 `recvSeq = 0`으로 고정한다 |
 | P1-3 | R3 | `dtls/handshake.go:96-108` | 서버가 조각난 ClientHello를 재조립하지 않고 실패한다. ClientHello가 큰 클라이언트(PQ 키 공유 등)와 만나면 문제가 된다 |
 | P1-4 | F1 | `b2b/indialog.go:186-191` | 브리지된 브라우저 레그가 re-INVITE를 보내면 mctl `update`에서 DTLS와 ICE가 빠져 평문 RTP가 나간다. `reinviteDone`에서 `dtls`, `ice`도 옮긴다 |
-| P1-5 | F2 (R9 관련) | `b2b/indialog.go:124-126` | 상담사 쪽 re-INVITE가 브라우저 레그에 `RTP/AVP` offer로 간다. DTLS로 맺은 레그는 같은 proto, 지문, 역할, mid로 다시 제안한다(RFC 8842 §5.5) |
+| **P0-1** (옛 P1-5) | F2, R9, 두 번째 R1·R3 | `b2b/indialog.go:124-126`, `sdp/oan.go:149`, `sdp/dtls.go:55-85` | 상담사 쪽 re-INVITE가 브라우저 레그에 `RTP/AVP` offer로 간다. fingerprint, setup, mid, BUNDLE이 빠지고, 받아 주면 DTLS·SRTP가 꺼진다. DTLS로 맺은 레그는 같은 proto, 지문, 역할, mid로 다시 제안한다(RFC 8842 §5.5, RFC 3264 §8). actpass 재제안에서 이전 역할을 유지하는 것도 함께 고친다 |
 | P1-6 | V1 | `deploy/systemd/*.service` | 잘못된 플래그(종료 코드 2)에도 systemd가 계속 다시 띄운다. `RestartPreventExitStatus=2` |
 | P1-7 | V2 | `deploy/systemd/vbgw.service` | `-instance-file` 기본값이 상대 경로라 `ProtectSystem=strict` 아래에서 Outbound 등록을 켜면 시작하지 못한다. `WorkingDirectory=/var/lib/sipstack` |
 
@@ -32,6 +33,7 @@
 | --- | --- | --- |
 | DTLS | S2 | 쿠키 확인 전 깨진 패킷 하나로 서버 핸드셰이크가 실패한다(DTL-014) |
 | | R4~R8 | MKI가 있는 use_srtp에 빈 MKI로 답하지 않음, 서버 재협상 요청에 연관 종료, SCSV와 renegotiation_info 동시 전송, ServerHello에 상대가 보내지 않은 확장, HelloVerifyRequest의 server_version |
+| | 두 번째 R8 | 지문을 확인할 때 가장 강한 해시를 고르지 않고, 아무 해시나 하나 맞으면 통과한다(RFC 8122 §5) |
 | | D3 | 핸드셰이크 뒤에도 master secret과 transcript를 들고 있다 |
 | | D1 | `SetDTLS`가 Tick 전체를 한 번 더 돈다 |
 | SDP | R9 | re-offer의 actpass에 이전 역할을 유지하지 않는다, tls-id 없음(RFC 8842 §5.3) |
@@ -62,7 +64,7 @@ DTL-016(새 연관, 전환 중 끊김 없음), DTL-018(b2b 브리지 뒤 re-INVI
 
 ## 6. 다음
 
-1. P1 7건을 고치고 각각 회귀 시험을 붙인다(변이 확인).
+1. P0 1건과 P1 6건을 고치고 각각 회귀 시험을 붙인다(변이 확인).
 2. 값싼 P2(문서 V5·V6·V8·D4, V3, R12, D2, D5, S3)를 같이 고친다.
 3. R13은 사용자 결정 뒤에 고친다.
 4. 수정이 끝난 코드로 24시간 소크를 돌린다.
