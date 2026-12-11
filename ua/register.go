@@ -478,10 +478,11 @@ func (r *Registration) log(msg string, args ...any) {
 	}
 }
 
-// Backoff is the wait after the n-th failure in a row: min * 2^(n-1),
-// at most max, times a factor from [0.5, 1) (RFC 5626 §4.5).
+// Backoff is the wait after the n-th failure in a row: min * 2^n, at most
+// max, times a factor from [0.5, 1) (RFC 5626 §4.5: base-time *
+// 2^consecutive-failures; the first wait is 30-60 s, D-59).
 func Backoff(min, max time.Duration, n int, rnd float64) time.Duration {
-	w := float64(min) * math.Pow(2, float64(n-1))
+	w := float64(min) * math.Pow(2, float64(n))
 	if w > float64(max) || math.IsInf(w, 0) {
 		w = float64(max)
 	}

@@ -42,3 +42,4 @@
 | DTL-010 | 브라우저 랩 12/10(사용자 Mac, Chrome, `test/webrtc/lab.sh`, main `c5974d9`): echobot(WSS 5295)과 vbgw 봇 경로(WSS 5296, `-ice -dtls accept`)에 한 통 이상씩, 두 경로 모두 사용자가 내 목소리가 되돌아오는 것을 들어 확인. RTP 포트 캡처(`lab.sh judge`): SRTP 182바이트 7,278, STUN 134, DTLS 16, RTCP 27, 평문 RTP 0. vbgw CDR 두 줄 모두 `srtp: true`, 손실 0 % | 12/10 |
 | WSK-013 | 같은 랩: 브라우저(JsSIP)에서 wss로 echobot과 vbgw 봇에 INVITE, 200, ACK(페이지 로그 `confirmed`), Hang up으로 BYE(vbgw CDR `caller_bye`, 30.7초). 탭을 닫아 BYE 없이 끝난 호는 30초 무음 뒤 vbgw가 정리(CDR `media_lost`, 82.8초) | 12/10 |
 | ICE-017 | 같은 랩: 페이지 로그 `ice connected`와 `peer connection connected`(DTLS 완료) 두 경로 모두, 캡처의 STUN 점검 134개 | 12/10 |
+| DOC-001 | 사용자 판단으로 닫음(D-61, 12/11). 팀원 실행 기록은 없다. 근거: 새 Debian 12 systemd 컨테이너에서 `quickstart.md` 2~4장 명령을 그대로 따른 시험 실행 `test/quickstart/dryrun.sh`(12/10 12/12, 12/11 15/15, 컨테이너 안 23초). 소프트폰 소리 확인과 사람이 읽는 시간은 확인하지 않았다. 팀원이 해 보면 `quickstart-record.md`에 적는다 | 12/11 |

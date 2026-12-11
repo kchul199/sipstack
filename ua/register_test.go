@@ -127,11 +127,12 @@ func TestRegister(t *testing.T) {
 	}
 }
 
-// Failures wait 30 s, then twice as long each time (with jitter), at most
+// Failures wait 60 s * [0.5, 1), then twice as long each time, at most
 // 30 min; a 503 whose Retry-After is longer than that waits that long.
 // req: REG-018
 func TestRegisterBackoff(t *testing.T) {
-	if Backoff(30*time.Second, 30*time.Minute, 1, 0) != 15*time.Second || Backoff(30*time.Second, 30*time.Minute, 3, 0.999) < 119*time.Second ||
+	if Backoff(30*time.Second, 30*time.Minute, 1, 0) != 30*time.Second || Backoff(30*time.Second, 30*time.Minute, 1, 0.999) < 59*time.Second ||
+		Backoff(30*time.Second, 30*time.Minute, 3, 0.999) < 239*time.Second ||
 		Backoff(30*time.Second, 30*time.Minute, 30, 0.999) > 30*time.Minute {
 		t.Fatal("backoff")
 	}
@@ -147,9 +148,9 @@ func TestRegisterBackoff(t *testing.T) {
 	if len(g.cl.sent) != n+1 {
 		t.Fatal("no retry after Retry-After")
 	}
-	g.answer(500) // second failure: 30 s * 2 * 0.5 (rand 0)
+	g.answer(500) // second failure: 30 s * 2^2 * 0.5 (rand 0)
 	n = len(g.cl.sent)
-	g.e.run(29 * time.Second)
+	g.e.run(59 * time.Second)
 	if len(g.cl.sent) != n {
 		t.Fatal("backoff too short")
 	}
@@ -169,8 +170,8 @@ func TestRegisterBackoff(t *testing.T) {
 func TestRegisterRetryAfterShort(t *testing.T) {
 	g := newRegRig(t, nil)
 	g.r.Start()
-	// rand 0: the backoff after failures 1, 2, 3 is 15 s, 30 s, 60 s; each 503 says 5 s
-	for i, want := range []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second} {
+	// rand 0: the backoff after failures 1, 2, 3 is 30 s, 60 s, 120 s; each 503 says 5 s
+	for i, want := range []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second} {
 		g.answer(503, "Retry-After", "5")
 		n := len(g.cl.sent)
 		g.e.run(want - time.Second)
