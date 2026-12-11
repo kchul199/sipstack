@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"sync"
 )
 
 // Set with -ldflags -X; empty: from the module's build information.
@@ -93,10 +94,14 @@ func Exit(asked bool, name string, w io.Writer) {
 	}
 }
 
+// cached is Get, read once: the values do not change while the process
+// runs, and /metrics asks on every scrape (design review D5).
+var cached = sync.OnceValue(Get)
+
 // Collect emits sipstack_build_info 1 with the version labels (PKG-002);
 // it has the obs.Collector shape.
 func Collect(emit func(name, kind, help string, value float64, labels ...string)) {
-	i := Get()
+	i := cached()
 	emit("sipstack_build_info", "gauge", "1, labelled with the version of this executable", 1,
 		"version", i.Version, "commit", i.Commit, "go", i.Go)
 }

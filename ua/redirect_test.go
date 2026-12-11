@@ -54,6 +54,13 @@ func TestRedirectLimits(t *testing.T) {
 	if len(off.cl.invites) != 1 || len(off.app.failed) != 1 || off.app.failed[0] != 301 {
 		t.Fatalf("NoRedirect: %d INVITEs, failed %v", len(off.cl.invites), off.app.failed)
 	}
+	for _, code := range []int{305, 380} { // not new targets (RFC 3261 §21.3.5, §21.3.6)
+		x := newUACRig(t, nil, UACConfig{})
+		x.reply(x.cl.invites[0].req, code, "Contact", "<sip:proxy@192.0.2.7>")
+		if len(x.cl.invites) != 1 || len(x.app.failed) != 1 || x.app.failed[0] != code {
+			t.Fatalf("%d: %d INVITEs, failed %v", code, len(x.cl.invites), x.app.failed)
+		}
+	}
 	sips := newUACRig(t, func(o *InviteOpts) { o.Target = "sips:bob@example.com" }, UACConfig{TLS: true})
 	sips.reply(sips.cl.invites[0].req, 302, "Contact", "<sip:bob@192.0.2.9>")
 	if len(sips.cl.invites) != 1 {

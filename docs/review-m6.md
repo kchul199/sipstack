@@ -84,4 +84,18 @@ DTL-016(새 연관, 전환 중 끊김 없음), DTL-018(b2b 브리지 뒤 re-INVI
 
 확인: gofmt, `go vet`, `go test -race ./...`, golangci-lint 0건, reqcheck 883/902(변화 없음), `dryrun.sh` 15/15 통과(Debian 12 systemd 컨테이너, `systemd-analyze verify` 포함).
 
-남은 것: 3장의 P2(S2는 고침). R13은 사용자 결정 뒤에 고친다.
+### 7.1 값싼 P2 (같은 브랜치)
+
+| ID | 수정 | 확인 |
+| --- | --- | --- |
+| V3 | `/metrics`에 `vbgw_srtp_rekeys_total`, `vbgw_srtp_rekey_failed_total`, `vbgw_dtls_failed_calls_total`. 런북 4장 해당 줄에 지표를 더했다 | vbgw를 띄워 `/metrics`에서 세 줄 확인 |
+| V5 | 빠른 시작의 이미지 태그 `:0.6.0`(릴리스 워크플로와 같다) | 문서 |
+| V6 | 런북 종료 표: 반대로 적으면 vbgw-media가 먼저 내려간다 | 문서(12/10 재현과 같다) |
+| V8 | 빠른 시작 `docker run`에 `--restart on-failure:5`, `--stop-timeout 330`(vbgw)·`30`(vbgw-media)과 종료 순서 | 문서 |
+| D4 | `architecture.md`: 구조도의 `dtls`, 2장 행, 3장 의존 규칙, 5장 DTLS-SRTP 경계 | 문서 |
+| D2 | echobot이 DTLS 실패를 `dtls_ended`로 따로 센다. 통계 줄에 `rx_ended`, `dtls_ended`를 낸다(전에는 `rx_ended`를 세기만 하고 내지 않았다) | 스모크 |
+| D5 | `sipstack_build_info`는 한 번만 읽는다(`sync.OnceValue`) | `TestBuildInfoMetric`: 값을 바꿔도 다시 읽지 않음 |
+| S3 | `release.yml`: 태그 이름을 `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`로 먼저 거르고, 단계 값은 `env`로 넘겨 셸에 펼치지 않는다 | 정규식에 `v1.1.1$(curl${IFS}x|sh)`, `v1.2.3;id` 거부 확인, YAML 읽기 |
+| R12 | 300~302만 Contact로 다시 건다. 305, 380은 호의 실패다. UAC-018 문구도 고쳤다 | `TestRedirectLimits`, 변이(3xx 전체로 되돌림) 실패 |
+
+남은 P2: S4·V7(액션·이미지 고정, 쓰기 토큰 잡 분리, 태그가 main에 있는지), V4(DTLS 인증서 만료 지표), R4~R8·R9 나머지·두 번째 R8(DTLS·SDP 세부), D1, D3, F3·R10, F4·R11, R14, RSN-001 CANCEL. R13은 사용자 결정 뒤에 고친다.

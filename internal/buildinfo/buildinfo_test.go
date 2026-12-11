@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -20,7 +21,8 @@ func set(t *testing.T, v, c, d string) {
 	t.Helper()
 	ov, oc, od := Version, Commit, Date
 	Version, Commit, Date = v, c, d
-	t.Cleanup(func() { Version, Commit, Date = ov, oc, od })
+	cached = sync.OnceValue(Get)
+	t.Cleanup(func() { Version, Commit, Date = ov, oc, od; cached = sync.OnceValue(Get) })
 }
 
 // req: PKG-001
@@ -81,5 +83,11 @@ func TestBuildInfoMetric(t *testing.T) {
 	Collect(func(n, _, _ string, v float64, l ...string) { name, labels, val = n, l, v })
 	if name != "sipstack_build_info" || val != 1 || len(labels) != 6 || labels[0] != "version" || labels[1] != "v0.6.0" || labels[3] != "abc" || labels[4] != "go" {
 		t.Fatalf("%s %v %v", name, labels, val)
+	}
+	// read once: a later change is not seen by the next scrape (design review D5)
+	Version = "v9.9.9"
+	Collect(func(n, _, _ string, v float64, l ...string) { labels = l })
+	if labels[1] != "v0.6.0" {
+		t.Fatalf("read again: %v", labels)
 	}
 }
