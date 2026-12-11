@@ -29,12 +29,17 @@
 ## 1.2 VBGW 배치
 
 ```
-PBX·SBC·트렁크 ──SIP──> 앞단(Kamailio dispatcher 또는 DNS SRV) ──> vbgw 노드 1, 2 ...
-                                                                    │ mctl(루프백·유닉스 소켓)
-PBX·SBC·트렁크 ──RTP──────────────────────────────────────────> vbgw-media a, b ...
-                                                                    │ WebSocket 또는 gRPC(호마다)
-                                                                    └──> 봇 엔진
-vbgw ──SIP(B 레그, REFER)──> 상담사(PBX 내선)
+[PBX·SBC·트렁크]
+   │ SIP                         │ RTP
+   ▼                             │
+[앞단: Kamailio 또는 DNS SRV]    │
+   │ SIP                         │
+   ▼                             ▼
+[vbgw 노드 1, 2 ...] ──mctl──> [vbgw-media a, b ...]
+   │                    (루프백·유닉스 소켓)
+   │ SIP(B 레그, REFER)          │ WebSocket 또는 gRPC(호마다)
+   ▼                             ▼
+[상담사(PBX 내선)]             [봇 엔진]
 ```
 
 - 시그널링 프로세스 하나가 미디어 프로세스 여러 개를 쓴다. 새 호는 호가 가장 적은 미디어로 가고, B 레그는 A 레그와 같은 미디어로 간다.
@@ -52,8 +57,8 @@ vbgw ──SIP(B 레그, REFER)──> 상담사(PBX 내선)
 
 - 방식: WebSocket 또는 gRPC, 호마다 연결 하나. 게이트웨이가 연결을 건다.
 - 오디오: 16비트 raw PCM, 8 kHz 또는 16 kHz(`vbgw-media -bot-rate`).
-- 규격: `docs/vbgw-protocol.md` v0.4, `vbgw.proto`. 시작(start)에 발신·착신 정보와 착신 전환 정보, 끝(end)에 Q.850 원인을 싣는다.
-- 봇은 전환(transfer), DTMF, 끊기를 요청할 수 있다.
+- 규격: `docs/vbgw-protocol.md` v0.4, `vbg/vbgw.proto`. 시작(start)에 발신·착신 정보와 착신 전환 정보, 끝(end)에 Q.850 원인을 싣는다.
+- 봇은 재생 취소(`clear`, 끼어들기), 재생 표시(`mark`), 전환(`transfer`), DTMF 보내기(`send_dtmf`), 끊기(`hangup`)를 보낼 수 있다.
 
 ## 1.5 개인정보
 
