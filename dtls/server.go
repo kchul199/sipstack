@@ -23,10 +23,10 @@ func (c *Conn) cookieFor(from string, random []byte) []byte {
 func (c *Conn) clientHello(r record, seq uint16, body []byte, from string, now time.Time) [][]byte {
 	m, err := parseClientHello(body)
 	if err != nil {
-		return c.fail(err, alertFor(err))
+		return nil // before the cookie: dropped, no state (DTL-014, review S2)
 	}
 	want := c.cookieFor(from, m.random[:])
-	if !hmac.Equal(m.cookie, want) {
+	if !c.noCookie && !hmac.Equal(m.cookie, want) {
 		hv := marshalHelloVerify(want)
 		f := fullMessage(hsHelloVerifyRequest, 0, hv)
 		return [][]byte{appendPlain(nil, ctHandshake, r.seq, f)} // the ClientHello's record sequence (RFC 6347 §4.2.1)
@@ -37,6 +37,9 @@ func (c *Conn) clientHello(r record, seq uint16, body []byte, from string, now t
 	c.recvSeq, c.recvInit, c.peerEnd = seq+1, true, int(seq)
 	c.recSeq[0] = max(c.recSeq[0], r.seq+1)
 	c.sendSeq = 1 // our HelloVerifyRequest was 0
+	if c.noCookie {
+		c.sendSeq = 0
+	}
 	c.transcript = fullMessage(hsClientHello, seq, body)
 	out, err := c.serverFlight(now)
 	if err != nil {

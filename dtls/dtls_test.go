@@ -509,3 +509,90 @@ func BenchmarkHandshake(b *testing.B) {
 		}
 	}
 }
+
+// After the handshake, plaintext (epoch 0) alerts, close_notify and
+// handshake messages are dropped: only the keyed peer can end the
+// association (RFC 6347 §4.1.2.7, review P1-1).
+// req: DTL-015, DTL-021
+func TestPlaintextAfterDone(t *testing.T) {
+	p := newPair(t, Config{}, Config{})
+	p.run(5 * time.Second)
+	p.checkKeys()
+	forged := [][]byte{
+		appendPlain(nil, ctAlert, 99, []byte{2, alertHandshake}),
+		appendPlain(nil, ctAlert, 100, []byte{1, alertClose}),
+		appendPlain(nil, ctHandshake, 101, fullMessage(hsClientHello, p.s.recvSeq, []byte{1, 2, 3})),
+		appendPlain(nil, ctHandshake, 102, []byte{hsCertificate, 0, 0, 9, 0, 9, 0, 0, 0, 0, 0, 9}), // broken length
+	}
+	for i, d := range forged {
+		for _, side := range []*Conn{p.c, p.s} {
+			if out, err := side.Handle(d, "10.9.9.9:1", p.now); err != nil || len(out) != 0 || !side.Done() {
+				t.Fatalf("record %d: %d out, err %v, done %v", i, len(out), err, side.Done())
+			}
+		}
+	}
+	// the keyed close_notify still ends it
+	if _, err := p.s.Handle(p.c.Close()[0], "c", p.now); !errors.Is(err, ErrClosed) {
+		t.Fatalf("close_notify: %v", err)
+	}
+}
+
+// A server that sends no HelloVerifyRequest (BoringSSL, Chrome) starts
+// flight 4 at message_seq 0; when its first datagram is lost the client
+// keeps the later ones and completes after the resend (RFC 6347 §4.2.2,
+// review P1-2).
+// req: DTL-004, DTL-021
+func TestNoHelloVerifyFirstDatagramLost(t *testing.T) {
+	p := newPair(t, Config{MTU: 300}, Config{MTU: 300})
+	p.s.noCookie = true
+	lost := false
+	p.mangle = func(toServer bool, d []byte, _ int) [][]byte {
+		if !toServer && !lost && d[0] == ctHandshake && d[recHdr] == hsServerHello {
+			lost = true
+			return nil
+		}
+		return [][]byte{d}
+	}
+	p.run(time.Minute)
+	if !lost {
+		t.Fatal("ServerHello datagram not seen")
+	}
+	p.checkKeys()
+}
+
+// A ClientHello in fragments (a small MTU, or a large hello) is collected
+// by the server, also with fragments lost, duplicated or out of order
+// (RFC 6347 §4.2.3, review P1-3). Rubbish before it changes nothing
+// (DTL-014, review S2).
+// req: DTL-004, DTL-014
+func TestFragmentedClientHello(t *testing.T) {
+	for seed := uint64(1); seed <= 20; seed++ {
+		r := rand.New(rand.NewPCG(seed, 9))
+		p := newPair(t, Config{MTU: 100}, Config{MTU: 100})
+		p.mangle = func(toServer bool, d []byte, _ int) [][]byte {
+			switch r.IntN(6) {
+			case 0:
+				return nil
+			case 1:
+				return [][]byte{d, d}
+			}
+			return [][]byte{d}
+		}
+		p.s.Start(p.now)
+		junk := [][]byte{
+			appendPlain(nil, ctHandshake, 0, []byte{hsCertificate, 0, 0, 9, 0, 9, 0, 0, 0, 0, 0, 9}),
+			appendPlain(nil, ctHandshake, 1, fullMessage(hsClientHello, 0, []byte{0xfe})),
+			appendPlain(nil, ctHandshake, 2, fullMessage(hsFinished, 3, make([]byte, 12))),
+		}
+		for _, d := range junk {
+			if out, err := p.s.Handle(d, "10.0.0.1:5000", p.now); err != nil || len(out) != 0 || p.s.st != sWaitHello {
+				t.Fatalf("junk: %d %v %v", len(out), err, p.s.st)
+			}
+		}
+		p.run(5 * time.Minute)
+		if !p.c.Done() || !p.s.Done() {
+			t.Fatalf("seed %d: client %v %v, server %v %v", seed, p.c.st, p.errC, p.s.st, p.errS)
+		}
+		p.checkKeys()
+	}
+}

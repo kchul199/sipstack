@@ -39,6 +39,13 @@ func (c *Conn) record(r record, from string, now time.Time) (out [][]byte, again
 	body := r.body
 	switch r.epoch {
 	case 0:
+		if c.st == stDone {
+			// plaintext after the handshake cannot come from the peer we
+			// keyed: a forged alert or handshake would end the call (RFC
+			// 6347 §4.1.2.7, review P1-1). A lost final flight is resent on
+			// the peer's repeated Finished, which is in epoch 1.
+			return nil, false
+		}
 	case 1:
 		if c.rd == nil || !c.win.ok(r.seq) {
 			return nil, false
@@ -88,17 +95,29 @@ func (c *Conn) handshakeRecord(r record, b []byte, from string, now time.Time) (
 		seq := uint16(b[4])<<8 | uint16(b[5])
 		off := int(b[6])<<16 | int(b[7])<<8 | int(b[8])
 		n := int(b[9])<<16 | int(b[10])<<8 | int(b[11])
-		if len(b) < hsHdr+n || total > maxMessage || off+n > total {
-			return c.fail(errDecode, alertDecode), again
-		}
-		frag := b[hsHdr : hsHdr+n]
-		b = b[hsHdr+n:]
-		if c.st == sWaitHello && typ == hsClientHello && off == 0 && n == total {
-			if out := c.clientHello(r, seq, frag, from, now); out != nil || c.st != sWaitHello {
+		bad := len(b) < hsHdr+n || total > maxMessage || off+n > total
+		if c.st == sWaitHello {
+			// before a valid cookie nothing may change our state: what is
+			// not a ClientHello is dropped (DTL-014, review S2)
+			if bad || typ != hsClientHello {
+				return nil, again
+			}
+			frag := b[hsHdr : hsHdr+n]
+			b = b[hsHdr+n:]
+			hello, ok := c.helloFragment(seq, total, off, frag)
+			if !ok {
+				continue
+			}
+			if out := c.clientHello(r, seq, hello, from, now); out != nil || c.st != sWaitHello {
 				return out, again
 			}
 			continue
 		}
+		if bad {
+			return c.fail(errDecode, alertDecode), again
+		}
+		frag := b[hsHdr : hsHdr+n]
+		b = b[hsHdr+n:]
 		dup, err := c.fragment(typ, total, seq, off, frag, r.epoch)
 		if err != nil {
 			return c.fail(err, alertInternal), again
@@ -106,6 +125,35 @@ func (c *Conn) handshakeRecord(r record, b []byte, from string, now time.Time) (
 		again = again || dup
 	}
 	return c.drain(now), again
+}
+
+// helloFragment collects a ClientHello sent in fragments (RFC 6347 §4.2.3,
+// review P1-3) and returns it when whole. One ClientHello is collected at a
+// time, within MaxReassembly; a fragment of another one starts over.
+func (c *Conn) helloFragment(seq uint16, total, off int, frag []byte) ([]byte, bool) {
+	if off == 0 && len(frag) == total {
+		c.hello = nil
+		return frag, true
+	}
+	if total > c.cfg.MaxReassembly {
+		return nil, false
+	}
+	a := c.hello
+	if a == nil || c.helloSeq != seq || len(a.buf) != total {
+		a = &assembly{typ: hsClientHello, buf: make([]byte, total), have: make([]bool, total), left: total}
+		c.hello, c.helloSeq = a, seq
+	}
+	for i, v := range frag {
+		if !a.have[off+i] {
+			a.have[off+i], a.buf[off+i] = true, v
+			a.left--
+		}
+	}
+	if a.left > 0 {
+		return nil, false
+	}
+	c.hello = nil
+	return a.buf, true
 }
 
 // fragment stores a handshake fragment; dup reports a repeat of the end of

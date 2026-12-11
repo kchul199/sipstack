@@ -124,6 +124,7 @@ func (b *B2B) passReinvite(r *ua.Reinvite, st *state, off *sdp.Session) {
 	oc := other.caps
 	oc.Dir = so.dir
 	offer := sdp.NewOffer(oc, 0, 0)
+	sdp.KeepDTLS(offer, other.neg.Local()) // a DTLS leg is re-offered DTLS (DTL-018)
 	if err := other.neg.SendOffer(offer); err != nil {
 		_ = r.Reject(491)
 		return
@@ -166,7 +167,7 @@ func (b *B2B) reinviteDone(r *ua.Reinvite, st *state, mine, other side, so strea
 	b.cfg.Media.Update(other.mid, sa.params(), holding(sa.dir))
 	if err := r.AcceptSDP(mine.neg, mine.caps); err == nil {
 		if s, ok := legOf(mine.neg.Local(), mine.neg.Remote()); ok {
-			so.srtp = s.srtp // the keys of the offer just answered (SRT-016)
+			so.srtp, so.dtls, so.ice = s.srtp, s.dtls, s.ice // the keys, DTLS and ICE of the offer just answered (SRT-016, DTL-018)
 		}
 		b.cfg.Media.Update(mine.mid, so.params(), holding(so.dir))
 	}

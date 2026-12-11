@@ -23,7 +23,7 @@ func answerOffer(off *sdp.Session, n *sdp.Negotiator, caps sdp.Caps, accept func
 	}
 	if err == nil {
 		var ans *sdp.Session
-		if ans, err = sdp.Answer(off, caps, 0, 0); err == nil {
+		if ans, err = sdp.Answer(off, caps.KeepRole(n.Local(), n.Remote()), 0, 0); err == nil { // DTL-003
 			if err = n.SendAnswer(ans); err == nil {
 				return accept(SDPType, ans.Bytes())
 			}

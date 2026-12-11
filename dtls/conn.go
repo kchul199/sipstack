@@ -144,6 +144,9 @@ type Conn struct {
 	peerEnd    int // message_seq that ended the peer's last flight, -1 none
 	frags      map[uint16]*assembly
 	buffered   int
+	hello      *assembly // a fragmented ClientHello being collected (server)
+	helloSeq   uint16
+	noCookie   bool // tests: a server that sends no HelloVerifyRequest, like BoringSSL's
 	reqCert    bool
 	msgEpoch   uint16 // epoch of the message being processed
 
@@ -213,6 +216,11 @@ func (c *Conn) Start(now time.Time) [][]byte {
 		return c.fail(err, alertInternal)
 	}
 	c.st = cWaitHello
+	// the server's first message is 0: a HelloVerifyRequest, or ServerHello
+	// from a server that sends none (RFC 6347 §4.2.2). Taking the first
+	// fragment we see as the start would lose flight 4 when its first
+	// datagram is lost (review P1-2).
+	c.recvSeq, c.recvInit = 0, true
 	c.sendClientHello()
 	return c.sendFlight(now)
 }

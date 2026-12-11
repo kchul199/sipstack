@@ -69,6 +69,24 @@ systemctl stop vbgw vbgw-media
 a=$(journalctl --no-pager -o short-unix | awk '/Stopped vbgw\.service/{print $1}' | tail -1)
 b=$(journalctl --no-pager -o short-unix | awk '/Stopped vbgw-media\.service/{print $1}' | tail -1)
 awk -v a="$a" -v b="$b" 'BEGIN{exit !(a!="" && b!="" && a<=b)}'; res $? "vbgw $a media $b"
+# --- review P1-6, P1-7: the units themselves ---
+step "unit: relative -instance-file lands in /var/lib/sipstack"
+cp /etc/sipstack/vbgw.env /tmp/vbgw.env.orig
+sed "s#\"next_hop\": \"192.0.2.20:5060\"#\"next_hop\": \"127.0.0.1:5999\"#" deploy/examples/register/register.json > /etc/sipstack/register.json
+echo "PBX_PASSWORD=dryrun" >> /etc/sipstack/vbgw.env
+sed -i 's#^ARGS=\(.*\)#ARGS=\1 -register /etc/sipstack/register.json#' /etc/sipstack/vbgw.env
+systemctl start vbgw; sleep 2
+[ "$(systemctl is-active vbgw)" = active ] && [ -s /var/lib/sipstack/vbgw.instance ]; res $? "$(systemctl is-active vbgw) $(journalctl -u vbgw -o cat --no-pager | tail -1)"
+systemctl stop vbgw
+step "unit: a bad flag (exit 2) is not restarted"
+cp /tmp/vbgw.env.orig /etc/sipstack/vbgw.env
+sed -i 's#^ARGS=\(.*\)#ARGS=\1 -no-such-flag#' /etc/sipstack/vbgw.env
+systemctl reset-failed vbgw 2>/dev/null; systemctl start vbgw; sleep 6
+n=$(systemctl show -p NRestarts --value vbgw); st=$(systemctl show -p Result --value vbgw)
+[ "$n" = 0 ] && [ "$(systemctl is-active vbgw)" != active ]; res $? "restarts=$n result=$st"
+cp /tmp/vbgw.env.orig /etc/sipstack/vbgw.env
+step "unit: systemd-analyze verify"
+systemd-analyze verify /etc/systemd/system/vbgw.service /etc/systemd/system/vbgw-media.service /etc/systemd/system/sipproxy.service >/tmp/verify.log 2>&1; res $? "$(tail -1 /tmp/verify.log)"
 [ $ok = 1 ] && echo "ALL PASS" || { echo "SOME FAILED"; exit 1; }
 EOS
 echo "took $(( $(date +%s) - t0 )) s inside the container"

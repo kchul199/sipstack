@@ -106,6 +106,14 @@ func (f *fakeMedia) Update(mid string, p Params, hold bool) {
 		f.srtp = map[string]*mctl.SRTPArgs{}
 	}
 	f.srtp[mid] = p.SRTP
+	if f.ice == nil {
+		f.ice = map[string]*mctl.ICEArgs{}
+	}
+	f.ice[mid] = p.ICE
+	if f.dtls == nil {
+		f.dtls = map[string]*mctl.DTLSArgs{}
+	}
+	f.dtls[mid] = p.DTLS
 	f.mu.Unlock()
 }
 func (f *fakeMedia) Bridge(a, b string, fn func(error)) { f.add("bridge " + a + " " + b); go fn(nil) }
