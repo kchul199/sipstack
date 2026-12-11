@@ -223,6 +223,10 @@ UDP 전송은 `UDPConfig.Clock`(기본 실시계)으로 `Inbound.At`을 정한�
 - 영향: 동작 변경은 ②의 플래그 추가뿐이다(기본 동작은 같다). 공수 약 0.5일, S5-06(밀린 항목)에 넣는다. 요구사항은 SBC-018에 "키 파일과 두 키 교체" 합격 기준을 더한다.
 - 2026-12-04 사용자 승인. S5-06에서 구현한다.
 
+## D-63 (M6) 범위를 동결하고 소크 결함만 고친 뒤 프로젝트를 마친다 — 결정 2026-12-11 (사용자 확정)
+**결정.** 지금 범위로 프로젝트를 동결한다. 남은 일은 ① 6시간 소크(D-60) 판정 ② 소크에서 나온 결함 수정 ③ `m6-gate.md` ④ 사용자 확인 뒤 `v0.6.0` 태그뿐이다. 새 기능, 공개 API 정리, 저장소 구조 변경은 하지 않는다.
+**이유.** 사용자 결정(12/11). 12/11 목표 논의에서 사용자는 주 목표를 "범용 SIP 스택"으로 정했다: 솔루션 개발자가 스택을 고치지 않고 가져다 써서 SBC·PBX와 SIP/SDP/RTP 연동 솔루션을 만들고, 필요한 기능은 스택 쪽에 추가한다. 이를 위한 일(모듈 경로, `internal` 의존 정리, 공개 API와 안정성 규칙, 예제와 godoc, 스택과 VBGW 분리)은 다음 프로젝트의 입력으로 남기고 이번에는 하지 않는다.
+
 ## D-62 (SDP-020) multipart 부분의 handling — 결정 2026-12-11 (임시 적용)
 **결정.** multipart/mixed 본문에서 SDP가 아닌 부분이 `Content-Disposition: ...;handling=required`를 적었으면 415(`Accept: application/sdp`)로 거절한다. `handling` 파라미터가 없는 부분은 optional로 보고 넘어간다. M6 검수 R14 ②.
 **이유.** RFC 5621 §8.1과 RFC 3204는 handling의 기본값을 required로 둔다. 그대로 따르면 handling을 적지 않은 SIP-I ISUP 부분 때문에 호가 모두 415가 된다. vbgw가 필요한 것은 옆의 SDP뿐이므로 명시한 required만 지킨다. 사용자 확인 전 임시 적용이다. 시험: `TestUASMultipartOffer`, `TestUASMultipartRejected`.
