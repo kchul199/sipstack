@@ -11,7 +11,7 @@
 | M3 | 11-19 ~ 12-01 | SDP와 Offer/Answer, 100rel/PRACK, UPDATE, 세션 타이머, RTP·RTCP, G.711, DTMF, 지터 버퍼, 중계, 시험 콜봇 | **통과 12/01**(`m3-gate.md`). 계획보다 한 달 빠름 |
 | M4 | 12-01 ~ 12-02 | DNS(NAPTR, SRV), proxy와 포킹, B2BUA, REFER·Replaces, VBGW 두 프로세스(시그널링·미디어), 봇 엔진 연동(WS, gRPC), HA 1단계, 드레인 | **통과 12/02**(`m4-gate.md`, D-37). P1 25건 수정, `reqcheck` 633/633 |
 | M5 | 12-02 ~ 12-10 | SIP over TLS, 봇 TLS, SDES-SRTP, SBC 정책과 장비 프로파일, CDR, 관리 API, SIP over WebSocket, ICE-lite, 트렁크 등록과 SIP Outbound, INFO DTMF, 과부하 제어 | **통과 12/10**(`m5-gate.md`, 사용자 승인). 기준 9개 중 8개 충족, 브라우저는 M6 S4로 이관(D-56) |
-| M6 | 12-04 ~ 진행 중 | 소크·성능, FreeSWITCH·SBC 상호 운용, 3xx, Q.850, 착신 전환 정보, multipart SDP, G.722와 봇 16 kHz, DTLS-SRTP, 패키징과 팀 문서 | 판정 대기(`m6-gate.md`). 소크는 Linux 서버 확보 뒤(D-65) |
+| M6 | 12-04 ~ 진행 중 | 소크·성능, FreeSWITCH·SBC 상호 운용, 3xx, Q.850, 착신 전환 정보, multipart SDP, G.722와 봇 16 kHz, DTLS-SRTP, 패키징과 팀 문서 | Claude 판정 조건부 통과 12/14(`m6-gate.md`), 사용자 승인 대기. 기준 8개 중 6개 충족, 소크는 Linux 서버 확보 뒤(D-65), 용량은 부분 충족 |
 
 ## 2.2 M6 진행
 
