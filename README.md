@@ -15,7 +15,7 @@ From-scratch SIP stack in Go, no third-party dependencies (go.mod has no `requir
 
 Install: container images (`deploy/docker`, one per process, distroless nonroot) or systemd units (`deploy/systemd`). Example settings for bot, agent bridge, trunk registration, TLS and SRTP, browsers and SBC rules are in `deploy/examples`. Every executable prints its version with `-version`.
 
-## Status (2026-12-11: M1–M6 code done and frozen (D-63); 6-hour soak and M6 gate pending, then v0.6.0)
+## Status (2026-12-14: v0.6.0 released; M6 gate passed, soak SOK-003..007 deferred to a Linux server (D-65))
 
 - Progress and next steps: `docs/HANDOFF.md`. Roadmap after v0.6.0: `docs/stack-roadmap.md` (Korean). Team pages for Confluence: `docs/confluence/`. Plan `docs/m6-plan.md`, sprints `docs/m6-sprints.md`, decisions `docs/decisions.md`, requirements `docs/requirements/`.
 - Requirements are traced to tests or lab evidence by `go run ./test/reqcheck -strict -evidence docs/evidence.md ...` (the prefix list is in `.github/workflows/ci.yml`).
