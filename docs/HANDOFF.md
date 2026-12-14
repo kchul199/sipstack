@@ -1,6 +1,6 @@
 # 인계 (다른 노트북·다른 계정에서 이어 갈 때 먼저 읽는다)
 
-마지막 갱신: 2026-12-14 14:55 KST, Claude(사용자 Mac 세션). **v0.6.0 릴리스됨.** 작업 브랜치 없음(main `a654231`).
+마지막 갱신: 2026-12-14 16:10 KST, Claude(사용자 Mac 세션). **v0.6.0 릴리스됨.** 고도화 방향 확정(D-66). 작업 브랜치 `stack-direction`(문서만, PR로 merge).
 
 ## 지금 상태
 
@@ -8,14 +8,14 @@
 - **코드**: M1~M6 S1~S5와 M6 에이전트 검수(G-01) 수정이 모두 main에 있다(PR #1~#21, 마지막 merge `a289fb1`). 검수의 P0 1건, P1 6건, P2 전부, R13을 고쳤다(`review-m6.md` 7장~7.2).
 - **확인 상태(12/11, main `a289fb1`)**: CI 통과(test, lint, images). `reqcheck -strict` 902건 중 884건 연결, 열린 18건은 아래 표. 스모크 16개 통과.
 - **소크(D-65, 12/14)**: 12/11 Mac 6시간 소크(main `a289fb1`)는 호 절반이 실패했다. 12/10 코드도 같은 Mac에서 같은 비율로 실패해 코드 회귀가 아니다(`soak.md` 7장). Linux 서버를 확보한 뒤 다시 돌리고, 같은 서버에서 동시 호 한계도 잰다.
-- **다음 프로젝트 입력(D-64)**: 주 목표는 범용 SIP 스택이다. 솔루션 개발자(사내 팀과 외부 협력사)가 스택을 고치지 않고 Go import로 쓴다. VBGW는 별도 저장소로 옮긴다. 고도화 계획 초안은 `docs/stack-roadmap.md`이고, 9장 결정 O1~O6이 사용자 검토를 기다린다.
+- **고도화 방향(D-64, D-66, 12/14 확정)**: 스택의 중심은 AI Agent 콜봇 게이트웨이 프레임워크다. 사내 Go 개발자가 제품 안에 넣어 한 프로세스로 배포한다. Agent 플랫폼은 사내 하나, PBX·SBC 기종은 프로젝트마다 달라 스택이 프로파일로 흡수한다. 외부 협력사는 범위에서 뺐다. 계획은 `docs/stack-roadmap.md`(12/14 다시 씀): v0.7 Linux 실측·바깥 import, v0.8 콜봇 프레임워크·한 프로세스, v0.9 장비 프로파일·상호 운용 매트릭스·API 정리, v1.0 고정과 실증. 9장 Q1~Q8이 사용자 답을 기다린다.
 - **팀 공유본**: `docs/confluence/`에 Confluence에 올릴 페이지를 따로 정리했다(12/11). 원본 문서가 바뀌면 함께 고친다.
 
 ## 다음 할 일 (순서대로)
 
 1. **Linux 서버가 생기면(D-65)**: `soak.md` 2장 절차로 6시간 소크(SOK-003~007), `test/perf/measure.sh`로 동시 호 한계(`m6-gate.md` 기준 1, 2). 끝나면 `evidence.md`, CI `-skip`, `sizing.md`를 정리하고 `m6-gate.md`에 결과를 더한다. 고칠 것이 나오면 `v0.6.1`.
 2. **사용자 결정 대기**(아래)가 나면 `decisions.md`에 기록한다.
-3. **다음 프로젝트(D-64)**: `stack-roadmap.md` 초안, 9장 O1~O6 결정 뒤 v0.7부터.
+3. **고도화(D-66)**: 사용자가 마일스톤 시작을 정하면 `stack-roadmap.md` 4.1을 입력으로 `m7-plan.md`(v0.7), `requirements/m7.md`, `m7-sprints.md`를 만든다. 9장 Q1(사내 Agent 규격), Q2(첫 PBX·SBC 기종)는 v0.8·v0.9 설계 전에 답이 있어야 한다.
 4. Confluence MCP가 연결되면 `docs/confluence/`를 올린다(사용자 확인 뒤).
 
 ## 볼 것 (결함은 아님, 다시 나오면 조사)
@@ -34,7 +34,7 @@
 ## 사용자 결정 대기
 
 - D-62: multipart에서 `handling` 파라미터가 없는 부분을 optional로 보는 임시 적용을 확정할지.
-- `stack-roadmap.md` 9장 O1~O6(협력사 배포 경로, 문서 언어, VBGW 이전 시 git 이력, 라이선스, 기능 요청 처리 시간, echobot).
+- `stack-roadmap.md` 9장 Q1~Q8(사내 Agent 규격, 첫 PBX·SBC 기종, Linux 서버 시점, 문서 언어, 요청 처리 시간, VBGW 이전 시 git 이력, 라이선스 표기, echobot).
 - 저장소 라이선스: 이미지 OCI 라벨 `licenses`가 `NOASSERTION`이다(PKG-004).
 - D-51: 팀이 붙일 상용 교환기·SBC 이름.
 - merge 조건: CI 통과를 branch protection으로 걸지(PR #14, #20이 CI 전에 merge된 적이 있다).
