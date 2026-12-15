@@ -8,14 +8,14 @@
   1. AI 콜봇 게이트웨이(VBGW)의 기반 엔진
   2. 범용 SIP proxy·B2BUA로도 동작하는 스택
 - 구조: `README.md`, `docs/architecture.md`. 결정: `docs/decisions.md`(D-1~). 요구사항: `docs/requirements/`(장별 파일, ID로 추적).
-- 현재 마일스톤: M7(v0.7, 고도화 1단계: Linux 실측, 모듈 경로, 공개 서명, `stack` 진입점). 고도화 문서는 `docs/고도화/`에 둔다: 로드맵 `stack-roadmap.md`, 계획 `m7-plan.md`, 스프린트 `m7-sprints.md`. 명세만 `docs/requirements/m7.md`(reqcheck가 그 폴더를 읽는다). M6 이전 문서(`docs/m6-*` 등)는 이력으로 남는다.
+- 현재 마일스톤: M7(v0.7, 고도화 1단계: Linux 실측, 모듈 경로, 공개 서명, `stack` 진입점). 고도화 문서는 `docs/enhancement/`(고도화 폴더)에 둔다: 로드맵 `stack-roadmap.md`, 계획 `m7-plan.md`, 스프린트 `m7-sprints.md`. 명세만 `docs/requirements/m7.md`(reqcheck가 그 폴더를 읽는다). M6 이전 문서(`docs/m6-*` 등)는 이력으로 남는다.
 
 ## 세션 시작과 끝
 
 **시작할 때**
 1. `git pull`(작업 브랜치면 그 브랜치).
 2. `docs/HANDOFF.md`를 읽고, 거기 적힌 "다음 할 일"부터 이어서 한다.
-3. 진행 중 스프린트의 `docs/고도화/m7-sprints.md` 해당 장을 본다.
+3. 진행 중 스프린트의 `docs/enhancement/m7-sprints.md` 해당 장을 본다.
 
 **끝낼 때 (빠뜨리지 않는다)**
 1. 아래 "확인" 명령을 모두 통과시킨다.

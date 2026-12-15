@@ -41,7 +41,7 @@
 
 ## 4. 게이트
 
-`m7-plan.md` 8장 기준으로 S2 뒤(또는 S3 뒤) 한 번 본다. 판정 문서는 `docs/고도화/m7-gate.md`다.
+`m7-plan.md` 8장 기준으로 S2 뒤(또는 S3 뒤) 한 번 본다. 판정 문서는 `docs/enhancement/m7-gate.md`다.
 
 ## 5. 진행 기록
 

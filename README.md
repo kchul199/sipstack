@@ -17,7 +17,7 @@ Install: container images (`deploy/docker`, one per process, distroless nonroot)
 
 ## Status (2026-12-14: v0.6.0 released; M6 gate passed, soak SOK-003..007 deferred to a Linux server (D-65))
 
-- Progress and next steps: `docs/HANDOFF.md`. Roadmap after v0.6.0: `docs/고도화/` (Korean: roadmap `stack-roadmap.md`, M7/v0.7 plan `m7-plan.md`; direction D-66: a call bot gateway framework embedded by in-house Go developers). Team pages for Confluence: `docs/confluence/`. Plan `docs/m6-plan.md`, sprints `docs/m6-sprints.md`, decisions `docs/decisions.md`, requirements `docs/requirements/`.
+- Progress and next steps: `docs/HANDOFF.md`. Roadmap after v0.6.0: `docs/enhancement/` (Korean: roadmap `stack-roadmap.md`, M7/v0.7 plan `m7-plan.md`; direction D-66: a call bot gateway framework embedded by in-house Go developers). Team pages for Confluence: `docs/confluence/`. Plan `docs/m6-plan.md`, sprints `docs/m6-sprints.md`, decisions `docs/decisions.md`, requirements `docs/requirements/`.
 - Requirements are traced to tests or lab evidence by `go run ./test/reqcheck -strict -evidence docs/evidence.md ...` (the prefix list is in `.github/workflows/ci.yml`).
 - CI: race tests, statement coverage floor 80 %, golangci-lint, smoke scripts, image builds; fuzzers nightly. Labs with Asterisk, FreeSWITCH and Kamailio + rtpengine in `test/field/lab` (`docs/field-test-m3.md`).
 

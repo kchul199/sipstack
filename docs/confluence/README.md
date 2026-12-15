@@ -13,7 +13,7 @@
 | `04-operations.md` | 4. 설치와 운영 | quickstart.md, runbook.md, sizing.md, flags.md |
 | `05-decisions.md` | 5. 주요 결정 | decisions.md |
 | `06-release-v0.6.0.md` | 6. 릴리스 노트 v0.6.0 | releases/v0.6.0.md |
-| `07-roadmap.md` | 7. 고도화 계획 | 고도화/stack-roadmap.md |
+| `07-roadmap.md` | 7. 고도화 계획 | enhancement/stack-roadmap.md |
 
 ## 올리는 법
 
