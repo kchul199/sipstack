@@ -1,0 +1,10 @@
+# 고도화 (v0.7 ~ v1.0)
+
+v0.6.0 뒤 고도화 프로젝트의 문서를 모은다. 방향은 D-64, D-66(`docs/decisions.md`)이다. 결정 기록과 증빙(`decisions.md`, `evidence.md`)은 지금처럼 `docs/`에 하나로 둔다.
+
+| 문서 | 내용 |
+| --- | --- |
+| [stack-roadmap.md](stack-roadmap.md) | 고도화 계획: 목표, 세 층 구조, v0.7~v1.0 단계 |
+| [m7-plan.md](m7-plan.md) | M7(v0.7) 수행 계획: 신뢰 기준선과 바깥 import |
+| [m7-sprints.md](m7-sprints.md) | M7 스프린트 S1~S3 |
+| `../requirements/m7.md` | M7 요구사항(14장). `test/reqcheck`가 `docs/requirements/`만 읽어 그 폴더에 둔다 |
