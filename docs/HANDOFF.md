@@ -34,7 +34,8 @@
 ## 사용자 결정 대기
 
 - D-62: multipart에서 `handling` 파라미터가 없는 부분을 optional로 보는 임시 적용을 확정할지.
-- D-76(오픈소스 교훈의 기준과 우선순위, `docs/enhancement/oss-lessons.md`). 출처 대조(10장)는 M8 계획 전.
+- **D-77(v0.6.1: 래칭 주입 L20, SRTP 키 변경 뒤 롤오버 L21, 트렁크 자격 증명 L26 확인)**. M7 S1 전에 하자는 제안.
+- D-76(오픈소스 교훈의 기준과 우선순위, `docs/enhancement/oss-lessons.md`). 12/17 출처 대조 끝남(L1~L38).
 - **D-73(최종 저장소 위치와 모듈 경로, M7 S1 전)**, D-70~D-72(M8 설계: 미디어 방식, 실행 모델, 설정 모델), D-74(버전·지원 규칙), D-75(템플릿 저장소). 근거는 `docs/enhancement/delivery-plan.md`(12/15).
 - D-67(저장소 공개 상태, v0.7.0 태그 전), D-68(Linux 서버가 늦을 때), D-69(공개로 올릴 internal 패키지).
 - `enhancement/stack-roadmap.md` 9장 Q1~Q8(사내 Agent 규격, 첫 PBX·SBC 기종, Linux 서버 시점, 문서 언어, 요청 처리 시간, VBGW 이전 시 git 이력, 라이선스 표기, echobot).
