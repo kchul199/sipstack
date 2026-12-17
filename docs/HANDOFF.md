@@ -1,6 +1,6 @@
 # 인계 (다른 노트북·다른 계정에서 이어 갈 때 먼저 읽는다)
 
-마지막 갱신: 2026-12-15, Claude(사용자 Mac 세션). **v0.6.0 릴리스됨.** 고도화 방향 확정(D-66), M7(v0.7) 계획 초안. 작업 브랜치 `stack-direction`(문서만, PR #25).
+마지막 갱신: 2026-12-17, Claude(사용자 Mac 세션). **v0.6.0 릴리스됨.** 고도화 방향(D-66), M7 계획 초안, 상세 계획(`delivery-plan.md`), 오픈소스 교훈(`oss-lessons.md`, D-76). 작업 브랜치 `oss-lessons`(문서만). PR #25 merge 뒤에 push된 상세 계획 커밋도 이 브랜치에 함께 있다.
 
 ## 지금 상태
 
@@ -34,6 +34,7 @@
 ## 사용자 결정 대기
 
 - D-62: multipart에서 `handling` 파라미터가 없는 부분을 optional로 보는 임시 적용을 확정할지.
+- D-76(오픈소스 교훈의 기준과 우선순위, `docs/enhancement/oss-lessons.md`). 출처 대조(10장)는 M8 계획 전.
 - **D-73(최종 저장소 위치와 모듈 경로, M7 S1 전)**, D-70~D-72(M8 설계: 미디어 방식, 실행 모델, 설정 모델), D-74(버전·지원 규칙), D-75(템플릿 저장소). 근거는 `docs/enhancement/delivery-plan.md`(12/15).
 - D-67(저장소 공개 상태, v0.7.0 태그 전), D-68(Linux 서버가 늦을 때), D-69(공개로 올릴 internal 패키지).
 - `enhancement/stack-roadmap.md` 9장 Q1~Q8(사내 Agent 규격, 첫 PBX·SBC 기종, Linux 서버 시점, 문서 언어, 요청 처리 시간, VBGW 이전 시 git 이력, 라이선스 표기, echobot).
