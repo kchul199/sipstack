@@ -47,7 +47,7 @@ M7 범위가 아닌 것은 다음과 같다. 콜봇 프레임워크(`callbot`), 
 | F4 | `test/extmod`: 바깥 모듈이 예제 UAS를 빌드하고 OPTIONS 한 번에 200을 받는다. CI는 작업 트리로 만든 로컬 모듈 프록시(`GOPROXY=file://…`)를 써서 네트워크와 토큰 없이 돈다. 태그를 단 뒤에는 실제 저장소에서 그 태그를 받는 확인을 릴리스 워크플로에 넣는다 | sipstack 밖 저장소의 CI(M8 뒤 vbgw 이전 때) |
 | F5 | `internal/buildinfo` → `buildinfo`(제품이 자기 버전을 주입). `tlsflag`, `adminapi`는 D-69 결정대로 | 관리 API 기능 추가 |
 | F6 | `docs/library.md`: `GOPRIVATE`(저장소가 비공개가 되면), `go get`, 30줄 UAS, 지표·로그 연결, 업그레이드와 폐기 규칙의 v1 전 임시 규칙 | 콜봇 프레임워크 안내(M8) |
-| F7 | `soak.md` 2장 절차를 Linux 서버에서 6시간(D-60, D-65). `test/perf/measure.sh`로 동시 호를 올려 가며 실패율 0.1 %와 INVITE 지연 기준의 한계를 잰다. 결과로 `evidence.md`, CI `-skip`, `sizing.md`, `m6-gate.md` 정리. 고칠 결함이 나오면 `v0.6.1`로 따로 낸다 | 24시간 소크(v1.0), 한 프로세스 구성의 측정(M8 뒤) |
+| F7 | `soak.md` 2장 절차를 Linux 서버에서 6시간(D-60, D-65). 소크에 SRTP를 켠 60분 호를 섞어 SRTP 롤오버(약 21.8분)와 세션 타이머 갱신을 실제 호로 지난다(`oss-lessons.md` L3). `test/perf/measure.sh`로 동시 호를 올려 가며 실패율 0.1 %와 INVITE 지연 기준의 한계를 잰다. 결과로 `evidence.md`, CI `-skip`, `sizing.md`, `m6-gate.md` 정리. 고칠 결함이 나오면 `v0.6.1`로 따로 낸다 | 24시간 소크(v1.0), 한 프로세스 구성의 측정(M8 뒤) |
 
 ## 5. 순서와 의존
 
